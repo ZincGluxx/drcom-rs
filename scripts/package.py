@@ -20,12 +20,14 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 BINS = ("drcom-campus", "drcom-cli", "drcom-daemon")
+CLI_BINS = ("drcom-cli", "drcom-daemon")
 LEGAL = ("LICENSE", "NOTICE", "THIRD-PARTY-NOTICES.md")
 TARGETS = {
     "x86_64-pc-windows-msvc": "windows-x86_64",
     "aarch64-apple-darwin": "macos-aarch64",
     "x86_64-apple-darwin": "macos-x86_64",
     "x86_64-unknown-linux-gnu": "linux-x86_64",
+    "aarch64-unknown-linux-gnu": "linux-aarch64",
 }
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?\Z")
 
@@ -55,8 +57,9 @@ def validate_binary(path: Path, target: str) -> None:
             pe = stream.read(6)
             valid = pe == b"PE\0\0\x64\x86"
         elif "linux" in target:
+            machine = 183 if target.startswith("aarch64") else 62
             valid = (header[:6] == b"\x7fELF\x02\x01" and len(header) >= 20
-                     and struct.unpack_from("<H", header, 18)[0] == 62)
+                     and struct.unpack_from("<H", header, 18)[0] == machine)
         else:
             cpu = 0x0100000C if target.startswith("aarch64") else 0x01000007
             valid = (header[:4] == b"\xcf\xfa\xed\xfe" and len(header) >= 8
@@ -89,12 +92,21 @@ def stage_common(destination: Path, root: Path, release_version: str, target: st
     copy(root / "packaging" / "RELEASE-NOTES.txt", destination / "RELEASE-NOTES.txt")
 
 
-def stage_binaries(destination: Path, binary_dir: Path, target: str) -> None:
-    for name in BINS:
+def stage_binaries(destination: Path, binary_dir: Path, target: str,
+                   bins: tuple[str, ...] = BINS) -> None:
+    for name in bins:
         filename = name + (".exe" if "windows" in target else "")
         source = binary_dir / filename
         validate_binary(source, target)
         copy(source, destination / filename, executable=True)
+
+
+def cli_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: str,
+              root: Path = ROOT) -> Path:
+    cli_dir = stage / f"drcom-cli-{TARGETS[target]}-v{ver}"
+    stage_common(cli_dir, root, ver, target, revision)
+    stage_binaries(cli_dir, binary_dir, target, bins=CLI_BINS)
+    return cli_dir
 
 
 def zip_tree(directory: Path, output: Path) -> None:
@@ -151,7 +163,10 @@ def windows_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: 
     installer = out / (filename + ".exe")
     if not installer.is_file():
         raise RuntimeError(f"ISCC did not create {installer}")
-    return [zip_path, installer]
+    cli_dir = cli_stage(stage, binary_dir, ver, target, revision, root)
+    cli_zip = out / f"{cli_dir.name}.zip"
+    zip_tree(cli_dir, cli_zip)
+    return [zip_path, installer, cli_zip]
 
 
 def macos_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: str,
@@ -208,12 +223,23 @@ def macos_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: st
     app_archive = out / f"{stem}.app.tar.gz"
     # tar preserves executable modes, the app layout and the code signature.
     tar_tree(app, app_archive)
-    return [app_archive, dmg]
+    cli_dir = cli_stage(stage, binary_dir, ver, target, revision, root)
+    for name in CLI_BINS:
+        run(["codesign", "--force", "--sign", "-", str(cli_dir / name)])
+        run(["codesign", "--verify", "--strict", str(cli_dir / name)])
+    cli_archive = out / f"{cli_dir.name}.tar.gz"
+    tar_tree(cli_dir, cli_archive)
+    return [app_archive, dmg, cli_archive]
+
+
+def rpm_version(ver: str) -> str:
+    """RPM Version rejects '-'; normalize semver prereleases with '~'."""
+    return ver.split("+", 1)[0].replace("-", "~", 1).replace("-", ".")
 
 
 def linux_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: str,
                 root: Path = ROOT) -> Path:
-    portable = stage / f"drcom-campus-linux-x86_64-v{ver}"
+    portable = stage / f"drcom-campus-{TARGETS[target]}-v{ver}"
     stage_common(portable, root, ver, target, revision)
     stage_binaries(portable, binary_dir, target)
     copy(root / "packaging/install.sh", portable / "install.sh", executable=True)
@@ -223,11 +249,81 @@ def linux_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: 
     return portable
 
 
+def rpm_stage_spec(stage: Path, portable: Path, ver: str, rpm_arch: str, root: Path = ROOT) -> tuple[Path, Path, str]:
+    rpm_ver = rpm_version(ver)
+    rpm_topdir = stage / "rpmbuild"
+    for subdir in ("BUILD", "BUILDROOT", "RPMS", "SOURCES", "SPECS", "SRPMS"):
+        (rpm_topdir / subdir).mkdir(parents=True, exist_ok=True)
+    sources = rpm_topdir / "SOURCES"
+    for name in BINS:
+        copy(portable / name, sources / name, executable=True)
+    copy(root / "packaging/drcom-campus.desktop", sources / "drcom-campus.desktop")
+    copy(root / "crates/drcom-gui/assets/icon-128.png", sources / "drcom-campus.png")
+    for name in (*LEGAL, "BUILD-INFO.json", "RELEASE-NOTES.txt", "drcom.ini.example"):
+        copy(portable / name, sources / name)
+    spec_path = rpm_topdir / "SPECS/drcom-campus.spec"
+    write_text(spec_path, f"""%global debug_package %{{nil}}
+%global _build_id_links none
+
+Name:           drcom-campus
+Version:        {rpm_ver}
+Release:        1
+Summary:        Dr.COM campus network client (Rust + Slint)
+License:        AGPL-3.0-or-later
+URL:            https://github.com/ZincGluxx/drcom-rs
+AutoReqProv:    no
+
+%description
+Dr.COM campus network authentication client (GUI, CLI and headless daemon).
+Credentials use the desktop Secret Service. No service is enabled and no
+credentials are removed during install or uninstall.
+
+%prep
+
+%build
+
+%install
+rm -rf "%{{buildroot}}"
+mkdir -p "%{{buildroot}}/usr/bin"
+mkdir -p "%{{buildroot}}/usr/share/applications"
+mkdir -p "%{{buildroot}}/usr/share/icons/hicolor/128x128/apps"
+mkdir -p "%{{buildroot}}/usr/share/doc/drcom-campus"
+install -m 0755 "%{{_sourcedir}}/drcom-campus" "%{{buildroot}}/usr/bin/drcom-campus"
+install -m 0755 "%{{_sourcedir}}/drcom-cli" "%{{buildroot}}/usr/bin/drcom-cli"
+install -m 0755 "%{{_sourcedir}}/drcom-daemon" "%{{buildroot}}/usr/bin/drcom-daemon"
+install -m 0644 "%{{_sourcedir}}/drcom-campus.desktop" "%{{buildroot}}/usr/share/applications/drcom-campus.desktop"
+install -m 0644 "%{{_sourcedir}}/drcom-campus.png" "%{{buildroot}}/usr/share/icons/hicolor/128x128/apps/drcom-campus.png"
+install -m 0644 "%{{_sourcedir}}/LICENSE" "%{{buildroot}}/usr/share/doc/drcom-campus/LICENSE"
+install -m 0644 "%{{_sourcedir}}/NOTICE" "%{{buildroot}}/usr/share/doc/drcom-campus/NOTICE"
+install -m 0644 "%{{_sourcedir}}/THIRD-PARTY-NOTICES.md" "%{{buildroot}}/usr/share/doc/drcom-campus/THIRD-PARTY-NOTICES.md"
+install -m 0644 "%{{_sourcedir}}/BUILD-INFO.json" "%{{buildroot}}/usr/share/doc/drcom-campus/BUILD-INFO.json"
+install -m 0644 "%{{_sourcedir}}/RELEASE-NOTES.txt" "%{{buildroot}}/usr/share/doc/drcom-campus/RELEASE-NOTES.txt"
+install -m 0644 "%{{_sourcedir}}/drcom.ini.example" "%{{buildroot}}/usr/share/doc/drcom-campus/drcom.ini.example"
+
+%files
+%defattr(-,root,root,-)
+%attr(0755,root,root) /usr/bin/drcom-campus
+%attr(0755,root,root) /usr/bin/drcom-cli
+%attr(0755,root,root) /usr/bin/drcom-daemon
+%attr(0644,root,root) /usr/share/applications/drcom-campus.desktop
+%attr(0644,root,root) /usr/share/icons/hicolor/128x128/apps/drcom-campus.png
+%dir /usr/share/doc/drcom-campus
+/usr/share/doc/drcom-campus/*
+""")
+    rpm_name = f"drcom-campus-{rpm_ver}-1.{rpm_arch}.rpm"
+    return rpm_topdir, spec_path, rpm_name
+
+
 def linux_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: str,
                   revision: str, root: Path = ROOT) -> list[Path]:
     portable = linux_stage(stage, binary_dir, ver, target, revision, root)
     tarball = out / (portable.name + ".tar.gz")
     tar_tree(portable, tarball)
+    cli_dir = cli_stage(stage, binary_dir, ver, target, revision, root)
+    cli_archive = out / f"{cli_dir.name}.tar.gz"
+    tar_tree(cli_dir, cli_archive)
+    deb_arch = "arm64" if target.startswith("aarch64") else "amd64"
+    rpm_arch = "aarch64" if target.startswith("aarch64") else "x86_64"
     debroot = stage / "deb"
     for name in BINS:
         copy(portable / name, debroot / "usr/bin" / name, executable=True)
@@ -239,7 +335,7 @@ def linux_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: st
     copy(root / "LICENSE", debroot / "usr/share/doc/drcom-campus/copyright")
     # Derive linked-library versions on the actual build host, not a guessed libc minimum.
     # AppIndicator/Wayland/X11 are also loaded dynamically, so declare them explicitly.
-    write_text(stage / "debian/control", "Source: drcom-campus\n\nPackage: drcom-campus\nArchitecture: amd64\n")
+    write_text(stage / "debian/control", f"Source: drcom-campus\n\nPackage: drcom-campus\nArchitecture: {deb_arch}\n")
     result = run(["dpkg-shlibdeps", "-O", *[f"-e{debroot / 'usr/bin' / name}" for name in BINS]],
                  cwd=stage, stdout=subprocess.PIPE, text=True)
     linked = next(line.removeprefix("shlibs:Depends=") for line in result.stdout.splitlines()
@@ -250,7 +346,7 @@ def linux_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: st
 Version: {deb_version}
 Section: net
 Priority: optional
-Architecture: amd64
+Architecture: {deb_arch}
 Maintainer: ZincGluxx <noreply@github.com>
 Homepage: https://github.com/ZincGluxx/drcom-rs
 Depends: {deps}
@@ -260,20 +356,41 @@ Description: Dr.COM campus network client (Rust + Slint)
  GUI, CLI and headless daemon. Credentials use the desktop Secret Service.
  No service is enabled and no credentials are removed during install or uninstall.
 """)
-    deb = out / f"drcom-campus_{deb_version}_amd64.deb"
+    deb = out / f"drcom-campus_{deb_version}_{deb_arch}.deb"
     run(["dpkg-deb", "--root-owner-group", "--build", str(debroot), str(deb)])
     run(["dpkg-deb", "--info", str(deb)])
     run(["desktop-file-validate", str(debroot / "usr/share/applications/drcom-campus.desktop")])
-    return [tarball, deb]
+    rpm_topdir, spec_path, rpm_name = rpm_stage_spec(stage, portable, ver, rpm_arch, root)
+    run(["rpmbuild", "-bb", "--define", f"_topdir {rpm_topdir}", "--target", rpm_arch, str(spec_path)])
+    rpm_built = rpm_topdir / "RPMS" / rpm_arch / rpm_name
+    if not rpm_built.is_file():
+        raise RuntimeError(f"rpmbuild did not create {rpm_built}")
+    rpm_out = out / rpm_name
+    copy(rpm_built, rpm_out)
+    run(["rpm", "-qip", str(rpm_out)])
+    run(["rpm", "-qlp", str(rpm_out)])
+    return [tarball, deb, rpm_out, cli_archive]
 
 
 def expected_assets(ver: str) -> set[str]:
-    names = {f"drcom-campus-windows-x86_64-v{ver}-portable.zip",
-             f"drcom-campus-windows-x86_64-v{ver}-setup.exe",
-             f"drcom-campus-linux-x86_64-v{ver}.tar.gz",
-             f"drcom-campus_{ver.replace('-', '~', 1)}_amd64.deb"}
+    deb_ver = ver.replace("-", "~", 1)
+    rpm_ver = rpm_version(ver)
+    names = {
+        f"drcom-campus-windows-x86_64-v{ver}-portable.zip",
+        f"drcom-campus-windows-x86_64-v{ver}-setup.exe",
+        f"drcom-cli-windows-x86_64-v{ver}.zip",
+    }
     for arch in ("aarch64", "x86_64"):
-        names.update(f"drcom-campus-macos-{arch}-v{ver}{suffix}" for suffix in (".app.tar.gz", ".dmg"))
+        names.update({
+            f"drcom-campus-macos-{arch}-v{ver}.app.tar.gz",
+            f"drcom-campus-macos-{arch}-v{ver}.dmg",
+            f"drcom-cli-macos-{arch}-v{ver}.tar.gz",
+            f"drcom-campus-linux-{arch}-v{ver}.tar.gz",
+            f"drcom-cli-linux-{arch}-v{ver}.tar.gz",
+            f"drcom-campus-{rpm_ver}-1.{arch}.rpm",
+        })
+        deb_arch = "arm64" if arch == "aarch64" else "amd64"
+        names.add(f"drcom-campus_{deb_ver}_{deb_arch}.deb")
     return names
 
 
@@ -308,7 +425,7 @@ def main() -> None:
     package.add_argument("--revision", default="")
     package.add_argument("--tag")
     package.add_argument("--iscc", help="Inno Setup compiler path (Windows only)")
-    verify = commands.add_parser("verify-release", help="Verify exact four-target asset set and merge SHA256SUMS")
+    verify = commands.add_parser("verify-release", help="Verify exact five-target asset set and merge SHA256SUMS")
     verify.add_argument("--out", type=Path, required=True)
     verify.add_argument("--tag", required=True)
     args = parser.parse_args()

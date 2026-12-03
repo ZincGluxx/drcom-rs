@@ -36,6 +36,8 @@ jobs:
           # Oldest hosted Ubuntu baseline to avoid unnecessarily new glibc.
           - os: ubuntu-22.04
             target: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            target: aarch64-unknown-linux-gnu
     defaults:
       run:
         shell: bash
@@ -66,7 +68,7 @@ jobs:
             build-essential pkg-config libgtk-3-dev libxdo-dev libayatana-appindicator3-dev \
             libdbus-1-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-dev libxcb-shape0-dev libxcb-xfixes0-dev libudev-dev libfontconfig1-dev \
-            libfreetype6-dev libegl1-mesa-dev dpkg-dev desktop-file-utils
+            libfreetype6-dev libegl1-mesa-dev dpkg-dev desktop-file-utils rpm
       - name: Install locked toolchain components and verify native host
         env:
           NATIVE_TARGET: ${{ matrix.target }}
@@ -93,12 +95,14 @@ jobs:
         run: |
           sudo apt-get install --no-install-recommends -y shellcheck
           shellcheck install.sh packaging/install.sh scripts/package-linux.sh
-          python scripts/test_install.py
+          if [ "${{ matrix.target }}" = 'x86_64-unknown-linux-gnu' ]; then
+            python scripts/test_install.py
+          fi
       - name: Build all three release binaries
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
         run: cargo build --locked --release --workspace --bins --target '${{ matrix.target }}'
       - name: Verify CLI and daemon execute without authentication
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
         env:
           NATIVE_TARGET: ${{ matrix.target }}
         run: |
@@ -107,7 +111,7 @@ jobs:
           "target/$NATIVE_TARGET/release/drcom-cli$suffix" --help
           "target/$NATIVE_TARGET/release/drcom-daemon$suffix" --help
       - name: Locate Inno Setup 6 (install only if runner image lacks it)
-        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/'))
+        if: runner.os == 'Windows' && (github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/'))
         shell: pwsh
         run: |
           $compiler = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
@@ -118,7 +122,7 @@ jobs:
           if (-not (Test-Path -LiteralPath $compiler)) { throw 'ISCC.exe missing' }
           "ISCC=$compiler" >> $env:GITHUB_ENV
       - name: Package native binaries (macOS ad-hoc signed, never notarized)
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
         env:
           NATIVE_TARGET: ${{ matrix.target }}
           REVISION: ${{ github.sha }}
@@ -127,7 +131,7 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then options+=(--iscc "$ISCC"); fi
           python scripts/package.py package --target "$NATIVE_TARGET" --revision "$REVISION" "${options[@]}"
       - name: Upload downloadable native packages and per-asset checksums
-        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
+        if: github.event_name == 'workflow_dispatch' || github.ref == 'refs/heads/main' || github.ref == 'refs/heads/macos' || startsWith(github.ref, 'refs/tags/')
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: packages-${{ matrix.target }}
@@ -142,7 +146,7 @@ jobs:
   release:
     name: Publish verified tag assets (never PR or manual dispatch)
     needs: native
-    # All four native jobs must succeed. Manual runs, even from tags, NEVER publish.
+    # All five native jobs must succeed. Manual runs, even from tags, NEVER publish.
     if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
     runs-on: ubuntu-22.04
     timeout-minutes: 15

@@ -118,7 +118,7 @@ impl Backend {
                     request_hide_to_tray(&ui, &tray, &last_tooltip, &release_requested, &note);
                 }
                 Notification::OpenUrl { url } => {
-                    if let Err(error) = platform::open_url(&url) {
+                    if let Err(error) = platform::open_portal_window(&url) {
                         event_log::record(&format!("打开登录后网页失败：{error}"));
                         if let Some(window) = upgrade(&ui) {
                             window.set_status_detail(format!("无法打开网页：{error}").into());

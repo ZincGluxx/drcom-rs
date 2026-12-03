@@ -16,13 +16,16 @@ architecture, copies legal notices/config template, then emits checksums.
   `hdiutil`. No Developer ID certificate, Apple account or secrets are required.
   The app is **ad-hoc signed, NOT notarized**. Icons are generated from the
   existing GUI PNG with native tools; all executables are in `Contents/MacOS`.
-- Linux x64: GCC/Clang, `pkg-config`, GTK3, Ayatana AppIndicator, libxdo, D-Bus,
-  X11/Wayland/xkbcommon, udev, fontconfig/freetype development packages. `.deb`
-  additionally needs `dpkg-dev` (`dpkg-shlibdeps`, `dpkg-deb`) and
-  `desktop-file-utils`. The workflow installs the exact apt list. Runtime linked
-  library versions are calculated by `dpkg-shlibdeps` on Ubuntu 22.04, with
-  dynamically loaded desktop/tray dependencies declared explicitly. A Secret
-  Service provider is recommended. This is **not an AppImage** and not static.
+- Linux x64 / arm64: GCC/Clang, `pkg-config`, GTK3, Ayatana AppIndicator, libxdo,
+  D-Bus, X11/Wayland/xkbcommon, udev, fontconfig/freetype development packages.
+  `.deb` needs `dpkg-dev` (`dpkg-shlibdeps`, `dpkg-deb`) and
+  `desktop-file-utils`; `.rpm` needs `rpm` (`rpmbuild`, `rpm`). The workflow
+  installs the exact apt list. `.deb` runtime linked library versions are
+  calculated by `dpkg-shlibdeps` (`ubuntu-22.04` for x86_64, `ubuntu-24.04-arm`
+  for aarch64), with dynamically loaded desktop/tray dependencies declared
+  explicitly; `.rpm` uses `AutoReqProv: no` for cross-distro compatibility. A
+  Secret Service provider is recommended. These are **not AppImages** and not
+  static.
 
 ## Local builds
 
@@ -40,6 +43,9 @@ python3 scripts/package.py package --target x86_64-apple-darwin
 
 cargo build --locked --release --workspace --bins --target x86_64-unknown-linux-gnu
 python3 scripts/package.py package --target x86_64-unknown-linux-gnu
+
+cargo build --locked --release --workspace --bins --target aarch64-unknown-linux-gnu
+python3 scripts/package.py package --target aarch64-unknown-linux-gnu
 ```
 
 Use `--bin-dir target/release` for an ordinary local release build without
@@ -60,32 +66,37 @@ locked workspace build + the new Python packager.
 ## CI, manual artifacts and release safety
 
 `.github/workflows/native.yml` runs format, Clippy (`-D warnings`), locked native
-workspace tests and package unit tests on Windows x64, macOS arm64, macOS x64 and
-Linux x64. Every Cargo build/test/Clippy command uses `--locked`; Cargo.lock is
-checked for changes. Rust is pinned to 1.98.0 with rustfmt/Clippy.
+workspace tests and package unit tests on Windows x64, macOS arm64, macOS x64,
+Linux x64 (`ubuntu-22.04`), and Linux arm64 (`ubuntu-24.04-arm`). Every Cargo
+build/test/Clippy command uses `--locked`; `Cargo.lock` is checked for changes.
+Rust is pinned to 1.98.0 with rustfmt/Clippy.
 
 - PR/ordinary branch pushes: validation only; read-only contents, no custom secrets,
   persisted checkout token, `pull_request_target` or privileged workflow trigger.
-- Pushes to the integration branch `macos`: also build/package all four targets
-  and upload artifacts, so the first branch push validates native packaging
-  without requiring manual dispatch or creating a Release.
-- **Run workflow** (`workflow_dispatch`): builds all four targets and uploads
+- Pushes to `main` or `macos`: also build/package all five targets and upload
+  downloadable `packages-<triple>` artifacts without creating a Release.
+- **Run workflow** (`workflow_dispatch`): builds all five targets and uploads
   `packages-<triple>` artifacts (14-day retention). It **never creates a Release**,
   even if manually run from a tag. Download artifacts from the Actions run page.
 - **Pushing a `v*` tag**: checks exact `v<workspace.package.version>`, validates all
-  four targets, builds/packages all binaries, then an isolated release job gets
+  five targets, builds/packages all binaries, then an isolated release job gets
   `contents: write`. Only that job receives its token in the publishing step.
-  It verifies all **8 primary assets** and every individual checksum, merges
+  It verifies all **17 primary assets** and every individual checksum, merges
   `SHA256SUMS`, and publishes via GitHub CLI. A prerelease version gets a
   prerelease Release. Existing Releases are never silently overwritten.
 - No signing/notarization secrets or manual publish toggle exist. To test a
   release candidate without publishing, use manual dispatch, **not a tag push**.
 - This implementation does not push tags, commit, push or publish by itself.
 
-Expected main assets: Windows setup EXE + portable ZIP; macOS arm64 and x64 each
-`.app.tar.gz` (contains an actual `.app`) + DMG; Linux portable tar.gz + amd64 DEB.
+Expected main assets across 5 targets (17 total):
+- Windows x64: setup EXE, portable ZIP, standalone `drcom-cli` ZIP.
+- macOS arm64 and x64 (each): `.app.tar.gz`, DMG, standalone `drcom-cli` `.tar.gz`
+  (all ad-hoc signed).
+- Linux x64 and arm64 (each): portable `.tar.gz`, `.deb` (`amd64`/`arm64`),
+  `.rpm` (`x86_64`/`aarch64`), standalone `drcom-cli` `.tar.gz`.
 Each gets `.sha256`, and Release includes aggregate `SHA256SUMS`. All archives,
-app bundles and installers include LICENSE, NOTICE and THIRD-PARTY-NOTICES.md.
+app bundles and installers include LICENSE, NOTICE, THIRD-PARTY-NOTICES.md,
+`drcom.ini.example`, `BUILD-INFO.json` and `RELEASE-NOTES.txt`.
 
 ## Linux branch compatibility and installation
 
@@ -115,13 +126,14 @@ for script in install.sh packaging/install.sh scripts/package-linux.sh; do bash 
 shellcheck install.sh packaging/install.sh scripts/package-linux.sh
 # Linux only, isolated temporary HOME and localhost HTTP server; no real accounts:
 python3 scripts/test_install.py
-# Validate exact four-target release directory without publishing:
+# Validate exact five-target release directory without publishing:
 python scripts/package.py verify-release --out release-assets --tag v1.2.3
 # If installed: actionlint .github/workflows/native.yml
 ```
 
-Cross-platform unit tests cover architecture rejection, tag mismatch, Windows
-staging/defines/ZIP, macOS relative executable/Info.plist/legal files, Linux
-legacy tar layout/executable modes, missing binaries and release-set/checksum
-tampering. Native macOS DMG/codesign and Linux dpkg execution are validated on
-the corresponding GitHub runner; Windows-local tests cannot prove those tools.
+Cross-platform unit tests cover architecture rejection (including Linux x86_64 and
+aarch64 ELF machines), tag mismatch, Windows staging/defines/ZIP/CLI-ZIP, macOS
+relative executable/Info.plist/legal files/ad-hoc signing, Linux tar layout/RPM
+spec/DEB staging/standalone CLI archives, missing binaries and release-set/checksum
+tampering. Native macOS DMG/codesign and Linux dpkg/rpmbuild execution are validated
+on the corresponding GitHub runner; Windows-local tests cannot prove those tools.
