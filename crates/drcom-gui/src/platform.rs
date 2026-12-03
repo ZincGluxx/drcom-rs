@@ -1,0 +1,471 @@
+//! Desktop integration, kept out of the frontend-independent backend.
+
+use std::io;
+use std::path::Path;
+use std::process::Command;
+
+/// Copy diagnostic text without putting it on the process command line.
+pub fn copy(text: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        clipboard_win::set_clipboard_string(text).map_err(io::Error::other)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        pipe_text(Command::new("/usr/bin/pbcopy"), text)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut command = Command::new("wl-copy");
+            command.args(["--type", "text/plain;charset=utf-8"]);
+            if pipe_text(command, text).is_ok() {
+                return Ok(());
+            }
+        }
+        let mut command = Command::new("xclip");
+        command.args(["-selection", "clipboard"]);
+        if pipe_text(command, text).is_ok() {
+            return Ok(());
+        }
+        let mut command = Command::new("xsel");
+        command.args(["--clipboard", "--input"]);
+        pipe_text(command, text).map_err(|_| io::Error::other(
+            "无法访问剪贴板：Wayland 请安装 wl-clipboard，X11 请安装 xclip 或 xsel；也可导出诊断文件",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn pipe_text(mut command: Command, text: &str) -> io::Result<()> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = command
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()?;
+    let result = child
+        .stdin
+        .take()
+        .ok_or_else(|| io::Error::other("无法打开剪贴板输入"))?
+        .write_all(text.as_bytes());
+    let status = child.wait()?;
+    result?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(io::Error::other("剪贴板工具执行失败"))
+    }
+}
+
+pub fn export(report: &str) -> io::Result<std::path::PathBuf> {
+    let directory = drcom_core::preferences::data_directory()?;
+    std::fs::create_dir_all(&directory)?;
+    let path = directory.join(format!(
+        "drcom-诊断-{}.txt",
+        drcom_core::event_log::compact_timestamp()
+    ));
+    let mut bytes = Vec::with_capacity(report.len() + 3);
+    bytes.extend_from_slice(&[0xef, 0xbb, 0xbf]);
+    bytes.extend_from_slice(report.as_bytes());
+    std::fs::write(&path, bytes)?;
+    let _ = reveal(&directory);
+    Ok(path)
+}
+
+pub fn reveal(directory: &Path) -> io::Result<()> {
+    #[cfg(windows)]
+    let mut command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = Command::new("explorer.exe");
+        command.creation_flags(0x08000000);
+        command
+    };
+    #[cfg(target_os = "macos")]
+    let mut command = Command::new("/usr/bin/open");
+    #[cfg(target_os = "linux")]
+    let mut command = Command::new("xdg-open");
+    command.arg(directory).spawn()?;
+    Ok(())
+}
+
+pub fn open_network_settings() -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("control.exe")
+            .arg("ncpa.cpl")
+            .creation_flags(0x08000000)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open")
+            .arg("x-apple.systempreferences:com.apple.Network-Settings.extension")
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for (program, arguments) in [
+            ("nm-connection-editor", &[][..]),
+            ("gnome-control-center", &["network"][..]),
+            ("systemsettings", &["kcm_networkmanagement"][..]),
+        ] {
+            if Command::new(program).args(arguments).spawn().is_ok() {
+                return Ok(());
+            }
+        }
+        Err(io::Error::other(
+            "请打开桌面的网络设置，或安装 NetworkManager 的 nm-connection-editor",
+        ))
+    }
+}
+
+fn validate_http_url(url: &str) -> io::Result<()> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "仅支持打开 http 或 https 链接",
+        ));
+    }
+    if url.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "链接包含非法控制字符",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens an `http://` or `https://` URL in the default system browser.
+pub fn open_url(url: &str) -> io::Result<()> {
+    validate_http_url(url)?;
+    open_validated_url(url)
+}
+
+fn open_validated_url(url: &str) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(0x08000000)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "当前平台不支持打开网页",
+        ))
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const PORTAL_WINDOW_WIDTH: i32 = 680;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const PORTAL_WINDOW_HEIGHT: i32 = 480;
+
+#[cfg(any(windows, test))]
+fn centered_window_position(
+    screen_width: i32,
+    screen_height: i32,
+    window_width: i32,
+    window_height: i32,
+) -> (i32, i32) {
+    let x = screen_width.saturating_sub(window_width).max(0) / 2;
+    let y = screen_height.saturating_sub(window_height).max(0) / 2;
+    (x, y)
+}
+
+#[cfg(windows)]
+fn primary_screen_size() -> (i32, i32) {
+    const SM_CXSCREEN: i32 = 0;
+    const SM_CYSCREEN: i32 = 1;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetSystemMetrics(n_index: i32) -> i32;
+    }
+    // SAFETY: `GetSystemMetrics` is a thread-safe Win32 query taking integer metric IDs.
+    unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn portal_profile_directory() -> std::path::PathBuf {
+    drcom_core::preferences::data_directory()
+        .map(|directory| directory.join("portal-webview"))
+        .unwrap_or_else(|_| std::env::temp_dir().join("drcom-portal-webview"))
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn launch_chromium_app(
+    program: &std::ffi::OsStr,
+    url: &str,
+    position: Option<(i32, i32)>,
+) -> io::Result<()> {
+    use std::ffi::OsString;
+    use std::process::Stdio;
+
+    let mut app_arg = OsString::from("--app=");
+    app_arg.push(url);
+
+    let mut profile_arg = OsString::from("--user-data-dir=");
+    profile_arg.push(portal_profile_directory().as_os_str());
+
+    let mut command = Command::new(program);
+    command.arg(app_arg).arg(format!(
+        "--window-size={PORTAL_WINDOW_WIDTH},{PORTAL_WINDOW_HEIGHT}"
+    ));
+    if let Some((x, y)) = position {
+        command.arg(format!("--window-position={x},{y}"));
+    }
+    command
+        .arg(profile_arg)
+        .args(["--no-first-run", "--no-default-browser-check"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        command.creation_flags(0x08000000);
+    }
+    command.spawn()?;
+    Ok(())
+}
+
+#[cfg(windows)]
+fn windows_portal_browsers() -> Vec<std::path::PathBuf> {
+    let mut candidates = Vec::new();
+    let roots: Vec<std::path::PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
+        .into_iter()
+        .filter_map(std::env::var_os)
+        .map(std::path::PathBuf::from)
+        .collect();
+    for root in &roots {
+        candidates.push(root.join(r"Microsoft\Edge\Application\msedge.exe"));
+    }
+    for root in &roots {
+        candidates.push(root.join(r"Google\Chrome\Application\chrome.exe"));
+    }
+    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
+        candidates.push(local.join(r"Google\Chrome\Application\chrome.exe"));
+    }
+    candidates
+}
+
+#[cfg(target_os = "macos")]
+fn macos_portal_browsers() -> Vec<std::path::PathBuf> {
+    let mut candidates = vec![
+        std::path::PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
+        std::path::PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
+    ];
+    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
+        candidates.push(home.join("Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
+        candidates.push(home.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+    }
+    candidates
+}
+
+/// Opens the post-login portal URL in a standalone chromeless WebView-style app
+/// window (centered on Windows), falling back to the default system browser.
+pub fn open_portal_window(url: &str) -> io::Result<()> {
+    validate_http_url(url)?;
+    #[cfg(windows)]
+    {
+        let (screen_width, screen_height) = primary_screen_size();
+        let position = centered_window_position(
+            screen_width,
+            screen_height,
+            PORTAL_WINDOW_WIDTH,
+            PORTAL_WINDOW_HEIGHT,
+        );
+        for candidate in windows_portal_browsers() {
+            if candidate.is_file()
+                && launch_chromium_app(candidate.as_os_str(), url, Some(position)).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        open_validated_url(url)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        for candidate in macos_portal_browsers() {
+            if candidate.is_file() && launch_chromium_app(candidate.as_os_str(), url, None).is_ok()
+            {
+                return Ok(());
+            }
+        }
+        open_validated_url(url)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        for program in [
+            "microsoft-edge",
+            "google-chrome",
+            "chromium",
+            "chromium-browser",
+        ] {
+            if launch_chromium_app(std::ffi::OsStr::new(program), url, None).is_ok() {
+                return Ok(());
+            }
+        }
+        open_validated_url(url)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        open_validated_url(url)
+    }
+}
+
+pub fn font_family() -> &'static str {
+    if cfg!(target_os = "windows") {
+        "Microsoft YaHei UI"
+    } else if cfg!(target_os = "macos") {
+        "PingFang SC"
+    } else {
+        "Noto Sans CJK SC"
+    }
+}
+
+/// Reused from the Linux branch. No watcher (e.g. stock GNOME) must not mean
+/// an inaccessible hidden window. The caller minimizes to the dock instead.
+pub fn tray_available() -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        if let Ok(output) = Command::new("busctl")
+            .args([
+                "--user",
+                "--timeout=2",
+                "status",
+                "org.kde.StatusNotifierWatcher",
+            ])
+            .output()
+        {
+            return output.status.success();
+        }
+        if let Ok(output) = Command::new("gdbus")
+            .args([
+                "call",
+                "--session",
+                "--dest",
+                "org.freedesktop.DBus",
+                "--object-path",
+                "/org/freedesktop/DBus",
+                "--method",
+                "org.freedesktop.DBus.NameHasOwner",
+                "org.kde.StatusNotifierWatcher",
+            ])
+            .output()
+        {
+            return output.status.success()
+                && String::from_utf8_lossy(&output.stdout).contains("true");
+        }
+    }
+    true
+}
+
+/// Best-effort Linux X11 theme hint from the existing Linux branch. On the
+/// other platforms Slint follows native ThemeChanged notifications directly.
+pub fn scheme_hint() -> Option<i32> {
+    #[cfg(target_os = "linux")]
+    {
+        fn output(program: &str, args: &[&str]) -> Option<String> {
+            let output = Command::new(program).args(args).output().ok()?;
+            output
+                .status
+                .success()
+                .then(|| String::from_utf8_lossy(&output.stdout).into_owned())
+        }
+        if let Some(value) = output(
+            "gsettings",
+            &["get", "org.gnome.desktop.interface", "color-scheme"],
+        ) {
+            if value.contains("prefer-dark") {
+                return Some(2);
+            }
+            if value.contains("prefer-light") {
+                return Some(1);
+            }
+            if let Some(theme) = output(
+                "gsettings",
+                &["get", "org.gnome.desktop.interface", "gtk-theme"],
+            ) {
+                return Some(if theme.to_ascii_lowercase().contains("dark") {
+                    2
+                } else {
+                    1
+                });
+            }
+        }
+        for tool in ["kreadconfig6", "kreadconfig5"] {
+            if let Some(value) = output(
+                tool,
+                &[
+                    "--file",
+                    "kdeglobals",
+                    "--group",
+                    "General",
+                    "--key",
+                    "ColorScheme",
+                ],
+            ) && !value.trim().is_empty()
+            {
+                return Some(if value.to_ascii_lowercase().contains("dark") {
+                    2
+                } else {
+                    1
+                });
+            }
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{centered_window_position, open_portal_window, validate_http_url};
+
+    #[test]
+    fn open_url_validation_allows_http_https_and_rejects_other_schemes() {
+        assert!(validate_http_url("http://login.jlu.edu.cn/notice.php?id=20230001").is_ok());
+        assert!(validate_http_url("https://ip.jlu.edu.cn/pay/").is_ok());
+        assert!(validate_http_url("").is_err());
+        assert!(validate_http_url("javascript:alert(1)").is_err());
+        assert!(validate_http_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_http_url("https://ip.jlu.edu.cn/pay/\n").is_err());
+    }
+
+    #[test]
+    fn open_portal_window_rejects_invalid_urls_before_spawning() {
+        assert!(open_portal_window("").is_err());
+        assert!(open_portal_window("javascript:alert(1)").is_err());
+        assert!(open_portal_window("file:///C:/Windows/win.ini").is_err());
+        assert!(open_portal_window("http://login.jlu.edu.cn/notice.php\r\n").is_err());
+    }
+
+    #[test]
+    fn centered_window_position_centers_and_clamps_to_origin() {
+        assert_eq!(centered_window_position(1920, 1080, 680, 480), (620, 300));
+        assert_eq!(centered_window_position(1366, 768, 680, 480), (343, 144));
+        assert_eq!(centered_window_position(680, 480, 680, 480), (0, 0));
+        assert_eq!(centered_window_position(640, 400, 680, 480), (0, 0));
+        assert_eq!(centered_window_position(0, 0, 680, 480), (0, 0));
+        assert_eq!(centered_window_position(-100, -50, 680, 480), (0, 0));
+    }
+}

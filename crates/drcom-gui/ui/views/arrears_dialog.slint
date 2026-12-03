@@ -1,0 +1,96 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/controls.slint";
+import { Card } from "../components/cards.slint";
+
+export component ArrearsDialog inherits Rectangle {
+    in property <string> arrears-message;
+    in property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
+
+    callback dismiss-requested();
+    callback open-pay-url-requested();
+
+    background: #00000080;
+
+    TouchArea {
+        // Block pointer events behind the modal backdrop.
+    }
+
+    Card {
+        width: 300px;
+        height: dialog-content.preferred-height;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+
+        dialog-content := VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+
+            Text {
+                text: "账号已欠费";
+                color: Theme.danger-text;
+                font-size: 14px;
+                font-weight: 700;
+            }
+
+            if root.arrears-message != "" : Text {
+                text: root.arrears-message;
+                color: Theme.body-text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            Text {
+                text: "请前往自助服务平台缴费后重试。";
+                color: Theme.body-text;
+                font-size: 12px;
+                wrap: word-wrap;
+            }
+
+            Rectangle {
+                border-radius: 6px;
+                background: Theme.accent-soft;
+
+                HorizontalLayout {
+                    padding-top: 5px;
+                    padding-bottom: 5px;
+                    padding-left: 8px;
+                    padding-right: 8px;
+
+                    Text {
+                        text: root.arrears-pay-url;
+                        color: Theme.accent;
+                        font-size: 11px;
+                        wrap: word-wrap;
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                padding-top: 2px;
+                spacing: 8px;
+
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    kind: "secondary";
+                    font-size: 12px;
+                    text: "关闭";
+                    clicked => {
+                        root.dismiss-requested();
+                    }
+                }
+
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    kind: "primary";
+                    font-size: 12px;
+                    text: "前往缴费";
+                    clicked => {
+                        root.open-pay-url-requested();
+                    }
+                }
+            }
+        }
+    }
+}

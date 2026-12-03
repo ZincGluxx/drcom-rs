@@ -1,0 +1,35 @@
+DrCom Campus / drcom-rs — native Rust + Slint release
+
+GUI bundles include drcom-campus (GUI), drcom-cli and drcom-daemon.
+Standalone CLI archives (drcom-cli-*) include drcom-cli and drcom-daemon only.
+The daemon is not installed as a privileged/system service and is not auto-started.
+LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, drcom.ini.example and BUILD-INFO.json
+travel with every package. Source: https://github.com/ZincGluxx/drcom-rs
+(version and revision are recorded in BUILD-INFO.json).
+
+Windows x64: use the setup installer, extract the portable ZIP, or use the
+standalone drcom-cli ZIP. The installer needs administrator permission;
+portable and CLI archives do not. Account/preferences data is retained on uninstall.
+
+macOS arm64/x64: open the DMG and drag DrCom Campus.app into Applications
+(or extract .app.tar.gz), or extract the standalone drcom-cli tar.gz.
+All binaries are AD-HOC SIGNED, NOT Developer ID signed and NOT NOTARIZED.
+Gatekeeper can block downloaded builds; review/trust the source before allowing it
+in System Settings > Privacy & Security. Do not disable Gatekeeper globally.
+CLI/daemon inside the app: '/Applications/DrCom Campus.app/Contents/MacOS/drcom-cli' --help
+
+Linux x64 / arm64: extract drcom-campus-linux-<arch>-v<ver>.tar.gz and run
+./install.sh, install the .deb (apt) or .rpm (dnf/zypper/rpm), or extract the
+standalone drcom-cli tar.gz. Archives are NOT AppImages and link dynamically to
+glibc (x86_64 built on Ubuntu 22.04, aarch64 built on Ubuntu 24.04).
+Required GUI/tray runtime: GTK3, Ayatana AppIndicator, X11/Wayland, xkbcommon,
+libxdo and D-Bus. A session Secret Service provider (GNOME Keyring or compatible)
+is recommended for credential storage; no provider means secure persistence may
+be unavailable (never plaintext fallback). GNOME needs an AppIndicator extension
+for a visible tray. Optional diagnostics use curl/ping/iproute2; NetworkManager
+and wl-clipboard/xclip are optional integrations.
+Portable install is user-only (~/.local); .deb and .rpm install to /usr without
+enabling a daemon or autostart. No installer removes account data.
+
+Verify the downloaded asset with its .sha256 or the release SHA256SUMS file.
+Checksums detect corruption; they are not a signature or proof of provenance.

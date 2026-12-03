@@ -1,0 +1,54 @@
+import { Palette } from "std-widgets.slint";
+
+// Semantic design tokens derived from the platform colour scheme.
+// Custom controls bind directly to `Theme` instead of `std-widgets.slint`
+// native chrome so dark mode stays consistently dark across all platforms.
+export global Theme {
+    // 0 = follow the system, 1 = force light, 2 = force dark.
+    in-out property <int> scheme-override: 0;
+    out property <bool> dark: scheme-override == 2
+        || (scheme-override != 1 && Palette.color-scheme == ColorScheme.dark);
+
+    // Window & surface hierarchy
+    out property <color> window-background: dark ? #12151c : #f3f5f9;
+    out property <color> surface-background: dark ? #1a1e28 : #ffffff;
+    out property <color> surface-subtle: dark ? #212633 : #f7f9fc;
+    out property <color> surface-border: dark ? #2c3344 : #e2e7f0;
+    out property <color> hero-background: dark ? #192438 : #edf4ff;
+    out property <color> divider: dark ? #282f3f : #e8edf4;
+
+    // Typography
+    out property <color> heading-text: dark ? #f1f4f9 : #141821;
+    out property <color> body-text: dark ? #c9d1df : #333d4b;
+    out property <color> muted-text: dark ? #94a0b4 : #596577;
+
+    // Accent & primary action
+    out property <color> accent: dark ? #6ea8fe : #1d5fd6;
+    out property <color> accent-primary-bg: dark ? #2563eb : #1d5fd6;
+    out property <color> accent-hover: dark ? #3b82f6 : #174fb5;
+    out property <color> accent-pressed: dark ? #1d4ed8 : #124096;
+    out property <color> accent-soft: dark ? #1d2d4a : #e8f0fe;
+    out property <color> primary-button-text: #ffffff;
+
+    // Brand mark
+    out property <color> brand-mark-background: dark ? #2563eb : #1d5fd6;
+    out property <color> brand-mark-text: #ffffff;
+
+    // Semantic statuses
+    out property <color> online-text: dark ? #5ee29b : #157347;
+    out property <color> online-soft: dark ? #143025 : #e7f7ef;
+    out property <color> warning-text: dark ? #fbbf24 : #9a5800;
+    out property <color> warning-soft: dark ? #2d2412 : #fff4db;
+    out property <color> danger-text: dark ? #f87171 : #c62828;
+    out property <color> danger-soft: dark ? #2f1b20 : #fdecec;
+    out property <color> danger-border: dark ? #5c2b33 : #f6c9c9;
+
+    // Inputs & interactive controls
+    out property <color> input-background: dark ? #141821 : #f9fafc;
+    out property <color> input-border: dark ? #343d52 : #d5dce6;
+    out property <color> control-background: dark ? #242a38 : #eef2f7;
+    out property <color> control-hover: dark ? #2e3647 : #e3e9f2;
+    out property <color> control-pressed: dark ? #384256 : #d7dfec;
+    out property <color> switch-track-off: dark ? #3a4358 : #cbd3df;
+    out property <color> switch-knob: dark ? #f1f4f9 : #ffffff;
+}

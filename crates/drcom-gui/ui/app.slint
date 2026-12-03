@@ -1,0 +1,297 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { StatusPill, SegmentedTabs } from "components/controls.slint";
+import { ConnectView } from "views/connect_view.slint";
+import { NetworkView } from "views/network_view.slint";
+import { SettingsView } from "views/settings_view.slint";
+import { NetworkEditorView } from "views/network_editor.slint";
+import { ArrearsDialog } from "views/arrears_dialog.slint";
+
+export { Theme } from "theme.slint";
+
+export component AppTray inherits SystemTrayIcon {
+    // Declared here rather than assigned to the builtin `tooltip` from Rust: a
+    // tray-rooted component does not expose its parent's properties to the
+    // language bindings. The hover text is the only thing a user can see once the
+    // window has been hidden, so it has to be reachable from the backend.
+    in-out property <string> tray-tooltip: "DrCom 校园网助手";
+    icon: @image-url("../assets/icon-32.png");
+    tooltip: tray-tooltip;
+    title: "DrCom 校园网助手";
+    callback show-requested();
+    callback quit-requested();
+    clicked => { show-requested(); }
+    Menu {
+        MenuItem { title: "显示主窗口"; activated => { show-requested(); } }
+        MenuSeparator { }
+        MenuItem { title: "退出程序"; activated => { quit-requested(); } }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "DrCom 校园网助手";
+    icon: @image-url("../assets/icon-128.png");
+    preferred-width: 360px;
+    preferred-height: 390px;
+    min-width: 340px;
+    min-height: 360px;
+    max-width: 480px;
+    max-height: 600px;
+    in-out property <string> ui-font-family;
+    in-out property <bool> tray-available: true;
+    default-font-family: ui-font-family;
+    default-font-size: 12px;
+    background: Theme.window-background;
+
+    in-out property <string> username;
+    in-out property <string> password;
+    in-out property <string> connection-state: "未连接";
+    in-out property <string> status-detail: "正在查找可用的网络连接…";
+    in-out property <string> last-failure: "本次运行尚未发生连接问题";
+    in-out property <string> last-failure-stage: "--";
+    in-out property <string> last-failure-code: "--";
+    in-out property <string> last-failure-time: "--";
+    in-out property <string> last-failure-duration: "--";
+    in-out property <string> last-failure-retry: "--";
+    in-out property <bool> failure-details-expanded: false;
+    in-out property <string> campus-page-status: "网页状态尚未检测";
+    in-out property <string> adapter-name: "尚未选择";
+    in-out property <string> ipv4-address: "--";
+    in-out property <string> mac-address: "--";
+    in-out property <string> duration: "--";
+    in-out property <string> gateway: "--";
+    in-out property <string> dns: "--";
+    in-out property <string> ipv6: "--";
+    in-out property <string> campus-result: "未检测";
+    in-out property <string> ipv4-result: "未检测";
+    in-out property <string> ipv6-result: "未检测";
+    in-out property <bool> probe-busy: false;
+    in-out property <bool> auto-reconnect: true;
+    in-out property <bool> auto-login: false;
+    in-out property <bool> start-with-windows: false;
+    // Mirrors the C# client's "关闭到托盘": with it on, the close button hides the
+    // window and a successful login tucks it into the tray after three seconds;
+    // with it off, closing the window really exits.
+    in-out property <bool> minimize-to-tray: true;
+    in-out property <string> config-status: "未保存";
+    in-out property <bool> session-active: false;
+    in-out property <bool> online: false;
+    private property <bool> show-password: false;
+    in-out property <bool> network-editor-visible: false;
+    in-out property <bool> network-busy: false;
+    in-out property <string> edit-adapter-name;
+    in-out property <string> edit-ip;
+    in-out property <string> edit-mask;
+    in-out property <string> edit-gateway;
+    in-out property <string> edit-dns;
+    in-out property <string> network-message;
+
+    in-out property <int> connection-phase: 0;
+    in-out property <bool> adapter-available: true;
+    in-out property <int> active-tab: 0;
+    in-out property <string> app-version: "";
+
+    in-out property <bool> open-portal-on-login: false;
+    in-out property <bool> failure-arrears: false;
+    in-out property <bool> arrears-dialog-visible: false;
+    in-out property <string> arrears-message: "";
+    in-out property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
+
+    callback connect-requested(string, string, bool);
+    callback disconnect-requested();
+    callback refresh-requested();
+    callback probe-requested(int);
+    callback copy-requested();
+    callback export-requested();
+    callback network-settings-requested();
+    callback system-network-requested();
+    callback apply-network-requested(string, string, string, string);
+    callback save-requested(string, string, bool, bool, bool, bool, bool);
+    callback clear-password-requested();
+    // Dismisses the backend-owned static-IP editor so the next state push cannot reopen it.
+    callback close-network-editor-requested();
+    callback minimize-to-tray-toggled(bool);
+    callback open-portal-on-login-toggled(bool);
+    callback open-pay-url-requested();
+    callback dismiss-arrears-dialog-requested();
+
+    VerticalLayout {
+        padding-top: 8px;
+        spacing: 6px;
+
+        // Top Header
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            height: 26px;
+            spacing: 6px;
+
+            Rectangle {
+                width: 20px;
+                background: transparent;
+
+                Image {
+                    width: 20px;
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    source: @image-url("../assets/icon-32.png");
+                }
+            }
+
+            Text {
+                horizontal-stretch: 1;
+                text: "DrCom";
+                color: Theme.heading-text;
+                font-size: 13px;
+                font-weight: 700;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+
+            Rectangle {
+                width: pill.preferred-width;
+                background: transparent;
+
+                pill := StatusPill {
+                    y: (parent.height - self.height) / 2;
+                    connection-phase: root.connection-phase;
+                    text: root.online ? ("已连接 · " + root.duration) : root.connection-state;
+                }
+            }
+        }
+
+        // 3-Tab Segmented Bar
+        if !root.network-editor-visible : HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+
+            SegmentedTabs {
+                active-tab <=> root.active-tab;
+            }
+        }
+
+        // Main Scrollable Content
+        ScrollView {
+            vertical-stretch: 1;
+
+            VerticalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                padding-bottom: 6px;
+
+                if !root.network-editor-visible && root.active-tab == 0 : ConnectView {
+                    connection-state: root.connection-state;
+                    status-detail: root.status-detail;
+                    online: root.online;
+                    session-active: root.session-active;
+                    connection-phase: root.connection-phase;
+                    duration: root.duration;
+                    adapter-name: root.adapter-name;
+                    ipv4-address: root.ipv4-address;
+                    adapter-available: root.adapter-available;
+                    last-failure: root.last-failure;
+                    last-failure-stage: root.last-failure-stage;
+                    last-failure-code: root.last-failure-code;
+                    last-failure-time: root.last-failure-time;
+                    last-failure-duration: root.last-failure-duration;
+                    last-failure-retry: root.last-failure-retry;
+                    failure-arrears: root.failure-arrears;
+                    failure-details-expanded <=> root.failure-details-expanded;
+                    username <=> root.username;
+                    password <=> root.password;
+                    show-password <=> root.show-password;
+                    auto-login: root.auto-login;
+                    auto-reconnect: root.auto-reconnect;
+                    start-with-windows: root.start-with-windows;
+                    minimize-to-tray: root.minimize-to-tray;
+                    open-portal-on-login: root.open-portal-on-login;
+                    config-status: root.config-status;
+
+                    connect-requested(u, p, ar) => { root.connect-requested(u, p, ar); }
+                    disconnect-requested() => { root.disconnect-requested(); }
+                    refresh-requested() => { root.refresh-requested(); }
+                    save-requested(u, p, al, ar, sw, mt, op) => { root.save-requested(u, p, al, ar, sw, mt, op); }
+                    open-pay-url-requested() => { root.open-pay-url-requested(); }
+                }
+
+                if !root.network-editor-visible && root.active-tab == 1 : NetworkView {
+                    session-active: root.session-active;
+                    adapter-name: root.adapter-name;
+                    ipv4-address: root.ipv4-address;
+                    gateway: root.gateway;
+                    dns: root.dns;
+                    ipv6: root.ipv6;
+                    campus-page-status: root.campus-page-status;
+                    probe-busy: root.probe-busy;
+                    campus-result: root.campus-result;
+                    ipv4-result: root.ipv4-result;
+                    ipv6-result: root.ipv6-result;
+
+                    refresh-requested() => { root.refresh-requested(); }
+                    network-settings-requested() => { root.network-settings-requested(); }
+                    probe-requested(k) => { root.probe-requested(k); }
+                    copy-requested() => { root.copy-requested(); }
+                    export-requested() => { root.export-requested(); }
+                }
+
+                if !root.network-editor-visible && root.active-tab == 2 : SettingsView {
+                    session-active: root.session-active;
+                    tray-available: root.tray-available;
+                    username: root.username;
+                    password: root.password;
+                    auto-login <=> root.auto-login;
+                    auto-reconnect <=> root.auto-reconnect;
+                    start-with-windows <=> root.start-with-windows;
+                    minimize-to-tray <=> root.minimize-to-tray;
+                    open-portal-on-login <=> root.open-portal-on-login;
+                    config-status: root.config-status;
+                    app-version: root.app-version;
+
+                    minimize-to-tray-toggled(v) => { root.minimize-to-tray-toggled(v); }
+                    open-portal-on-login-toggled(v) => { root.open-portal-on-login-toggled(v); }
+                    save-requested(u, p, al, ar, sw, mt, op) => { root.save-requested(u, p, al, ar, sw, mt, op); }
+                    clear-password-requested() => { root.clear-password-requested(); }
+                    network-settings-requested() => { root.network-settings-requested(); }
+                    system-network-requested() => { root.system-network-requested(); }
+                }
+
+                if root.network-editor-visible : NetworkEditorView {
+                    network-editor-visible <=> root.network-editor-visible;
+                    network-busy: root.network-busy;
+                    edit-adapter-name: root.edit-adapter-name;
+                    edit-ip <=> root.edit-ip;
+                    edit-mask <=> root.edit-mask;
+                    edit-gateway <=> root.edit-gateway;
+                    edit-dns <=> root.edit-dns;
+                    network-message: root.network-message;
+
+                    close-network-editor-requested() => { root.close-network-editor-requested(); }
+                    system-network-requested() => { root.system-network-requested(); }
+                    apply-network-requested(ip, mask, gw, dns) => { root.apply-network-requested(ip, mask, gw, dns); }
+                }
+
+                // Absorb unused viewport height so cards stay at their natural compact size.
+                Rectangle {
+                    vertical-stretch: 1;
+                    min-height: 0px;
+                    background: transparent;
+                }
+            }
+        }
+    }
+
+    if root.arrears-dialog-visible : ArrearsDialog {
+        width: 100%;
+        height: 100%;
+        arrears-message: root.arrears-message;
+        arrears-pay-url: root.arrears-pay-url;
+
+        dismiss-requested() => {
+            root.arrears-dialog-visible = false;
+            root.dismiss-arrears-dialog-requested();
+        }
+        open-pay-url-requested() => {
+            root.open-pay-url-requested();
+        }
+    }
+}

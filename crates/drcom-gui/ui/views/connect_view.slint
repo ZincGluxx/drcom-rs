@@ -1,0 +1,195 @@
+import { Theme } from "../theme.slint";
+import { ActionButton, InputField } from "../components/controls.slint";
+import { Card, FailureBanner } from "../components/cards.slint";
+
+export component ConnectView inherits VerticalLayout {
+    in property <string> connection-state;
+    in property <string> status-detail;
+    in property <bool> online;
+    in property <bool> session-active;
+    in property <int> connection-phase;
+    in property <string> duration;
+    in property <string> adapter-name;
+    in property <string> ipv4-address;
+    in property <bool> adapter-available: true;
+
+    in property <string> last-failure;
+    in property <string> last-failure-stage;
+    in property <string> last-failure-code;
+    in property <string> last-failure-time;
+    in property <string> last-failure-duration;
+    in property <string> last-failure-retry;
+    in property <bool> failure-arrears: false;
+    in-out property <bool> failure-details-expanded;
+
+    in-out property <string> username;
+    in-out property <string> password;
+    in-out property <bool> show-password: false;
+    in property <bool> auto-login;
+    in property <bool> auto-reconnect;
+    in property <bool> start-with-windows;
+    in property <bool> minimize-to-tray;
+    in property <bool> open-portal-on-login;
+    in property <string> config-status;
+
+    callback connect-requested(string, string, bool);
+    callback disconnect-requested();
+    callback refresh-requested();
+    callback save-requested(string, string, bool, bool, bool, bool, bool);
+    callback open-pay-url-requested();
+
+    vertical-stretch: 0;
+    spacing: 8px;
+
+    // Compact Status Card
+    Card {
+        background: root.online ? Theme.online-soft : Theme.hero-background;
+        border-color: root.online ? Theme.online-soft : Theme.surface-border;
+
+        VerticalLayout {
+            padding-top: 9px;
+            padding-bottom: 9px;
+            padding-left: 11px;
+            padding-right: 11px;
+            spacing: 5px;
+
+            Text {
+                text: root.status-detail;
+                color: Theme.heading-text;
+                font-size: 12px;
+                font-weight: 600;
+                wrap: word-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.adapter-available
+                        ? (root.adapter-name + " · " + root.ipv4-address)
+                        : ("⚠ " + root.adapter-name);
+                    color: root.adapter-available ? Theme.muted-text : Theme.warning-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                ActionButton {
+                    width: 44px;
+                    height: 22px;
+                    kind: "ghost";
+                    font-size: 11px;
+                    text: "刷新";
+                    enabled: !root.session-active;
+                    clicked => {
+                        root.refresh-requested();
+                    }
+                }
+            }
+        }
+    }
+
+    // Conditional Compact Failure Banner
+    if !root.online && root.last-failure != "本次运行尚未发生连接问题" : FailureBanner {
+        message: root.last-failure;
+        stage: root.last-failure-stage;
+        code: root.last-failure-code;
+        time: root.last-failure-time;
+        duration: root.last-failure-duration;
+        retry: root.last-failure-retry;
+        failure-arrears: root.failure-arrears;
+        details-expanded <=> root.failure-details-expanded;
+        open-pay-url-requested() => {
+            root.open-pay-url-requested();
+        }
+    }
+
+    // Compact Account & Action Card
+    Card {
+        VerticalLayout {
+            padding-top: 10px;
+            padding-bottom: 10px;
+            padding-left: 11px;
+            padding-right: 11px;
+            spacing: 7px;
+
+            InputField {
+                field-height: 32px;
+                placeholder-text: "校园网账号";
+                text <=> root.username;
+                enabled: !root.session-active;
+            }
+
+            InputField {
+                field-height: 32px;
+                placeholder-text: "密码";
+                text <=> root.password;
+                input-type: root.show-password ? InputType.text : InputType.password;
+                enabled: !root.session-active;
+                trailing-text: root.show-password ? "隐藏" : "显示";
+                trailing-clicked => {
+                    root.show-password = !root.show-password;
+                }
+                accepted => {
+                    if !root.session-active {
+                        root.connect-requested(root.username, root.password, root.auto-reconnect);
+                    }
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 6px;
+
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    font-size: 12.5px;
+                    kind: !root.session-active
+                        ? "primary"
+                        : (root.online ? "danger" : "secondary");
+                    text: !root.session-active
+                        ? "连接"
+                        : (root.online
+                            ? "断开"
+                            : (root.connection-phase == 4 ? "正在断开…" : "取消"));
+                    enabled: !root.session-active || root.connection-phase != 4;
+                    clicked => {
+                        if root.session-active {
+                            root.disconnect-requested();
+                        } else {
+                            root.connect-requested(root.username, root.password, root.auto-reconnect);
+                        }
+                    }
+                }
+
+                ActionButton {
+                    width: 58px;
+                    height: 34px;
+                    kind: "secondary";
+                    font-size: 12px;
+                    text: "保存";
+                    enabled: !root.session-active;
+                    clicked => {
+                        root.save-requested(
+                            root.username,
+                            root.password,
+                            root.auto-login,
+                            root.auto-reconnect,
+                            root.start-with-windows,
+                            root.minimize-to-tray,
+                            root.open-portal-on-login
+                        );
+                    }
+                }
+            }
+
+            if root.config-status != "" && root.config-status != "未保存" : Text {
+                text: root.config-status;
+                color: Theme.muted-text;
+                font-size: 10.5px;
+                overflow: elide;
+            }
+        }
+    }
+}
