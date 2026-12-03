@@ -13,6 +13,7 @@ struct DiskPreferences {
     auto_login: bool,
     auto_reconnect: bool,
     minimize_to_tray: bool,
+    open_portal_on_login: bool,
     credential_saved: bool,
 }
 
@@ -31,6 +32,7 @@ impl DiskPreferences {
             auto_login: prefs.auto_login,
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: prefs.minimize_to_tray,
+            open_portal_on_login: prefs.open_portal_on_login,
             credential_saved: !prefs.password.is_empty() && !prefs.password_cleared,
         }
     }
@@ -42,6 +44,7 @@ impl DiskPreferences {
             auto_login: self.auto_login,
             auto_reconnect: self.auto_reconnect,
             minimize_to_tray: self.minimize_to_tray,
+            open_portal_on_login: self.open_portal_on_login,
         }
     }
 }

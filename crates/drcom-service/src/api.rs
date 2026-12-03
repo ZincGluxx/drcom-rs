@@ -35,6 +35,29 @@ use drcom_core::config::ClientConfig;
 /// snapshots, commands or notifications serialised over IPC.
 pub const API_VERSION: u32 = 1;
 
+/// Campus portal notice URL prefix opened after login when enabled.
+pub const POST_LOGIN_URL_PREFIX: &str = "http://login.jlu.edu.cn/notice.php?id=";
+
+/// Campus self-service payment page opened when an arrears failure is detected.
+pub const PAY_URL: &str = "https://ip.jlu.edu.cn/pay/";
+
+/// Builds the post-login campus portal notice URL for `username`, trimming
+/// whitespace and percent-encoding non-unreserved bytes safely.
+pub fn post_login_url(username: &str) -> String {
+    use std::fmt::Write;
+    let trimmed = username.trim();
+    let mut url = String::with_capacity(POST_LOGIN_URL_PREFIX.len() + trimmed.len());
+    url.push_str(POST_LOGIN_URL_PREFIX);
+    for byte in trimmed.bytes() {
+        if byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b'.' | b'~') {
+            url.push(byte as char);
+        } else {
+            let _ = write!(url, "%{byte:02X}");
+        }
+    }
+    url
+}
+
 /// Where the connection currently is, in terms a frontend can switch on.
 ///
 /// [`ConnectionView::state_text`] carries the same information as display text;
@@ -115,6 +138,10 @@ pub struct FailureView {
     pub duration: String,
     /// What the client will do next (`不会自动重试` / `将在 N 秒后重试…`).
     pub retry: String,
+    /// True when the rejection indicates account arrears, cost overrun, or
+    /// suspension/expiry.
+    #[serde(default)]
+    pub arrears: bool,
 }
 
 /// Connectivity check state (the "检测网络" button).
@@ -161,6 +188,9 @@ pub struct SettingsView {
     pub auto_reconnect: bool,
     /// "关闭到托盘" option, also used by the automatic hide after a login.
     pub minimize_to_tray: bool,
+    /// Open the campus portal notice URL in the system browser after login succeeds.
+    #[serde(default)]
+    pub open_portal_on_login: bool,
     /// Current platform's login-autostart state when it could be read.
     /// The legacy field name is retained for IPC v1 compatibility; Unix uses
     /// LaunchAgent/XDG autostart, not the Windows registry.
@@ -206,6 +236,7 @@ pub struct FormSeed {
     pub auto_login: bool,
     pub auto_reconnect: bool,
     pub minimize_to_tray: bool,
+    pub open_portal_on_login: bool,
     pub start_with_windows: Option<bool>,
     pub config_status: Option<String>,
 }
@@ -251,6 +282,8 @@ pub enum Command {
         auto_reconnect: bool,
         autostart: bool,
         minimize_to_tray: bool,
+        #[serde(default)]
+        open_portal_on_login: bool,
     },
     /// Clear the remembered password, keep the account, and disable automatic
     /// reconnects that would reuse the old credentials.
@@ -258,9 +291,13 @@ pub enum Command {
         username: String,
         auto_reconnect: bool,
         minimize_to_tray: bool,
+        #[serde(default)]
+        open_portal_on_login: bool,
     },
     /// Apply the (unsaved) "关闭到托盘" checkbox immediately.
     SetMinimizeToTray { enabled: bool },
+    /// Apply the (unsaved) "登录后打开网页" checkbox immediately.
+    SetOpenPortalOnLogin { enabled: bool },
     /// Build the diagnostics report (adapters + recent log + failure card) and
     /// return it as text. The frontend decides where to put it.
     DiagnosticsText,
@@ -305,6 +342,11 @@ pub enum Notification {
     /// The frontend owns window lifetime: it hides and releases the window if it
     /// keeps one. The backend does not touch windows.
     HideToTray { note: String },
+    /// The frontend should open a `http://`/`https://` URL in the system browser.
+    OpenUrl { url: String },
+    /// Authentication was rejected due to account arrears, cost overrun, or
+    /// suspension; the frontend should surface a payment prompt.
+    ArrearsAlert { message: String, pay_url: String },
     /// The backend finished shutting down; the frontend may terminate its event
     /// loop or exit its process.
     ExitReady,

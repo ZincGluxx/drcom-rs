@@ -75,13 +75,16 @@ fn request_round_trips_every_command_variant() {
             auto_reconnect: true,
             autostart: false,
             minimize_to_tray: true,
+            open_portal_on_login: true,
         },
         Command::ClearSavedPassword {
             username: "20230001".to_owned(),
             auto_reconnect: false,
             minimize_to_tray: true,
+            open_portal_on_login: false,
         },
         Command::SetMinimizeToTray { enabled: false },
+        Command::SetOpenPortalOnLogin { enabled: true },
         Command::DiagnosticsText,
         Command::Shutdown,
     ];
@@ -179,6 +182,13 @@ fn ready_and_notifications_share_the_server_message_envelope() {
         },
         Notification::HideToTray {
             note: "已连接".to_owned(),
+        },
+        Notification::OpenUrl {
+            url: "http://login.jlu.edu.cn/notice.php?id=20230001".to_owned(),
+        },
+        Notification::ArrearsAlert {
+            message: "当前账号已欠费停机（错误码 5）。".to_owned(),
+            pay_url: "https://ip.jlu.edu.cn/pay/".to_owned(),
         },
         Notification::ExitReady,
     ];

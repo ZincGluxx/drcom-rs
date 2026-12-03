@@ -329,6 +329,7 @@ pub struct LoginSession {
     /// [`FIRST_CHALLENGE_SEQUENCE`] because the helper increments before send.
     sequence: u8,
     salt: [u8; 4],
+    first_digest: [u8; 16],
     cookie: [u8; 16],
     /// Version pair the 40-byte keep-alive currently advertises. Starts at the
     /// configured fallback and is replaced as soon as the server returns one.
@@ -354,6 +355,7 @@ impl LoginSession {
             transport: None,
             sequence: FIRST_CHALLENGE_SEQUENCE.wrapping_sub(1),
             salt: [0; 4],
+            first_digest: [0; 16],
             cookie: [0; 16],
             keepalive_version,
             server: None,
@@ -568,6 +570,7 @@ impl LoginSession {
             SocketAddr::V6(_) => None,
         };
         self.salt = challenge.challenge;
+        self.first_digest = reference_login::first_digest(&self.salt, &self.config.password);
         events(SessionEvent::Note(format!(
             "挑战已接受：salt={} 序号={} 来自 {}",
             hex(&challenge.challenge),
@@ -825,8 +828,7 @@ impl LoginSession {
         events: &mut dyn FnMut(SessionEvent),
     ) -> Result<(), SessionError> {
         let server = self.active_server()?;
-        let digest = reference_login::first_digest(&self.salt, &self.config.password);
-        let packet = keepalive::primary_keepalive(digest, self.cookie, unix_seconds());
+        let packet = keepalive::primary_keepalive(self.first_digest, self.cookie, unix_seconds());
         for _ in 0..self.config.keepalive_retries {
             self.transport()?.send(server, &packet)?;
             match self.receive_from_server("主保活") {
@@ -1033,8 +1035,7 @@ impl LoginSession {
     /// reported and the frame is never resent on failure.
     pub fn logout(&mut self, events: &mut dyn FnMut(SessionEvent)) -> Result<(), SessionError> {
         let server = self.active_server()?;
-        let digest = reference_login::first_digest(&self.salt, &self.config.password);
-        let ping = keepalive::primary_keepalive(digest, self.cookie, unix_seconds());
+        let ping = keepalive::primary_keepalive(self.first_digest, self.cookie, unix_seconds());
         self.sequence = self.sequence.wrapping_add(1);
         let sequence = self.sequence;
         let receipt = auth::exchange_logout_challenge(

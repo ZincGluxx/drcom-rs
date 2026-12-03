@@ -1,0 +1,407 @@
+import { Theme } from "../theme.slint";
+
+export component ActionButton inherits Rectangle {
+    in property <string> kind: "secondary"; // "primary" | "secondary" | "ghost" | "danger"
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <length> font-size: 12px;
+    in property <color> ghost-text-color: Theme.accent;
+    callback clicked();
+
+    height: 36px;
+    border-radius: 9px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-enabled: root.enabled;
+
+    private property <bool> hovered: ta.has-hover;
+    private property <bool> pressed: ta.pressed;
+
+    background: {
+        if !root.enabled {
+            root.kind == "ghost" ? transparent : (root.kind == "secondary" ? Theme.surface-subtle : Theme.control-background)
+        } else if root.kind == "primary" {
+            root.pressed ? Theme.accent-pressed : (root.hovered ? Theme.accent-hover : Theme.accent-primary-bg)
+        } else if root.kind == "danger" {
+            root.pressed ? Theme.danger-border : (root.hovered ? Theme.danger-border : Theme.danger-soft)
+        } else if root.kind == "ghost" {
+            root.pressed ? Theme.control-hover : (root.hovered ? Theme.control-background : transparent)
+        } else {
+            root.pressed ? Theme.control-pressed : (root.hovered ? Theme.control-hover : Theme.control-background)
+        }
+    };
+    border-width: root.kind == "secondary" || root.kind == "danger" ? 1px : (focus-scope.has-focus && root.enabled ? 1.5px : 0px);
+    border-color: {
+        if focus-scope.has-focus && root.enabled {
+            root.kind == "danger" ? Theme.danger-text : Theme.accent
+        } else if root.kind == "danger" {
+            Theme.danger-border
+        } else if root.kind == "secondary" {
+            Theme.surface-border
+        } else {
+            transparent
+        }
+    };
+
+    animate background { duration: 120ms; }
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == Key.Return || event.text == " ") {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    ta := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.clicked();
+            }
+        }
+    }
+
+    Text {
+        x: 6px;
+        width: parent.width - 12px;
+        height: parent.height;
+        text: root.text;
+        font-size: root.font-size;
+        font-weight: root.kind == "primary" || root.kind == "danger" ? 600 : 500;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        overflow: elide;
+        color: {
+            if !root.enabled {
+                Theme.muted-text
+            } else if root.kind == "primary" {
+                Theme.primary-button-text
+            } else if root.kind == "danger" {
+                Theme.danger-text
+            } else if root.kind == "ghost" {
+                root.ghost-text-color
+            } else {
+                Theme.heading-text
+            }
+        };
+    }
+}
+
+export component InputField inherits VerticalLayout {
+    in property <string> label;
+    in-out property <string> text;
+    in property <string> placeholder-text;
+    in property <bool> enabled: true;
+    in property <InputType> input-type: InputType.text;
+    in property <string> trailing-text;
+    in property <length> field-height: 36px;
+    callback trailing-clicked();
+    callback accepted();
+
+    spacing: 4px;
+
+    if root.label != "" : Text {
+        text: root.label;
+        color: Theme.muted-text;
+        font-size: 11px;
+        font-weight: 500;
+        overflow: elide;
+    }
+
+    box := Rectangle {
+        height: root.field-height;
+        border-radius: 9px;
+        background: root.enabled ? Theme.input-background : Theme.surface-subtle;
+        border-width: input.has-focus && root.enabled ? 1.5px : 1px;
+        border-color: input.has-focus && root.enabled ? Theme.accent : Theme.input-border;
+        clip: true;
+
+        animate border-color { duration: 120ms; }
+
+        // Put container TouchArea before TextInput in Z-order so clicking
+        // padding focuses TextInput without blocking caret placement/selection.
+        TouchArea {
+            mouse-cursor: root.enabled ? MouseCursor.text : MouseCursor.default;
+            clicked => {
+                if root.enabled {
+                    input.focus();
+                }
+            }
+        }
+
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: root.trailing-text != "" ? 4px : 10px;
+            spacing: 4px;
+            alignment: stretch;
+
+            Rectangle {
+                horizontal-stretch: 1;
+                clip: true;
+                background: transparent;
+
+                if root.text == "" && root.placeholder-text != "" : Text {
+                    width: parent.width;
+                    height: parent.height;
+                    text: root.placeholder-text;
+                    color: Theme.muted-text;
+                    font-size: 12px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                input := TextInput {
+                    width: parent.width;
+                    height: parent.height;
+                    text <=> root.text;
+                    font-size: 12px;
+                    color: root.enabled ? Theme.heading-text : Theme.muted-text;
+                    input-type: root.input-type;
+                    single-line: true;
+                    read-only: !root.enabled;
+                    vertical-alignment: center;
+                    selection-background-color: Theme.accent-soft;
+                    selection-foreground-color: Theme.heading-text;
+                    accepted => {
+                        if root.enabled {
+                            root.accepted();
+                        }
+                    }
+                }
+            }
+
+            if root.trailing-text != "" : Rectangle {
+                width: 44px;
+                background: transparent;
+
+                Rectangle {
+                    width: 44px;
+                    height: root.field-height - 8px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 6px;
+                    background: trailing-ta.pressed ? Theme.control-pressed : (trailing-ta.has-hover ? Theme.control-hover : transparent);
+                    accessible-role: button;
+                    accessible-label: root.trailing-text;
+
+                    trailing-ta := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            root.trailing-clicked();
+                        }
+                    }
+
+                    Text {
+                        width: parent.width;
+                        height: parent.height;
+                        text: root.trailing-text;
+                        color: Theme.accent;
+                        font-size: 11px;
+                        font-weight: 500;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+
+export component ToggleSwitch inherits Rectangle {
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+
+    width: 36px;
+    height: 20px;
+    border-radius: 10px;
+    background: {
+        if !root.enabled {
+            root.checked ? Theme.accent-soft : Theme.surface-subtle
+        } else {
+            root.checked ? Theme.accent-primary-bg : Theme.switch-track-off
+        }
+    };
+    border-width: root.enabled ? 0px : 1px;
+    border-color: Theme.surface-border;
+
+    animate background { duration: 120ms; easing: ease-out; }
+
+    Rectangle {
+        width: 14px;
+        height: 14px;
+        border-radius: 7px;
+        y: 3px;
+        x: root.checked ? 19px : 3px;
+        background: root.enabled ? Theme.switch-knob : Theme.muted-text;
+
+        animate x { duration: 120ms; easing: ease-out; }
+    }
+}
+
+export component SwitchRow inherits Rectangle {
+    in property <string> title;
+    in property <string> subtitle;
+    in-out property <bool> checked: false;
+    in property <bool> enabled: true;
+    in property <length> row-height: 34px;
+    callback toggled(bool);
+
+    min-height: root.subtitle != "" ? 42px : root.row-height;
+    border-radius: 8px;
+    background: row-ta.has-hover && root.enabled ? Theme.surface-subtle : transparent;
+    accessible-role: checkbox;
+    accessible-label: root.title;
+    accessible-checked: root.checked;
+    accessible-enabled: root.enabled;
+
+    focus-scope := FocusScope {
+        enabled: root.enabled;
+        key-pressed(event) => {
+            if root.enabled && (event.text == " " || event.text == Key.Return) {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+                return accept;
+            }
+            return reject;
+        }
+    }
+
+    row-ta := TouchArea {
+        mouse-cursor: root.enabled ? pointer : default;
+        clicked => {
+            if root.enabled {
+                root.checked = !root.checked;
+                root.toggled(root.checked);
+            }
+        }
+    }
+
+    HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        padding-top: 2px;
+        padding-bottom: 2px;
+        spacing: 10px;
+        alignment: space-between;
+
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 2px;
+
+            Text {
+                text: root.title;
+                color: root.enabled ? Theme.heading-text : Theme.muted-text;
+                font-size: 12px;
+                font-weight: 500;
+                overflow: elide;
+            }
+
+            if root.subtitle != "" : Text {
+                text: root.subtitle;
+                color: Theme.muted-text;
+                font-size: 10.5px;
+                wrap: word-wrap;
+            }
+        }
+
+        Rectangle {
+            width: 36px;
+            background: transparent;
+
+            ToggleSwitch {
+                y: (parent.height - self.height) / 2;
+                checked: root.checked;
+                enabled: root.enabled;
+            }
+        }
+    }
+}
+
+export component StatusPill inherits Rectangle {
+    in property <int> connection-phase: 0;
+    in property <string> text: "未连接";
+
+    private property <bool> is-connected: root.connection-phase == 2;
+    private property <bool> is-pending: root.connection-phase == 1 || root.connection-phase == 3 || root.connection-phase == 5;
+
+    height: 22px;
+    border-radius: 11px;
+    background: is-connected ? Theme.online-soft : (is-pending ? Theme.warning-soft : Theme.control-background);
+
+    HorizontalLayout {
+        padding-left: 9px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+
+        Rectangle {
+            width: 7px;
+            background: transparent;
+
+            Rectangle {
+                width: 7px;
+                height: 7px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 3.5px;
+                background: is-connected ? Theme.online-text : (is-pending ? Theme.warning-text : Theme.muted-text);
+            }
+        }
+
+        Text {
+            text: root.text;
+            font-size: 11px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: is-connected ? Theme.online-text : (is-pending ? Theme.warning-text : Theme.muted-text);
+        }
+    }
+}
+
+export component SegmentedTabs inherits Rectangle {
+    in-out property <int> active-tab: 0;
+
+    height: 28px;
+    border-radius: 8px;
+    background: Theme.control-background;
+
+    HorizontalLayout {
+        padding: 2px;
+        spacing: 2px;
+
+        for label[idx] in ["连接", "网络", "设置"] : Rectangle {
+            horizontal-stretch: 1;
+            border-radius: 6px;
+            background: root.active-tab == idx
+                ? Theme.surface-background
+                : (tab-ta.has-hover ? Theme.control-hover : transparent);
+            border-width: root.active-tab == idx ? 1px : 0px;
+            border-color: root.active-tab == idx ? Theme.surface-border : transparent;
+            accessible-role: tab;
+            accessible-label: label;
+
+            animate background { duration: 120ms; }
+
+            tab-ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => {
+                    root.active-tab = idx;
+                }
+            }
+
+            Text {
+                width: parent.width;
+                height: parent.height;
+                text: label;
+                font-size: 12px;
+                font-weight: root.active-tab == idx ? 600 : 500;
+                color: root.active-tab == idx ? Theme.heading-text : Theme.muted-text;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+        }
+    }
+}

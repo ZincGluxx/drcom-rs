@@ -139,6 +139,21 @@ impl ClientConfig {
         }
         BUILTIN_SERVERS.to_vec()
     }
+
+    /// First server from [`Self::servers_or_env`] without cloning the full list.
+    pub fn first_server_or_env(&self) -> Option<Ipv4Addr> {
+        if let Some(&first) = self.servers.first() {
+            return Some(first);
+        }
+        if let Ok(value) = std::env::var(SERVER_ENV)
+            && let Some(first) = parse_servers(&value)
+                .ok()
+                .and_then(|s| s.into_iter().next())
+        {
+            return Some(first);
+        }
+        BUILTIN_SERVERS.first().copied()
+    }
 }
 
 fn fail(line: usize, message: impl Into<String>) -> ConfigError {

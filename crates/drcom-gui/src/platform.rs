@@ -124,6 +124,53 @@ pub fn open_network_settings() -> io::Result<()> {
     }
 }
 
+fn validate_http_url(url: &str) -> io::Result<()> {
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "仅支持打开 http 或 https 链接",
+        ));
+    }
+    if url.bytes().any(|byte| byte < 0x20 || byte == 0x7f) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "链接包含非法控制字符",
+        ));
+    }
+    Ok(())
+}
+
+/// Opens an `http://` or `https://` URL in the default system browser.
+pub fn open_url(url: &str) -> io::Result<()> {
+    validate_http_url(url)?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        Command::new("rundll32.exe")
+            .args(["url.dll,FileProtocolHandler", url])
+            .creation_flags(0x08000000)
+            .spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("/usr/bin/open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "linux")]
+    {
+        Command::new("xdg-open").arg(url).spawn()?;
+        Ok(())
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "当前平台不支持打开网页",
+        ))
+    }
+}
+
 pub fn font_family() -> &'static str {
     if cfg!(target_os = "windows") {
         "Microsoft YaHei UI"
@@ -226,4 +273,19 @@ pub fn scheme_hint() -> Option<i32> {
         }
     }
     None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::validate_http_url;
+
+    #[test]
+    fn open_url_validation_allows_http_https_and_rejects_other_schemes() {
+        assert!(validate_http_url("http://login.jlu.edu.cn/notice.php?id=20230001").is_ok());
+        assert!(validate_http_url("https://ip.jlu.edu.cn/pay/").is_ok());
+        assert!(validate_http_url("").is_err());
+        assert!(validate_http_url("javascript:alert(1)").is_err());
+        assert!(validate_http_url("file:///C:/Windows/win.ini").is_err());
+        assert!(validate_http_url("https://ip.jlu.edu.cn/pay/\n").is_err());
+    }
 }

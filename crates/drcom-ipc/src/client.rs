@@ -17,9 +17,7 @@ use std::time::{Duration, Instant};
 
 use drcom_service::{Command, Notification};
 
-use crate::protocol::{
-    Ready, Request, RequestBody, Response, ServerInfo, ServerMessage, encode_json_line,
-};
+use crate::protocol::{Ready, Request, RequestBody, Response, ServerInfo, encode_json_line};
 
 /// How long the client waits for the `ready` banner after connecting/spawning.
 pub const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -190,8 +188,8 @@ impl Client {
                 )));
             }
             match self.lines.recv_timeout(remaining) {
-                Ok(Ok(line)) => {
-                    if let Ok(response) = serde_json::from_str::<Response>(&line) {
+                Ok(Ok(line)) => match parse_server_line(&line) {
+                    Ok(ParsedServerLine::Response(response)) => {
                         if response.id != id {
                             return Err(ClientError::Protocol(format!(
                                 "response id {} does not match request {id}",
@@ -200,20 +198,18 @@ impl Client {
                         }
                         return Ok(response);
                     }
-                    match serde_json::from_str::<ServerMessage>(&line) {
-                        Ok(ServerMessage::Notification(notification)) => {
-                            self.queued.push_back(notification);
-                        }
-                        Ok(ServerMessage::Ready(_)) => {
-                            // Duplicate banner; the first one is authoritative.
-                        }
-                        Err(error) => {
-                            return Err(ClientError::Protocol(format!(
-                                "cannot parse server line: {error}: {line}"
-                            )));
-                        }
+                    Ok(ParsedServerLine::Notification(notification)) => {
+                        self.queued.push_back(notification);
                     }
-                }
+                    Ok(ParsedServerLine::Ready(_)) => {
+                        // Duplicate banner; the first one is authoritative.
+                    }
+                    Err(error) => {
+                        return Err(ClientError::Protocol(format!(
+                            "cannot parse server line: {error}: {line}"
+                        )));
+                    }
+                },
                 Ok(Err(error)) => return Err(ClientError::Io(error)),
                 Err(RecvTimeoutError::Timeout) => {
                     return Err(ClientError::Timeout(format!(
@@ -257,22 +253,16 @@ impl Client {
             return Ok(Some(notification));
         }
         match self.lines.recv_timeout(timeout) {
-            Ok(Ok(line)) => {
-                if let Ok(ServerMessage::Notification(notification)) =
-                    serde_json::from_str::<ServerMessage>(&line)
-                {
-                    return Ok(Some(notification));
-                }
-                if let Ok(response) = serde_json::from_str::<Response>(&line) {
-                    return Err(ClientError::Protocol(format!(
-                        "unexpected response with id {} while waiting for a notification",
-                        response.id
-                    )));
-                }
-                Err(ClientError::Protocol(format!(
+            Ok(Ok(line)) => match parse_server_line(&line) {
+                Ok(ParsedServerLine::Notification(notification)) => Ok(Some(notification)),
+                Ok(ParsedServerLine::Response(response)) => Err(ClientError::Protocol(format!(
+                    "unexpected response with id {} while waiting for a notification",
+                    response.id
+                ))),
+                Ok(ParsedServerLine::Ready(_)) | Err(_) => Err(ClientError::Protocol(format!(
                     "cannot parse server line: {line}"
-                )))
-            }
+                ))),
+            },
             Ok(Err(error)) => Err(ClientError::Io(error)),
             Err(RecvTimeoutError::Timeout) => Ok(None),
             Err(RecvTimeoutError::Disconnected) => Err(ClientError::Closed),
@@ -357,9 +347,16 @@ fn wait_for_ready(
             ));
         }
         match lines.recv_timeout(remaining) {
-            Ok(Ok(line)) => match serde_json::from_str::<ServerMessage>(&line) {
-                Ok(ServerMessage::Ready(ready)) => return Ok((ready, queued)),
-                Ok(ServerMessage::Notification(notification)) => queued.push_back(notification),
+            Ok(Ok(line)) => match parse_server_line(&line) {
+                Ok(ParsedServerLine::Ready(ready)) => return Ok((ready, queued)),
+                Ok(ParsedServerLine::Notification(notification)) => {
+                    queued.push_back(notification);
+                }
+                Ok(ParsedServerLine::Response(_)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "cannot parse ready banner: unexpected response: {line}"
+                    )));
+                }
                 Err(error) => {
                     return Err(ClientError::Protocol(format!(
                         "cannot parse ready banner: {error}: {line}"
@@ -374,5 +371,25 @@ fn wait_for_ready(
             }
             Err(RecvTimeoutError::Disconnected) => return Err(ClientError::Closed),
         }
+    }
+}
+
+#[derive(serde::Deserialize)]
+struct EnvelopeTag<'a> {
+    event: Option<&'a str>,
+}
+
+enum ParsedServerLine {
+    Ready(Ready),
+    Notification(Notification),
+    Response(Response),
+}
+
+fn parse_server_line(line: &str) -> Result<ParsedServerLine, serde_json::Error> {
+    let tag: EnvelopeTag<'_> = serde_json::from_str(line)?;
+    match tag.event {
+        Some("ready") => serde_json::from_str::<Ready>(line).map(ParsedServerLine::Ready),
+        Some(_) => serde_json::from_str::<Notification>(line).map(ParsedServerLine::Notification),
+        None => serde_json::from_str::<Response>(line).map(ParsedServerLine::Response),
     }
 }

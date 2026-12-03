@@ -6,7 +6,7 @@
 //! thread: its queue fills and the hub silently drops it from the broadcast. Dead
 //! clients are removed the same way.
 
-use std::sync::mpsc::{self, Receiver, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, SyncSender};
 use std::sync::{Arc, Mutex};
 
 use drcom_service::Notification;
@@ -72,18 +72,14 @@ impl Hub {
     /// whose receiver is gone are removed in the same pass and never block the
     /// caller.
     pub fn publish(&self, notification: &Notification) -> Result<(), serde_json::Error> {
+        if self.lock().clients.is_empty() {
+            return Ok(());
+        }
         let line: Arc<str> = encode_json_line(notification)?.into();
         let mut inner = self.lock();
-        let mut removed = Vec::new();
-        for (index, client) in inner.clients.iter().enumerate() {
-            match client.sender.try_send(Arc::clone(&line)) {
-                Ok(()) => {}
-                Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) => removed.push(index),
-            }
-        }
-        for index in removed.into_iter().rev() {
-            inner.clients.remove(index);
-        }
+        inner
+            .clients
+            .retain(|client| client.sender.try_send(Arc::clone(&line)).is_ok());
         Ok(())
     }
 

@@ -45,9 +45,6 @@ pub fn probe(server: Ipv4Addr) -> Result<CampusPage, ProbeError> {
     stream
         .set_write_timeout(Some(Duration::from_millis(500)))
         .map_err(classify_io_error)?;
-    stream
-        .set_read_timeout(Some(Duration::from_millis(500)))
-        .map_err(classify_io_error)?;
 
     let request = format!(
         "GET / HTTP/1.0\r\nHost: {server}\r\nAccept: text/html\r\nAccept-Encoding: identity\r\nConnection: close\r\n\r\n"
@@ -164,16 +161,15 @@ fn parse_http_response(response: &[u8]) -> Result<CampusPage, ProbeError> {
 /// The page itself is GBK, but the protocol marker is ASCII.
 pub fn classify_html(html: &[u8]) -> CampusPage {
     const PREFIX: &[u8] = b"dr.comwebloginid_";
-    let lower = html.iter().map(u8::to_ascii_lowercase).collect::<Vec<_>>();
     let mut index = 0;
     let mut in_script = false;
     let mut found = None;
     let mut marker_count = 0;
 
-    while index < lower.len() {
+    while index < html.len() {
         if in_script {
-            if let Some(tag_start) = find_script_end(&lower[index..]).map(|offset| index + offset)
-                && let Some(tag_end) = lower[tag_start..].iter().position(|byte| *byte == b'>')
+            if let Some(tag_start) = find_script_end(&html[index..]).map(|offset| index + offset)
+                && let Some(tag_end) = html[tag_start..].iter().position(|byte| *byte == b'>')
             {
                 index = tag_start + tag_end + 1;
                 in_script = false;
@@ -182,8 +178,8 @@ pub fn classify_html(html: &[u8]) -> CampusPage {
             break;
         }
 
-        if starts_tag(&lower[index..], b"<script") {
-            if let Some(tag_end) = lower[index..].iter().position(|byte| *byte == b'>') {
+        if starts_tag(&html[index..], b"<script") {
+            if let Some(tag_end) = html[index..].iter().position(|byte| *byte == b'>') {
                 index += tag_end + 1;
                 in_script = true;
                 continue;
@@ -191,26 +187,30 @@ pub fn classify_html(html: &[u8]) -> CampusPage {
             break;
         }
 
-        if lower[index..].starts_with(b"<!--") {
+        if html[index..].starts_with(b"<!--") {
             let content_start = index + 4;
-            let Some(end) = find_bytes(&lower[content_start..], b"-->") else {
+            let Some(end) = find_bytes(&html[content_start..], b"-->") else {
                 break;
             };
             let content_end = content_start + end;
-            let comment = trim_ascii(&lower[content_start..content_end]);
+            let comment = trim_ascii(&html[content_start..content_end]);
             let occurrences = comment
                 .windows(PREFIX.len())
-                .filter(|part| *part == PREFIX)
+                .filter(|part| part.eq_ignore_ascii_case(PREFIX))
                 .count();
             if occurrences > 0 {
                 marker_count += occurrences;
                 let page = if occurrences == 1 {
-                    match comment {
-                        b"dr.comwebloginid_0.htm" => Some(CampusPage::LoginForm),
-                        b"dr.comwebloginid_1.htm" => Some(CampusPage::CurrentSession),
-                        b"dr.comwebloginid_2.htm" => Some(CampusPage::LoginRejected),
-                        b"dr.comwebloginid_3.htm" => Some(CampusPage::LoginSucceeded),
-                        _ => None,
+                    if comment.eq_ignore_ascii_case(b"dr.comwebloginid_0.htm") {
+                        Some(CampusPage::LoginForm)
+                    } else if comment.eq_ignore_ascii_case(b"dr.comwebloginid_1.htm") {
+                        Some(CampusPage::CurrentSession)
+                    } else if comment.eq_ignore_ascii_case(b"dr.comwebloginid_2.htm") {
+                        Some(CampusPage::LoginRejected)
+                    } else if comment.eq_ignore_ascii_case(b"dr.comwebloginid_3.htm") {
+                        Some(CampusPage::LoginSucceeded)
+                    } else {
+                        None
                     }
                 } else {
                     None
@@ -230,7 +230,8 @@ pub fn classify_html(html: &[u8]) -> CampusPage {
 }
 
 fn starts_tag(haystack: &[u8], tag: &[u8]) -> bool {
-    haystack.starts_with(tag)
+    haystack.len() > tag.len()
+        && haystack[..tag.len()].eq_ignore_ascii_case(tag)
         && haystack
             .get(tag.len())
             .is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>')
@@ -242,9 +243,15 @@ fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
         .position(|part| part == needle)
 }
 
+fn find_bytes_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> Option<usize> {
+    haystack
+        .windows(needle.len())
+        .position(|part| part.eq_ignore_ascii_case(needle))
+}
+
 fn find_script_end(haystack: &[u8]) -> Option<usize> {
     let mut offset = 0;
-    while let Some(found) = find_bytes(&haystack[offset..], b"</script") {
+    while let Some(found) = find_bytes_ignore_ascii_case(&haystack[offset..], b"</script") {
         let start = offset + found;
         let boundary = haystack.get(start + b"</script".len());
         if boundary.is_some_and(|byte| byte.is_ascii_whitespace() || *byte == b'>' || *byte == b'/')

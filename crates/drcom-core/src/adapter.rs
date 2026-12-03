@@ -114,19 +114,21 @@ pub fn candidates_for(destination: Option<Ipv4Addr>) -> Vec<AdapterInfo> {
 }
 
 fn rank_candidates(adapters: &mut [AdapterInfo], route: Option<u32>, remembered: Option<&str>) {
-    adapters.sort_by_key(|adapter| {
-        (
-            std::cmp::Reverse(remembered.is_some_and(|id| {
-                if cfg!(windows) {
-                    id.eq_ignore_ascii_case(&adapter.stable_id)
-                } else {
-                    id == adapter.stable_id
-                }
-            })),
-            std::cmp::Reverse(score(adapter, route)),
-            adapter.stable_id.clone(),
-            adapter.ipv4,
-        )
+    let is_remembered = |adapter: &AdapterInfo| {
+        remembered.is_some_and(|id| {
+            if cfg!(windows) {
+                id.eq_ignore_ascii_case(&adapter.stable_id)
+            } else {
+                id == adapter.stable_id
+            }
+        })
+    };
+    adapters.sort_by(|a, b| {
+        is_remembered(b)
+            .cmp(&is_remembered(a))
+            .then_with(|| score(b, route).cmp(&score(a, route)))
+            .then_with(|| a.stable_id.cmp(&b.stable_id))
+            .then_with(|| a.ipv4.cmp(&b.ipv4))
     });
 }
 
@@ -203,11 +205,20 @@ const VIRTUAL_KEYWORDS: [&str; 24] = [
 ];
 
 #[cfg(any(windows, test))]
+fn contains_ignore_ascii_case(haystack: &str, needle: &[u8]) -> bool {
+    haystack
+        .as_bytes()
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+#[cfg(any(windows, test))]
 fn looks_virtual(friendly_name: &str, description: &str) -> bool {
-    let haystack = format!("{friendly_name} {description}").to_lowercase();
-    VIRTUAL_KEYWORDS
-        .iter()
-        .any(|keyword| haystack.contains(keyword))
+    VIRTUAL_KEYWORDS.iter().any(|keyword| {
+        let needle = keyword.as_bytes();
+        contains_ignore_ascii_case(friendly_name, needle)
+            || contains_ignore_ascii_case(description, needle)
+    })
 }
 
 fn mac_from_bytes(bytes: &[u8]) -> Option<u64> {
@@ -297,49 +308,47 @@ mod platform {
         if adapter.IfType != IF_TYPE_ETHERNET_CSMACD && adapter.IfType != IF_TYPE_IEEE80211 {
             return None;
         }
+        let length = adapter.PhysicalAddressLength as usize;
+        if length == 0 || length > MAX_ADAPTER_ADDRESS_LENGTH || adapter.AdapterName.is_null() {
+            return None;
+        }
+        let mac = mac_from_bytes(&adapter.PhysicalAddress[..length])?;
         let friendly_name = unsafe { wide_to_string(adapter.FriendlyName) };
         let description = unsafe { wide_to_string(adapter.Description) };
         if looks_virtual(&friendly_name, &description) {
             return None;
         }
-        let length = adapter.PhysicalAddressLength as usize;
-        if length == 0 || length > MAX_ADAPTER_ADDRESS_LENGTH {
-            return None;
-        }
-        let mac = mac_from_bytes(&adapter.PhysicalAddress[..length])?;
 
         let mut addresses = Vec::new();
-        let mut unicast = adapter.FirstUnicastAddress;
-        while !unicast.is_null() {
-            let entry = unsafe { &*unicast };
-            if let Some(address) = unsafe { ipv4_from_socket_address(entry.Address.lpSockaddr) }
-                && usable_ipv4(address)
-                && entry.DadState == 4
-            {
-                let prefix = entry.OnLinkPrefixLength;
-                let mask = if prefix > 0 && prefix <= 32 {
-                    Some(Ipv4Addr::from(u32::MAX << (32 - prefix)))
-                } else {
-                    None
-                };
-                if !addresses.iter().any(|(ip, _)| *ip == address) {
-                    addresses.push((address, mask));
-                }
-            }
-            unicast = entry.Next;
-        }
-
         let mut details = super::NetworkDetails::default();
         let mut unicast = adapter.FirstUnicastAddress;
         while !unicast.is_null() {
             let entry = unsafe { &*unicast };
-            if let Some(address @ std::net::IpAddr::V6(_)) =
-                unsafe { ip_from_socket(entry.Address.lpSockaddr) }
-            {
-                details.ipv6.push(address);
+            if let Some(ip) = unsafe { ip_from_socket(entry.Address.lpSockaddr) } {
+                match ip {
+                    std::net::IpAddr::V4(address)
+                        if usable_ipv4(address) && entry.DadState == 4 =>
+                    {
+                        let prefix = entry.OnLinkPrefixLength;
+                        let mask = if prefix > 0 && prefix <= 32 {
+                            Some(Ipv4Addr::from(u32::MAX << (32 - prefix)))
+                        } else {
+                            None
+                        };
+                        if !addresses.iter().any(|(ip, _)| *ip == address) {
+                            addresses.push((address, mask));
+                        }
+                    }
+                    std::net::IpAddr::V6(_) => details.ipv6.push(ip),
+                    std::net::IpAddr::V4(_) => {}
+                }
             }
             unicast = entry.Next;
         }
+        if addresses.is_empty() {
+            return None;
+        }
+
         let mut gateway = adapter.FirstGatewayAddress;
         while !gateway.is_null() {
             let entry = unsafe { &*gateway };
@@ -357,9 +366,6 @@ mod platform {
             dns = entry.Next;
         }
 
-        if adapter.AdapterName.is_null() {
-            return None;
-        }
         // SAFETY: GetAdaptersAddresses owns a terminated adapter GUID string.
         let stable_id = unsafe { std::ffi::CStr::from_ptr(adapter.AdapterName.cast()) }
             .to_string_lossy()

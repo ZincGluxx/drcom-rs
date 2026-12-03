@@ -16,7 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use drcom_core::event_log;
 use drcom_service::{
-    Command, CommandOutcome, FormSeed, Notification, ProbeKind, Service, Snapshot,
+    Command, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL, ProbeKind, Service,
+    Snapshot,
 };
 use slint::ComponentHandle;
 
@@ -40,10 +41,19 @@ pub struct Backend {
     /// The tray icon is a separate Slint component, so the only way to keep its
     /// tooltip in step with the backend is to hold a handle to it here.
     tray: slint::Weak<AppTray>,
+    /// Last note passed to `set_tray_tooltip`, used to skip redundant Win32
+    /// `Shell_NotifyIconW` updates on 1-second ticks.
+    last_tooltip: Arc<Mutex<Option<String>>>,
+    /// Pending arrears alert (`(message, pay_url)`), shown immediately on a
+    /// live window or replayed when a tray-hidden window is reopened.
+    pending_arrears: Arc<Mutex<Option<(String, String)>>>,
     /// Set when the backend asked for the window to go to the tray. The event
     /// loop owns the component and therefore the release itself; a notification
     /// from a session thread can only record that the release is due.
     release_requested: Arc<AtomicBool>,
+    /// Set when an urgent alert (such as arrears) needs a tray-hidden window
+    /// to be opened and brought to the foreground.
+    wake_requested: Arc<AtomicBool>,
 }
 
 impl Clone for Backend {
@@ -52,7 +62,10 @@ impl Clone for Backend {
             service: self.service.clone(),
             ui: Arc::clone(&self.ui),
             tray: self.tray.clone(),
+            last_tooltip: Arc::clone(&self.last_tooltip),
+            pending_arrears: Arc::clone(&self.pending_arrears),
             release_requested: Arc::clone(&self.release_requested),
+            wake_requested: Arc::clone(&self.wake_requested),
         }
     }
 }
@@ -64,7 +77,10 @@ impl Backend {
             service,
             ui: Arc::new(Mutex::new(slint::Weak::default())),
             tray: tray.map(|tray| tray.as_weak()).unwrap_or_default(),
+            last_tooltip: Arc::new(Mutex::new(None)),
+            pending_arrears: Arc::new(Mutex::new(None)),
             release_requested: Arc::new(AtomicBool::new(false)),
+            wake_requested: Arc::new(AtomicBool::new(false)),
         };
         backend.subscribe();
         backend
@@ -75,11 +91,17 @@ impl Backend {
     fn subscribe(&self) {
         let ui = Arc::clone(&self.ui);
         let tray = self.tray.clone();
+        let last_tooltip = Arc::clone(&self.last_tooltip);
+        let pending_arrears = Arc::clone(&self.pending_arrears);
         let release_requested = Arc::clone(&self.release_requested);
+        let wake_requested = Arc::clone(&self.wake_requested);
         let sink = Arc::new(move |notification: Notification| {
             let ui = Arc::clone(&ui);
             let tray = tray.clone();
+            let last_tooltip = Arc::clone(&last_tooltip);
+            let pending_arrears = Arc::clone(&pending_arrears);
             let release_requested = Arc::clone(&release_requested);
+            let wake_requested = Arc::clone(&wake_requested);
             let _ = slint::invoke_from_event_loop(move || match notification {
                 Notification::State { snapshot } => {
                     if let Some(window) = upgrade(&ui) {
@@ -89,11 +111,31 @@ impl Backend {
                     // window is in the tray, so the status line has to follow the
                     // service there too — including when no window exists at all.
                     if !snapshot.tooltip.is_empty() {
-                        set_tray_tooltip(&tray, &snapshot.tooltip);
+                        set_tray_tooltip_cached(&tray, &last_tooltip, &snapshot.tooltip);
                     }
                 }
                 Notification::HideToTray { note } => {
-                    request_hide_to_tray(&ui, &tray, &release_requested, &note);
+                    request_hide_to_tray(&ui, &tray, &last_tooltip, &release_requested, &note);
+                }
+                Notification::OpenUrl { url } => {
+                    if let Err(error) = platform::open_url(&url) {
+                        event_log::record(&format!("打开登录后网页失败：{error}"));
+                        if let Some(window) = upgrade(&ui) {
+                            window.set_status_detail(format!("无法打开网页：{error}").into());
+                        }
+                    }
+                }
+                Notification::ArrearsAlert { message, pay_url } => {
+                    set_mutex(&pending_arrears, Some((message.clone(), pay_url.clone())));
+                    if let Some(window) = upgrade(&ui)
+                        && window.window().is_visible()
+                    {
+                        apply_arrears_dialog(&window, &message, &pay_url);
+                        window.window().set_minimized(false);
+                        let _ = window.show();
+                    } else {
+                        wake_requested.store(true, Ordering::Relaxed);
+                    }
                 }
                 Notification::ExitReady => {
                     let _ = slint::quit_event_loop();
@@ -116,6 +158,9 @@ impl Backend {
         // only here. State pushes must not overwrite what the user is typing.
         seed_form(window, &self.service.form_seed());
         apply_snapshot(window, &self.service.snapshot());
+        if let Some((message, pay_url)) = clone_mutex(&self.pending_arrears) {
+            apply_arrears_dialog(window, &message, &pay_url);
+        }
         self.attach_callbacks(window);
     }
 
@@ -139,9 +184,19 @@ impl Backend {
         self.release_requested.swap(false, Ordering::Relaxed)
     }
 
+    /// Takes the pending "wake and show window" request (e.g. for an arrears
+    /// alert while hidden in the tray).
+    pub fn take_wake_request(&self) -> bool {
+        self.wake_requested.swap(false, Ordering::Relaxed)
+    }
+
     /// Forgets a request that a rebuilt window has already satisfied.
     pub fn clear_release_request(&self) {
         self.release_requested.store(false, Ordering::Relaxed);
+    }
+
+    fn clear_pending_arrears(&self) {
+        set_mutex(&self.pending_arrears, None);
     }
 
     /// Drops the handle so a window that is going away stops receiving writes.
@@ -194,7 +249,13 @@ impl Backend {
     /// Sends the window to the tray and says so in the tooltip, which is the only
     /// part of the program still visible once the window is hidden.
     fn hide_to_tray(&self, note: &str) {
-        request_hide_to_tray(&self.ui, &self.tray, &self.release_requested, note);
+        request_hide_to_tray(
+            &self.ui,
+            &self.tray,
+            &self.last_tooltip,
+            &self.release_requested,
+            note,
+        );
     }
 
     fn set_status_detail(&self, text: &str) {
@@ -209,6 +270,10 @@ impl Backend {
     fn attach_callbacks(&self, window: &AppWindow) {
         let connect = self.clone();
         window.on_connect_requested(move |username, password, auto_reconnect| {
+            connect.clear_pending_arrears();
+            if let Some(window) = connect.ui() {
+                window.set_arrears_dialog_visible(false);
+            }
             connect.service.execute(Command::Login {
                 username: username.to_string(),
                 password: password.to_string(),
@@ -266,7 +331,13 @@ impl Backend {
 
         let save = self.clone();
         window.on_save_requested(
-            move |username, password, auto_login, auto_reconnect, autostart, minimize_to_tray| {
+            move |username,
+                  password,
+                  auto_login,
+                  auto_reconnect,
+                  autostart,
+                  minimize_to_tray,
+                  open_portal_on_login| {
                 save.service.execute(Command::SaveSettings {
                     username: username.to_string(),
                     password: password.to_string(),
@@ -274,6 +345,7 @@ impl Backend {
                     auto_reconnect,
                     autostart,
                     minimize_to_tray,
+                    open_portal_on_login,
                 });
             },
         );
@@ -287,6 +359,7 @@ impl Backend {
                 username: window.get_username().trim().to_string(),
                 auto_reconnect: window.get_auto_reconnect(),
                 minimize_to_tray: window.get_minimize_to_tray(),
+                open_portal_on_login: window.get_open_portal_on_login(),
             });
             // The password is never part of a snapshot, so the form has to be
             // cleared here; automatic login would otherwise retry with the
@@ -318,6 +391,55 @@ impl Backend {
                 }
             }
         });
+
+        let toggle = self.clone();
+        window.on_minimize_to_tray_toggled(move |enabled| {
+            toggle
+                .service
+                .execute(Command::SetMinimizeToTray { enabled });
+        });
+
+        let portal_toggle = self.clone();
+        window.on_open_portal_on_login_toggled(move |enabled| {
+            portal_toggle
+                .service
+                .execute(Command::SetOpenPortalOnLogin { enabled });
+        });
+
+        let pay = self.clone();
+        window.on_open_pay_url_requested(move || {
+            let url = pay
+                .ui()
+                .map(|window| {
+                    window.set_arrears_dialog_visible(false);
+                    window.get_arrears_pay_url().to_string()
+                })
+                .filter(|url| !url.is_empty())
+                .unwrap_or_else(|| PAY_URL.to_string());
+            pay.clear_pending_arrears();
+            if let Err(error) = platform::open_url(&url) {
+                pay.set_status_detail(&format!("无法打开缴费页面：{error}"));
+            }
+        });
+
+        let dismiss_arrears = self.clone();
+        window.on_dismiss_arrears_dialog_requested(move || {
+            dismiss_arrears.clear_pending_arrears();
+            if let Some(window) = dismiss_arrears.ui() {
+                window.set_arrears_dialog_visible(false);
+            }
+        });
+    }
+}
+
+fn connection_phase_id(phase: ConnectionPhase) -> i32 {
+    match phase {
+        ConnectionPhase::Disconnected => 0,
+        ConnectionPhase::Connecting => 1,
+        ConnectionPhase::Connected => 2,
+        ConnectionPhase::Reconnecting => 3,
+        ConnectionPhase::Disconnecting => 4,
+        ConnectionPhase::WaitingForNetwork => 5,
     }
 }
 
@@ -338,78 +460,221 @@ fn upgrade(ui: &Mutex<slint::Weak<AppWindow>>) -> Option<AppWindow> {
     }
 }
 
+fn set_mutex<T>(mutex: &Mutex<T>, value: T) {
+    match mutex.lock() {
+        Ok(mut guard) => *guard = value,
+        Err(poisoned) => *poisoned.into_inner() = value,
+    }
+}
+
+fn clone_mutex<T: Clone>(mutex: &Mutex<T>) -> T {
+    match mutex.lock() {
+        Ok(guard) => guard.clone(),
+        Err(poisoned) => poisoned.into_inner().clone(),
+    }
+}
+
 fn seed_form(window: &AppWindow, seed: &FormSeed) {
     if !seed.username.is_empty() {
-        window.set_username(seed.username.clone().into());
+        window.set_username(seed.username.as_str().into());
     }
     if let Some(password) = &seed.password {
-        window.set_password(password.clone().into());
+        window.set_password(password.as_str().into());
     }
     window.set_auto_login(seed.auto_login);
     window.set_auto_reconnect(seed.auto_reconnect);
     window.set_minimize_to_tray(seed.minimize_to_tray);
+    window.set_open_portal_on_login(seed.open_portal_on_login);
     if let Some(enabled) = seed.start_with_windows {
         window.set_start_with_windows(enabled);
     }
     if let Some(status) = &seed.config_status {
-        window.set_config_status(status.clone().into());
+        window.set_config_status(status.as_str().into());
+    }
+}
+
+fn apply_arrears_dialog(window: &AppWindow, message: &str, pay_url: &str) {
+    set_str_if_changed(window.get_arrears_message(), message, |value| {
+        window.set_arrears_message(value);
+    });
+    set_str_if_changed(window.get_arrears_pay_url(), pay_url, |value| {
+        window.set_arrears_pay_url(value);
+    });
+    set_bool_if_changed(window.get_arrears_dialog_visible(), true, |value| {
+        window.set_arrears_dialog_visible(value);
+    });
+}
+
+fn set_str_if_changed(
+    current: slint::SharedString,
+    next: &str,
+    apply: impl FnOnce(slint::SharedString),
+) {
+    if current.as_str() != next {
+        apply(next.into());
+    }
+}
+
+fn set_bool_if_changed(current: bool, next: bool, apply: impl FnOnce(bool)) {
+    if current != next {
+        apply(next);
+    }
+}
+
+fn set_i32_if_changed(current: i32, next: i32, apply: impl FnOnce(i32)) {
+    if current != next {
+        apply(next);
     }
 }
 
 /// Mirrors a service snapshot into the window.
 ///
 /// The login form belongs to the user: state pushes never overwrite username,
-/// password, auto-login, auto-reconnect or 关闭到托盘. Those are seeded once in
-/// [`Backend::bind`]. Everything else here is backend-owned display state.
+/// password, auto-login, auto-reconnect, 关闭到托盘, or 登录后打开网页. Those
+/// are seeded once in [`Backend::bind`]. Everything else here is backend-owned
+/// display state, diffed against current Slint properties to avoid redundant
+/// invalidations on 1-second ticks.
 fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
     let connection = &snapshot.connection;
-    window.set_connection_state(connection.state_text.clone().into());
-    window.set_status_detail(connection.detail.clone().into());
-    window.set_online(connection.online);
-    window.set_session_active(connection.session_active);
-    window.set_duration(connection.online_duration.clone().into());
+    set_i32_if_changed(
+        window.get_connection_phase(),
+        connection_phase_id(connection.phase),
+        |value| window.set_connection_phase(value),
+    );
+    set_str_if_changed(
+        window.get_connection_state(),
+        &connection.state_text,
+        |value| window.set_connection_state(value),
+    );
+    set_str_if_changed(window.get_status_detail(), &connection.detail, |value| {
+        window.set_status_detail(value);
+    });
+    set_bool_if_changed(window.get_online(), connection.online, |value| {
+        window.set_online(value);
+    });
+    set_bool_if_changed(
+        window.get_session_active(),
+        connection.session_active,
+        |value| window.set_session_active(value),
+    );
+    set_str_if_changed(
+        window.get_duration(),
+        &connection.online_duration,
+        |value| window.set_duration(value),
+    );
 
     let adapter = &snapshot.adapter;
-    window.set_adapter_name(adapter.name.clone().into());
-    window.set_ipv4_address(adapter.ipv4.clone().into());
-    window.set_mac_address(adapter.mac.clone().into());
-    window.set_gateway(adapter.gateway.clone().into());
-    window.set_dns(adapter.dns.clone().into());
-    window.set_ipv6(adapter.ipv6.clone().into());
+    set_bool_if_changed(window.get_adapter_available(), adapter.available, |value| {
+        window.set_adapter_available(value);
+    });
+    set_str_if_changed(window.get_adapter_name(), &adapter.name, |value| {
+        window.set_adapter_name(value);
+    });
+    set_str_if_changed(window.get_ipv4_address(), &adapter.ipv4, |value| {
+        window.set_ipv4_address(value);
+    });
+    set_str_if_changed(window.get_mac_address(), &adapter.mac, |value| {
+        window.set_mac_address(value);
+    });
+    set_str_if_changed(window.get_gateway(), &adapter.gateway, |value| {
+        window.set_gateway(value);
+    });
+    set_str_if_changed(window.get_dns(), &adapter.dns, |value| {
+        window.set_dns(value);
+    });
+    set_str_if_changed(window.get_ipv6(), &adapter.ipv6, |value| {
+        window.set_ipv6(value);
+    });
 
     let failure = &snapshot.failure;
-    window.set_last_failure(failure.message.clone().into());
-    window.set_last_failure_time(failure.time.clone().into());
-    window.set_last_failure_stage(failure.stage.clone().into());
-    window.set_last_failure_code(failure.code.clone().into());
-    window.set_last_failure_duration(failure.duration.clone().into());
-    window.set_last_failure_retry(failure.retry.clone().into());
+    set_str_if_changed(window.get_last_failure(), &failure.message, |value| {
+        window.set_last_failure(value);
+    });
+    set_str_if_changed(window.get_last_failure_time(), &failure.time, |value| {
+        window.set_last_failure_time(value);
+    });
+    set_str_if_changed(window.get_last_failure_stage(), &failure.stage, |value| {
+        window.set_last_failure_stage(value);
+    });
+    set_str_if_changed(window.get_last_failure_code(), &failure.code, |value| {
+        window.set_last_failure_code(value);
+    });
+    set_str_if_changed(
+        window.get_last_failure_duration(),
+        &failure.duration,
+        |value| window.set_last_failure_duration(value),
+    );
+    set_str_if_changed(window.get_last_failure_retry(), &failure.retry, |value| {
+        window.set_last_failure_retry(value);
+    });
+    set_bool_if_changed(window.get_failure_arrears(), failure.arrears, |value| {
+        window.set_failure_arrears(value);
+    });
 
     let probe = &snapshot.probe;
-    window.set_probe_busy(probe.busy);
-    window.set_campus_result(probe.campus.clone().into());
-    window.set_ipv4_result(probe.ipv4.clone().into());
-    window.set_ipv6_result(probe.ipv6.clone().into());
+    set_bool_if_changed(window.get_probe_busy(), probe.busy, |value| {
+        window.set_probe_busy(value);
+    });
+    set_str_if_changed(window.get_campus_result(), &probe.campus, |value| {
+        window.set_campus_result(value);
+    });
+    set_str_if_changed(window.get_ipv4_result(), &probe.ipv4, |value| {
+        window.set_ipv4_result(value);
+    });
+    set_str_if_changed(window.get_ipv6_result(), &probe.ipv6, |value| {
+        window.set_ipv6_result(value);
+    });
 
     let editor = &snapshot.network_editor;
-    window.set_network_editor_visible(editor.visible);
-    window.set_network_busy(editor.busy);
-    window.set_edit_adapter_name(editor.adapter_name.clone().into());
-    window.set_edit_ip(editor.ip.clone().into());
-    window.set_edit_mask(editor.mask.clone().into());
-    window.set_edit_gateway(editor.gateway.clone().into());
-    window.set_edit_dns(editor.dns.clone().into());
-    window.set_network_message(editor.message.clone().into());
+    set_bool_if_changed(
+        window.get_network_editor_visible(),
+        editor.visible,
+        |value| window.set_network_editor_visible(value),
+    );
+    set_bool_if_changed(window.get_network_busy(), editor.busy, |value| {
+        window.set_network_busy(value);
+    });
+    set_str_if_changed(
+        window.get_edit_adapter_name(),
+        &editor.adapter_name,
+        |value| window.set_edit_adapter_name(value),
+    );
+    set_str_if_changed(window.get_edit_ip(), &editor.ip, |value| {
+        window.set_edit_ip(value);
+    });
+    set_str_if_changed(window.get_edit_mask(), &editor.mask, |value| {
+        window.set_edit_mask(value);
+    });
+    set_str_if_changed(window.get_edit_gateway(), &editor.gateway, |value| {
+        window.set_edit_gateway(value);
+    });
+    set_str_if_changed(window.get_edit_dns(), &editor.dns, |value| {
+        window.set_edit_dns(value);
+    });
+    set_str_if_changed(window.get_network_message(), &editor.message, |value| {
+        window.set_network_message(value);
+    });
 
-    window.set_campus_page_status(snapshot.campus_page.clone().into());
+    set_str_if_changed(window.get_app_version(), &snapshot.app_version, |value| {
+        window.set_app_version(value);
+    });
+    set_str_if_changed(
+        window.get_campus_page_status(),
+        &snapshot.campus_page,
+        |value| window.set_campus_page_status(value),
+    );
 
     // Persisted startup/config feedback is backend-owned, but only when the
     // backend actually has an answer.
     if let Some(status) = &snapshot.settings.config_status {
-        window.set_config_status(status.clone().into());
+        set_str_if_changed(window.get_config_status(), status, |value| {
+            window.set_config_status(value);
+        });
     }
     if let Some(enabled) = snapshot.settings.start_with_windows {
-        window.set_start_with_windows(enabled);
+        set_bool_if_changed(window.get_start_with_windows(), enabled, |value| {
+            window.set_start_with_windows(value);
+        });
     }
 }
 
@@ -418,6 +683,7 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
 fn request_hide_to_tray(
     ui: &Mutex<slint::Weak<AppWindow>>,
     tray: &slint::Weak<AppTray>,
+    last_tooltip: &Mutex<Option<String>>,
     release_requested: &AtomicBool,
     note: &str,
 ) {
@@ -431,7 +697,7 @@ fn request_hide_to_tray(
         }
         return;
     }
-    set_tray_tooltip(tray, note);
+    set_tray_tooltip_cached(tray, last_tooltip, note);
     // Hiding alone leaves a window whose renderer still believes its buffer holds
     // a full frame; `main.rs` releases the component on the next timer tick (or
     // immediately on the next open) so the next window starts from a fresh render
@@ -440,6 +706,23 @@ fn request_hide_to_tray(
     if let Some(window) = upgrade(ui) {
         let _ = window.hide();
     }
+}
+
+fn set_tray_tooltip_cached(
+    tray: &slint::Weak<AppTray>,
+    last_tooltip: &Mutex<Option<String>>,
+    note: &str,
+) {
+    let mut guard = match last_tooltip.lock() {
+        Ok(guard) => guard,
+        Err(poisoned) => poisoned.into_inner(),
+    };
+    if guard.as_deref() == Some(note) {
+        return;
+    }
+    *guard = Some(note.to_string());
+    drop(guard);
+    set_tray_tooltip(tray, note);
 }
 
 fn set_tray_tooltip(tray: &slint::Weak<AppTray>, note: &str) {
@@ -460,6 +743,16 @@ fn tray_tooltip_text(note: &str) -> String {
 mod tests {
     use super::*;
     use drcom_service::ServiceOptions;
+
+    #[test]
+    fn connection_phase_ids_match_slint_contract() {
+        assert_eq!(connection_phase_id(ConnectionPhase::Disconnected), 0);
+        assert_eq!(connection_phase_id(ConnectionPhase::Connecting), 1);
+        assert_eq!(connection_phase_id(ConnectionPhase::Connected), 2);
+        assert_eq!(connection_phase_id(ConnectionPhase::Reconnecting), 3);
+        assert_eq!(connection_phase_id(ConnectionPhase::Disconnecting), 4);
+        assert_eq!(connection_phase_id(ConnectionPhase::WaitingForNetwork), 5);
+    }
 
     #[test]
     fn probe_kinds_match_the_slint_callback_contract() {
@@ -488,10 +781,12 @@ mod tests {
         window.set_auto_login(true);
         window.set_auto_reconnect(false);
         window.set_minimize_to_tray(false);
+        window.set_open_portal_on_login(true);
 
         // The skeleton snapshot has different defaults; they must not land on the
         // form the user is editing.
-        let snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.failure.arrears = true;
         apply_snapshot(&window, &snapshot);
 
         assert_eq!(window.get_username().as_str(), "typed-user");
@@ -499,6 +794,23 @@ mod tests {
         assert!(window.get_auto_login());
         assert!(!window.get_auto_reconnect());
         assert!(!window.get_minimize_to_tray());
+        assert!(window.get_open_portal_on_login());
+        assert!(window.get_failure_arrears());
         assert_eq!(window.get_connection_state().as_str(), "未连接");
+    }
+
+    #[test]
+    fn arrears_dialog_helper_populates_and_shows_modal() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().expect("headless Slint component");
+        assert!(!window.get_arrears_dialog_visible());
+
+        apply_arrears_dialog(&window, "当前账号已欠费停机（错误码 5）。", PAY_URL);
+        assert!(window.get_arrears_dialog_visible());
+        assert_eq!(
+            window.get_arrears_message().as_str(),
+            "当前账号已欠费停机（错误码 5）。"
+        );
+        assert_eq!(window.get_arrears_pay_url().as_str(), PAY_URL);
     }
 }

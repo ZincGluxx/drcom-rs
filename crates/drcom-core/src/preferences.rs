@@ -29,6 +29,10 @@ pub struct Preferences {
     /// after a few seconds; with it off, closing the window really exits and the
     /// window stays put after logging in.
     pub minimize_to_tray: bool,
+    /// Open the campus portal notice URL in the system browser after login
+    /// succeeds (`http://login.jlu.edu.cn/notice.php?id=<account>`).
+    #[serde(default)]
+    pub open_portal_on_login: bool,
 }
 
 impl Default for Preferences {
@@ -40,6 +44,7 @@ impl Default for Preferences {
             auto_login: false,
             auto_reconnect: true,
             minimize_to_tray: true,
+            open_portal_on_login: false,
         }
     }
 }
@@ -250,39 +255,69 @@ pub mod autostart {
     /// The autostart entry starts in the notification area: signing in at boot
     /// should not throw a window in the user's face, and a window is the most
     /// expensive thing this process can hold.
-    fn command() -> io::Result<String> {
-        Ok(format!("\"{}\" --tray", std::env::current_exe()?.display()))
+    fn command_for(exe: &std::path::Path) -> String {
+        format!("\"{}\" --tray", exe.display())
     }
     /// Entries written by older versions have no --tray flag, and they still count
     /// as "autostart is on" — otherwise the checkbox would silently flip off for
     /// everyone who had it enabled before the flag existed.
-    fn legacy_command() -> io::Result<String> {
-        Ok(format!("\"{}\"", std::env::current_exe()?.display()))
+    fn legacy_command_for(exe: &std::path::Path) -> String {
+        format!("\"{}\"", exe.display())
+    }
+    fn command() -> io::Result<String> {
+        Ok(command_for(&std::env::current_exe()?))
     }
     pub fn enabled() -> io::Result<bool> {
-        let mut buffer = vec![0u16; 32768];
-        let mut size = (buffer.len() * 2) as u32;
-        let code = unsafe {
+        const ERROR_FILE_NOT_FOUND: u32 = 2;
+        const ERROR_MORE_DATA: u32 = 234;
+        let key_w = key();
+        let name_w = name();
+        let mut stack = [0u16; 512];
+        let mut size = (stack.len() * 2) as u32;
+        let mut code = unsafe {
             RegGetValueW(
                 HKEY_CURRENT_USER,
-                key().as_ptr(),
-                name().as_ptr(),
+                key_w.as_ptr(),
+                name_w.as_ptr(),
                 RRF_RT_REG_SZ,
                 std::ptr::null_mut(),
-                buffer.as_mut_ptr().cast(),
+                stack.as_mut_ptr().cast(),
                 &mut size,
             )
         };
-        if code == 2 {
+        let stored = if code == ERROR_FILE_NOT_FOUND {
             return Ok(false);
-        }
-        if code != 0 {
+        } else if code == ERROR_MORE_DATA {
+            let mut heap = vec![0u16; (size as usize).div_ceil(2)];
+            size = (heap.len() * 2) as u32;
+            code = unsafe {
+                RegGetValueW(
+                    HKEY_CURRENT_USER,
+                    key_w.as_ptr(),
+                    name_w.as_ptr(),
+                    RRF_RT_REG_SZ,
+                    std::ptr::null_mut(),
+                    heap.as_mut_ptr().cast(),
+                    &mut size,
+                )
+            };
+            if code == ERROR_FILE_NOT_FOUND {
+                return Ok(false);
+            }
+            if code != 0 {
+                return Err(io::Error::from_raw_os_error(code as i32));
+            }
+            let end = heap.iter().position(|v| *v == 0).unwrap_or(heap.len());
+            String::from_utf16_lossy(&heap[..end])
+        } else if code != 0 {
             return Err(io::Error::from_raw_os_error(code as i32));
-        }
-        let end = buffer.iter().position(|v| *v == 0).unwrap_or(buffer.len());
-        let stored = String::from_utf16_lossy(&buffer[..end]);
-        Ok(stored.eq_ignore_ascii_case(&command()?)
-            || stored.eq_ignore_ascii_case(&legacy_command()?))
+        } else {
+            let end = stack.iter().position(|v| *v == 0).unwrap_or(stack.len());
+            String::from_utf16_lossy(&stack[..end])
+        };
+        let exe = std::env::current_exe()?;
+        Ok(stored.eq_ignore_ascii_case(&command_for(&exe))
+            || stored.eq_ignore_ascii_case(&legacy_command_for(&exe)))
     }
     pub fn set(enabled: bool) -> io::Result<()> {
         let code = if enabled {
@@ -352,6 +387,7 @@ mod tests {
             auto_login: true,
             auto_reconnect: false,
             minimize_to_tray: false,
+            open_portal_on_login: true,
         };
         save(&path, &prefs).unwrap();
         assert!(load(&path).unwrap() == prefs);
@@ -366,6 +402,7 @@ mod tests {
         // after users already had encrypted files on disk, and dropping their
         // saved credentials over a new boolean would be unforgivable.
         assert!(Preferences::default().minimize_to_tray);
+        assert!(!Preferences::default().open_portal_on_login);
         let older = serde_json::json!({
             "username": "someone",
             "password": "secret",
@@ -377,5 +414,6 @@ mod tests {
         assert!(decoded.auto_login);
         assert!(decoded.minimize_to_tray, "the new option must default on");
         assert!(!decoded.password_cleared);
+        assert!(!decoded.open_portal_on_login);
     }
 }

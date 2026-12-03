@@ -194,13 +194,16 @@ fn main() -> Result<(), slint::PlatformError> {
         slint::TimerMode::Repeated,
         Duration::from_secs(1),
         move || {
-            if tick_request.swap(false, Ordering::Relaxed) {
+            if tick_request.swap(false, Ordering::Relaxed) || tick_backend.take_wake_request() {
                 tick_open();
             }
             // The session thread and the auto-hide after a login both go through
             // `hide_to_tray`, which only records the request: the component has to
             // be released here, where no window callback is on the stack.
             tick_backend.tick();
+            if tick_backend.take_wake_request() {
+                tick_open();
+            }
             if tick_backend.take_release_request() {
                 tick_release();
             }
@@ -303,6 +306,39 @@ mod theme_tests {
                 online >= 4.5,
                 "{name} scheme: online indicator only reaches {online:.2}:1"
             );
+            for (label, bg, fg) in [
+                (
+                    "primary button",
+                    theme.get_accent_primary_bg(),
+                    theme.get_primary_button_text(),
+                ),
+                (
+                    "danger banner",
+                    theme.get_danger_soft(),
+                    theme.get_danger_text(),
+                ),
+                (
+                    "online banner",
+                    theme.get_online_soft(),
+                    theme.get_online_text(),
+                ),
+                (
+                    "input field",
+                    theme.get_input_background(),
+                    theme.get_heading_text(),
+                ),
+                (
+                    "control button",
+                    theme.get_control_background(),
+                    theme.get_heading_text(),
+                ),
+            ] {
+                let ratio = contrast(bg, fg);
+                assert!(
+                    ratio >= 4.5,
+                    "{name} scheme: {label} only reaches {ratio:.2}:1"
+                );
+            }
         }
         // A dark scheme that resolves to the light palette would pass every contrast
         // check above and still be broken.

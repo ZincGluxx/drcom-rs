@@ -1,0 +1,144 @@
+import { Theme } from "../theme.slint";
+import { ActionButton } from "controls.slint";
+
+export component Card inherits Rectangle {
+    vertical-stretch: 0;
+    background: Theme.surface-background;
+    border-color: Theme.surface-border;
+    border-width: 1px;
+    border-radius: 12px;
+}
+
+export component SectionHeader inherits HorizontalLayout {
+    in property <string> title;
+
+    spacing: 6px;
+    alignment: stretch;
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.title;
+        color: Theme.heading-text;
+        font-size: 12px;
+        font-weight: 700;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+
+    @children
+}
+
+export component KeyValueRow inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <bool> wrap-value: true;
+    in property <length> label-width: 44px;
+    in property <length> label-font-size: 11px;
+    in property <length> value-font-size: 11.5px;
+    in property <length> row-spacing: 6px;
+
+    spacing: root.row-spacing;
+
+    Text {
+        width: root.label-width;
+        text: root.label;
+        color: Theme.muted-text;
+        font-size: root.label-font-size;
+        vertical-alignment: top;
+        overflow: elide;
+    }
+
+    Text {
+        horizontal-stretch: 1;
+        text: root.value;
+        color: Theme.body-text;
+        font-size: root.value-font-size;
+        wrap: root.wrap-value ? word-wrap : no-wrap;
+        overflow: root.wrap-value ? clip : elide;
+    }
+}
+
+export component FailureBanner inherits Rectangle {
+    in property <string> message;
+    in property <string> stage;
+    in property <string> code;
+    in property <string> time;
+    in property <string> duration;
+    in property <string> retry;
+    in property <bool> failure-arrears: false;
+    in-out property <bool> details-expanded: false;
+    callback open-pay-url-requested();
+
+    vertical-stretch: 0;
+    background: Theme.danger-soft;
+    border-color: Theme.danger-border;
+    border-width: 1px;
+    border-radius: 12px;
+
+    VerticalLayout {
+        padding-top: 8px;
+        padding-bottom: 8px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 4px;
+
+        HorizontalLayout {
+            spacing: 6px;
+
+            Text {
+                horizontal-stretch: 1;
+                text: "连接失败";
+                color: Theme.danger-text;
+                font-size: 12px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+
+            if root.failure-arrears : ActionButton {
+                width: 54px;
+                height: 22px;
+                kind: "primary";
+                font-size: 10.5px;
+                text: "去缴费";
+                clicked => {
+                    root.open-pay-url-requested();
+                }
+            }
+
+            ActionButton {
+                width: 44px;
+                height: 22px;
+                kind: "ghost";
+                font-size: 11px;
+                ghost-text-color: Theme.danger-text;
+                text: root.details-expanded ? "收起" : "详情";
+                clicked => {
+                    root.details-expanded = !root.details-expanded;
+                }
+            }
+        }
+
+        Text {
+            text: root.message;
+            color: Theme.body-text;
+            font-size: 11.5px;
+            wrap: word-wrap;
+        }
+
+        if root.details-expanded : VerticalLayout {
+            padding-top: 3px;
+            spacing: 3px;
+
+            Rectangle {
+                height: 1px;
+                background: Theme.danger-border;
+            }
+
+            KeyValueRow { label: "阶段"; value: root.stage; value-font-size: 11px; }
+            KeyValueRow { label: "错误码"; value: root.code; value-font-size: 11px; }
+            KeyValueRow { label: "时间"; value: root.time; value-font-size: 11px; }
+            KeyValueRow { label: "耗时"; value: root.duration; value-font-size: 11px; }
+            KeyValueRow { label: "重试"; value: root.retry; value-font-size: 11px; }
+        }
+    }
+}

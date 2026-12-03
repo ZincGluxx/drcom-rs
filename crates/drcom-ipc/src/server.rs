@@ -10,8 +10,8 @@ use std::io::{self, BufRead, Write};
 use drcom_service::{API_VERSION, Command, CommandOutcome, Notification, Service, Snapshot};
 
 use crate::protocol::{
-    ReadLine, Ready, Request, RequestBody, Response, ServerInfo, encode_json_line, parse_request,
-    read_line_limited, write_json_line,
+    ReadLine, Ready, Request, RequestBody, Response, ServerInfo, parse_request, read_line_limited,
+    write_json_line,
 };
 
 /// The application side of an IPC server.
@@ -41,7 +41,7 @@ pub trait Backend: Send + Sync {
 
 impl Backend for Service {
     fn info(&self) -> ServerInfo {
-        ServerInfo::new(API_VERSION, Service::snapshot(self).app_version)
+        ServerInfo::new(API_VERSION, self.app_version())
     }
 
     fn snapshot(&self) -> Snapshot {
@@ -128,9 +128,12 @@ pub fn handshake<W: Write, B: Backend + ?Sized>(writer: &mut W, backend: &B) -> 
     let state = Notification::State {
         snapshot: backend.snapshot(),
     };
-    let mut buffer = encode_json_line(&ready).map_err(serde_to_io)?;
-    buffer.push_str(&encode_json_line(&state).map_err(serde_to_io)?);
-    writer.write_all(buffer.as_bytes())?;
+    let mut buffer = Vec::with_capacity(1024);
+    serde_json::to_writer(&mut buffer, &ready).map_err(serde_to_io)?;
+    buffer.push(b'\n');
+    serde_json::to_writer(&mut buffer, &state).map_err(serde_to_io)?;
+    buffer.push(b'\n');
+    writer.write_all(&buffer)?;
     writer.flush()
 }
 

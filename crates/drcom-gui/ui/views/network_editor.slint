@@ -1,0 +1,182 @@
+import { Theme } from "../theme.slint";
+import { ActionButton, InputField } from "../components/controls.slint";
+import { Card } from "../components/cards.slint";
+
+export component NetworkEditorView inherits VerticalLayout {
+    in-out property <bool> network-editor-visible;
+    in property <bool> network-busy;
+    in property <string> edit-adapter-name;
+    in-out property <string> edit-ip;
+    in-out property <string> edit-mask;
+    in-out property <string> edit-gateway;
+    in-out property <string> edit-dns;
+    in property <string> network-message;
+
+    callback close-network-editor-requested();
+    callback system-network-requested();
+    callback apply-network-requested(string, string, string, string);
+
+    vertical-stretch: 0;
+    spacing: 8px;
+
+    HorizontalLayout {
+        height: 28px;
+        spacing: 6px;
+
+        ActionButton {
+            width: 58px;
+            height: 28px;
+            kind: "ghost";
+            font-size: 11.5px;
+            text: "← 返回";
+            enabled: !root.network-busy;
+            clicked => {
+                root.network-editor-visible = false;
+                root.close-network-editor-requested();
+            }
+        }
+
+        Text {
+            text: "静态 IPv4";
+            color: Theme.heading-text;
+            font-size: 14px;
+            font-weight: 700;
+            vertical-alignment: center;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.edit-adapter-name;
+            color: Theme.muted-text;
+            font-size: 11px;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+    }
+
+    Card {
+        VerticalLayout {
+            padding: 10px;
+            spacing: 7px;
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    width: 44px;
+                    text: "IPv4";
+                    color: Theme.muted-text;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                InputField {
+                    horizontal-stretch: 1;
+                    field-height: 30px;
+                    text <=> root.edit-ip;
+                    enabled: !root.network-busy;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    width: 44px;
+                    text: "掩码";
+                    color: Theme.muted-text;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                InputField {
+                    horizontal-stretch: 1;
+                    field-height: 30px;
+                    text <=> root.edit-mask;
+                    enabled: !root.network-busy;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    width: 44px;
+                    text: "网关";
+                    color: Theme.muted-text;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                InputField {
+                    horizontal-stretch: 1;
+                    field-height: 30px;
+                    text <=> root.edit-gateway;
+                    enabled: !root.network-busy;
+                }
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+
+                Text {
+                    width: 44px;
+                    text: "DNS";
+                    color: Theme.muted-text;
+                    font-size: 11.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                InputField {
+                    horizontal-stretch: 1;
+                    field-height: 30px;
+                    text <=> root.edit-dns;
+                    enabled: !root.network-busy;
+                }
+            }
+        }
+    }
+
+    if root.network-message != "" : Text {
+        text: root.network-message;
+        color: Theme.accent;
+        font-size: 11px;
+        wrap: word-wrap;
+    }
+
+    HorizontalLayout {
+        spacing: 8px;
+
+        ActionButton {
+            horizontal-stretch: 1;
+            height: 32px;
+            kind: "secondary";
+            text: "系统网络";
+            enabled: !root.network-busy;
+            clicked => {
+                root.system-network-requested();
+            }
+        }
+
+        ActionButton {
+            horizontal-stretch: 1;
+            height: 32px;
+            kind: "primary";
+            text: root.network-busy ? "应用中…" : "保存";
+            enabled: !root.network-busy;
+            clicked => {
+                root.apply-network-requested(
+                    root.edit-ip,
+                    root.edit-mask,
+                    root.edit-gateway,
+                    root.edit-dns
+                );
+            }
+        }
+    }
+}

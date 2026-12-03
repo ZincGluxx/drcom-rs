@@ -15,6 +15,7 @@
 //! * [`Inner::sinks`] is a separate mutex; sink callbacks always run after both
 //!   locks have been released, on the thread that caused the change.
 
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -32,14 +33,14 @@ use drcom_core::transport::{DEFAULT_LOCAL_PORT, DEFAULT_SERVER_PORT};
 
 use crate::api::{
     API_VERSION, AdapterView, Command, CommandOutcome, ConnectionPhase, ConnectionView,
-    FailureView, FormSeed, NetworkEditorView, Notification, ProbeKind, ProbeView, ServiceOptions,
-    SettingsView, Snapshot,
+    FailureView, FormSeed, NetworkEditorView, Notification, PAY_URL, ProbeKind, ProbeView,
+    ServiceOptions, SettingsView, Snapshot, post_login_url,
 };
 use crate::text::{
-    self, ReconnectBackoff, adapter_view, describe_failure, failure_stage_and_code,
-    format_duration, host_name, initial_failure, initial_network_editor, initial_probe,
-    page_probe_status, retry_attempt_admitted, retryable_error, saved_password_for_form,
-    unavailable_adapter_view, validate_preferences,
+    self, ReconnectBackoff, adapter_view, arrears_alert_message, describe_failure,
+    failure_stage_and_code, format_duration, host_name, initial_failure, initial_network_editor,
+    initial_probe, is_arrears_error, page_probe_status, retry_attempt_admitted, retryable_error,
+    saved_password_for_form, unavailable_adapter_view, validate_preferences,
 };
 
 /// How long the window stays visible after a successful login before it tucks
@@ -73,6 +74,13 @@ struct Shared {
     /// Mirror of the "关闭到托盘" option for the session thread, which cannot read
     /// a checkbox.
     minimize_to_tray: bool,
+    /// Mirror of the "登录后打开网页" option, applied live when login succeeds.
+    open_portal_on_login: bool,
+    /// Trimmed account name for the active session, used to build the
+    /// post-login notice URL without exposing credentials in snapshots.
+    active_username: String,
+    /// Ensures `Notification::OpenUrl` fires at most once per login success.
+    portal_opened_for_session: bool,
     quitting: bool,
     /// Set once [`Notification::ExitReady`] has been sent, so the session and the
     /// network-editor threads cannot emit it twice.
@@ -103,6 +111,9 @@ impl Default for Shared {
             hide_at: None,
             // Same default as the C# client's `MinimizeToTray`.
             minimize_to_tray: true,
+            open_portal_on_login: false,
+            active_username: String::new(),
+            portal_opened_for_session: false,
             quitting: false,
             exit_ready_sent: false,
             edit_adapter: None,
@@ -169,11 +180,11 @@ impl Service {
     /// (portal probe, saved auto-login) may run; production frontends use
     /// [`ServiceOptions::default`].
     pub fn new(options: ServiceOptions) -> Self {
-        let (settings, startup_complaint) = match &options.settings {
-            Some(settings) => (settings.clone(), None),
-            None => match text::load_settings() {
-                Ok(settings) => (settings, None),
-                Err(message) => (ClientConfig::default(), Some(message)),
+        let (settings, discovered_config, startup_complaint) = match &options.settings {
+            Some(settings) => (settings.clone(), None, None),
+            None => match text::load_settings_with_path() {
+                (path, Ok(settings)) => (settings, path, None),
+                (path, Err(message)) => (ClientConfig::default(), path, Some(message)),
             },
         };
         let service = Self {
@@ -184,8 +195,13 @@ impl Service {
                 sinks: Mutex::new(Vec::new()),
             }),
         };
-        service.initialize(startup_complaint);
+        service.initialize(discovered_config, startup_complaint);
         service
+    }
+
+    /// Build version string of the backend crate.
+    pub fn app_version(&self) -> &'static str {
+        env!("CARGO_PKG_VERSION")
     }
 
     /// Registers a callback that receives every subsequent notification. The
@@ -225,6 +241,7 @@ impl Service {
             auto_login: prefs.auto_login,
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: shared.minimize_to_tray,
+            open_portal_on_login: shared.open_portal_on_login,
             start_with_windows: shared.autostart,
             config_status: shared.config_status.clone(),
         };
@@ -246,41 +263,24 @@ impl Service {
                 username,
                 password,
                 auto_reconnect,
-            } => {
-                self.login(username, password, auto_reconnect);
-                CommandOutcome::Snapshot(self.snapshot())
-            }
-            Command::Logout => {
-                self.logout();
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+            } => CommandOutcome::Snapshot(self.login(username, password, auto_reconnect)),
+            Command::Logout => CommandOutcome::Snapshot(self.logout()),
             Command::RefreshAdapter => {
                 self.refresh_adapter(None);
-                self.publish();
-                CommandOutcome::Snapshot(self.snapshot())
+                CommandOutcome::Snapshot(self.publish_snapshot())
             }
-            Command::Probe { kind } => {
-                self.probe(kind);
-                CommandOutcome::Snapshot(self.snapshot())
-            }
-            Command::OpenNetworkEditor => {
-                self.open_network_editor();
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+            Command::Probe { kind } => CommandOutcome::Snapshot(self.probe(kind)),
+            Command::OpenNetworkEditor => CommandOutcome::Snapshot(self.open_network_editor()),
             Command::CloseNetworkEditor => {
                 self.with_state(|shared| shared.editor.visible = false);
-                self.publish();
-                CommandOutcome::Snapshot(self.snapshot())
+                CommandOutcome::Snapshot(self.publish_snapshot())
             }
             Command::ApplyNetwork {
                 ip,
                 mask,
                 gateway,
                 dns,
-            } => {
-                self.apply_network(&ip, &mask, &gateway, &dns);
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+            } => CommandOutcome::Snapshot(self.apply_network(&ip, &mask, &gateway, &dns)),
             Command::SaveSettings {
                 username,
                 password,
@@ -288,34 +288,35 @@ impl Service {
                 auto_reconnect,
                 autostart,
                 minimize_to_tray,
-            } => {
-                self.save_settings(
-                    username,
-                    password,
-                    auto_login,
-                    auto_reconnect,
-                    autostart,
-                    minimize_to_tray,
-                );
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+                open_portal_on_login,
+            } => CommandOutcome::Snapshot(self.save_settings(
+                username,
+                password,
+                auto_login,
+                auto_reconnect,
+                autostart,
+                minimize_to_tray,
+                open_portal_on_login,
+            )),
             Command::ClearSavedPassword {
                 username,
                 auto_reconnect,
                 minimize_to_tray,
-            } => {
-                self.clear_saved_password(username, auto_reconnect, minimize_to_tray);
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+                open_portal_on_login,
+            } => CommandOutcome::Snapshot(self.clear_saved_password(
+                username,
+                auto_reconnect,
+                minimize_to_tray,
+                open_portal_on_login,
+            )),
             Command::SetMinimizeToTray { enabled } => {
-                self.set_minimize_to_tray(enabled);
-                CommandOutcome::Snapshot(self.snapshot())
+                CommandOutcome::Snapshot(self.set_minimize_to_tray(enabled))
+            }
+            Command::SetOpenPortalOnLogin { enabled } => {
+                CommandOutcome::Snapshot(self.set_open_portal_on_login(enabled))
             }
             Command::DiagnosticsText => CommandOutcome::Text(self.diagnostics_report()),
-            Command::Shutdown => {
-                self.shutdown();
-                CommandOutcome::Snapshot(self.snapshot())
-            }
+            Command::Shutdown => CommandOutcome::Snapshot(self.shutdown()),
         }
     }
 
@@ -323,8 +324,8 @@ impl Service {
     /// auto-login deadlines. Frontends call this about once per second.
     pub fn tick(&self) {
         let mut hide_note = None;
-        let mut auto_start = None;
-        let mut timeout = false;
+        let mut check_auto_adapter = false;
+        let mut need_waiting_status = false;
         let mut publish = false;
 
         {
@@ -349,22 +350,20 @@ impl Service {
                 publish = true;
             }
             if hide_note.is_none()
-                && let Some((prefs, deadline)) = shared.pending_auto.clone()
+                && let Some((_, deadline)) = &shared.pending_auto
             {
                 if shared.page_probe_pending {
                     // Wait for the one-shot page probe: it may reveal an external
                     // session that this program must not take over.
-                } else if Instant::now() > deadline {
+                } else if Instant::now() > *deadline {
                     shared.pending_auto = None;
-                    timeout = true;
+                    set_failure_text_in_state(&mut shared, "自动登录等待可用网络超时");
+                    shared.connection_state = "未连接".to_string();
+                    shared.status_detail = "自动登录等待网卡超时，请连接网络后手动连接".to_string();
                     publish = true;
-                } else if text::select_route_adapter(&self.inner.settings).is_some() {
-                    shared.pending_auto = None;
-                    auto_start = Some(prefs);
-                } else if shared.connection_state != "等待网络" {
-                    shared.connection_state = "等待网络".to_string();
-                    shared.status_detail = "自动登录正在等待可用网卡…".to_string();
-                    publish = true;
+                } else {
+                    check_auto_adapter = true;
+                    need_waiting_status = shared.connection_state != "等待网络";
                 }
             }
         }
@@ -377,16 +376,41 @@ impl Service {
             self.emit(Notification::HideToTray { note });
             return;
         }
-        if timeout {
-            self.remember_failure_text("自动登录等待可用网络超时");
-            self.set_connection("未连接", "自动登录等待网卡超时，请连接网络后手动连接");
-            self.publish();
-            return;
+
+        if check_auto_adapter {
+            if !adapter::list().is_empty() {
+                let auto_start = self.with_state(|shared| {
+                    if !shared.quitting && shared.stop.is_none() && !shared.page_probe_pending {
+                        shared.pending_auto.take().map(|(prefs, _)| prefs)
+                    } else {
+                        None
+                    }
+                });
+                if let Some(prefs) = auto_start {
+                    self.login(prefs.username, prefs.password, prefs.auto_reconnect);
+                    return;
+                }
+            } else if need_waiting_status {
+                let updated = self.with_state(|shared| {
+                    if !shared.quitting
+                        && shared.stop.is_none()
+                        && !shared.page_probe_pending
+                        && shared.pending_auto.is_some()
+                        && shared.connection_state != "等待网络"
+                    {
+                        shared.connection_state = "等待网络".to_string();
+                        shared.status_detail = "自动登录正在等待可用网卡…".to_string();
+                        true
+                    } else {
+                        false
+                    }
+                });
+                if updated {
+                    publish = true;
+                }
+            }
         }
-        if let Some(prefs) = auto_start {
-            self.login(prefs.username, prefs.password, prefs.auto_reconnect);
-            return;
-        }
+
         if publish {
             self.publish();
         }
@@ -398,11 +422,11 @@ impl Service {
     /// startup complaint, initialises the adapter panel and starts the one-shot
     /// page probe. Everything here survives for the process lifetime, so it is
     /// the backend's job instead of a window's.
-    fn initialize(&self, complaint: Option<String>) {
+    fn initialize(&self, discovered_config: Option<PathBuf>, complaint: Option<String>) {
         event_log::record(&format!(
             "启动 DrCom Rust {}，配置文件：{}",
             env!("CARGO_PKG_VERSION"),
-            match config::discover() {
+            match discovered_config {
                 Some(path) => path.display().to_string(),
                 None => "无（使用内置认证服务器）".to_string(),
             }
@@ -412,6 +436,7 @@ impl Service {
             Ok(prefs) => {
                 self.with_state(|shared| {
                     shared.minimize_to_tray = prefs.minimize_to_tray;
+                    shared.open_portal_on_login = prefs.open_portal_on_login;
                     shared.config_status = if prefs.username.is_empty() {
                         None
                     } else {
@@ -438,6 +463,7 @@ impl Service {
                     // trigger auto-login with an empty/stale password.
                     if let Some(prefs) = non_sensitive {
                         shared.minimize_to_tray = prefs.minimize_to_tray;
+                        shared.open_portal_on_login = prefs.open_portal_on_login;
                         shared.remembered = Some(prefs);
                     }
                     shared.config_status = Some(format!(
@@ -460,8 +486,11 @@ impl Service {
         self.refresh_adapter(None);
 
         if let Some(complaint) = complaint {
-            self.remember_failure_text(&complaint);
-            self.set_connection("未连接", &complaint);
+            self.with_state(|shared| {
+                set_failure_text_in_state(shared, &complaint);
+                shared.connection_state = "未连接".to_string();
+                shared.status_detail = complaint;
+            });
         }
 
         if self.inner.options.startup_probe {
@@ -478,7 +507,7 @@ impl Service {
             shared.campus_page_status = "正在只读查询认证服务器首页…".to_string();
         });
         self.publish();
-        let server = self.inner.settings.servers_or_env().first().copied();
+        let server = self.inner.settings.first_server_or_env();
         let backend = self.clone();
         thread::spawn(move || {
             let result = server.map(page_status::probe);
@@ -491,11 +520,18 @@ impl Service {
     }
 
     fn complete_page_probe(&self, page: CampusPage, failed: bool) {
-        let outcome = self.with_state(|shared| reconcile_page_probe_state(shared, page));
-        self.set_campus_page_status(page_probe_status(page, failed, outcome.app_session_active));
-        if outcome.canceled_auto_login {
+        let canceled_auto_login = self.with_state(|shared| {
+            let outcome = reconcile_page_probe_state(shared, page);
+            shared.campus_page_status =
+                page_probe_status(page, failed, outcome.app_session_active).to_string();
+            if outcome.canceled_auto_login {
+                shared.status_detail =
+                    "网页显示已有认证；本程序未接管外部会话，也未启动 UDP 保活".to_string();
+            }
+            outcome.canceled_auto_login
+        });
+        if canceled_auto_login {
             event_log::record("启动网页状态显示已有认证；跳过本次自动登录，未接管外部会话");
-            self.set_status("网页显示已有认证；本程序未接管外部会话，也未启动 UDP 保活");
         }
         self.publish();
     }
@@ -523,49 +559,61 @@ impl Service {
     /// Starts a session. Every early return leaves a status or failure the
     /// frontend can render; a successful call returns after the reconnect-loop
     /// thread has been spawned.
-    fn login(&self, username: String, password: String, auto_reconnect: bool) {
-        let can_start = self.with_state(|shared| {
-            if shared.stop.is_some() || shared.quitting {
-                false
+    fn login(&self, username: String, password: String, auto_reconnect: bool) -> Snapshot {
+        enum StartState {
+            Quitting,
+            AlreadyRunning,
+            Ready,
+        }
+        let state = self.with_state(|shared| {
+            if shared.quitting {
+                StartState::Quitting
+            } else if shared.stop.is_some() {
+                StartState::AlreadyRunning
             } else {
                 shared.pending_auto = None;
-                true
+                StartState::Ready
             }
         });
-        if !can_start {
-            self.set_status("连接已在进行中");
-            self.publish();
-            return;
+        match state {
+            StartState::Quitting => return self.snapshot(),
+            StartState::AlreadyRunning => {
+                self.set_status("连接已在进行中");
+                return self.publish_snapshot();
+            }
+            StartState::Ready => {}
         }
-        if username.trim().is_empty() || password.is_empty() {
+        let trimmed_username = username.trim();
+        if trimmed_username.is_empty() || password.is_empty() {
             self.set_status("请先填写账号和密码");
-            self.publish();
-            return;
+            return self.publish_snapshot();
         }
         let servers = self.inner.settings.servers_or_env();
         if servers.is_empty() {
             // `servers_or_env` falls back to the built-in campus address, so
             // this branch only fires if that constant is ever emptied.
-            self.remember_failure_text("没有可用的认证服务器地址");
-            self.set_connection("未连接", "没有可用的认证服务器地址");
-            self.publish();
-            return;
+            self.with_state(|shared| {
+                set_failure_text_in_state(shared, "没有可用的认证服务器地址");
+                shared.connection_state = "未连接".to_string();
+                shared.status_detail = "没有可用的认证服务器地址".to_string();
+            });
+            return self.publish_snapshot();
         }
         // Resolve the servers first so adapter choice can follow the route the
         // OS would actually use to reach them.
         let Some(found) = text::select_session_adapter(&self.inner.settings) else {
-            self.remember_failure_text("没有找到可用的校园网连接");
-            self.set_connection(
-                "未连接",
-                "没有找到可用的校园网连接，请插好网线或连接校园 Wi-Fi，再点击刷新",
-            );
-            self.publish();
-            return;
+            self.with_state(|shared| {
+                set_failure_text_in_state(shared, "没有找到可用的校园网连接");
+                shared.connection_state = "未连接".to_string();
+                shared.status_detail =
+                    "没有找到可用的校园网连接，请插好网线或连接校园 Wi-Fi，再点击刷新".to_string();
+            });
+            return self.publish_snapshot();
         };
 
         let mut session_config = SessionConfig::new(
             servers,
-            username.trim().as_bytes().to_vec(),
+            trimmed_username.as_bytes().to_vec(),
             password.into_bytes(),
         );
         session_config.local_ipv4 = found.ipv4;
@@ -593,15 +641,23 @@ impl Service {
 
         let stop = Arc::new(AtomicBool::new(false));
         let reconnect_allowed = Arc::new(AtomicBool::new(auto_reconnect));
-        self.with_state(|shared| {
+        let active_username = trimmed_username.to_string();
+        let initial_snapshot = self.with_state(|shared| {
             shared.adapter_view = adapter_view(&found);
             shared.stop = Some(Arc::clone(&stop));
             shared.reconnect_allowed = Arc::clone(&reconnect_allowed);
             shared.connected_since = None;
             shared.pending_auto = None;
+            shared.active_username = active_username;
+            shared.portal_opened_for_session = false;
+            shared.failure.arrears = false;
+            shared.connection_state = "连接中".to_string();
+            shared.status_detail = "正在联系校园网服务器…".to_string();
+            build_snapshot(shared, &self.inner.settings)
         });
-        self.set_connection("连接中", "正在联系校园网服务器…");
-        self.publish();
+        self.broadcast(Notification::State {
+            snapshot: initial_snapshot.clone(),
+        });
 
         let backend = self.clone();
         thread::spawn(move || {
@@ -663,20 +719,22 @@ impl Service {
                     Err(error) => describe_failure(error),
                 };
                 event_log::record(&format!("连接中断：{reason}；{seconds} 秒后重试"));
-                if let Err(error) = &result {
-                    backend.remember_session_failure(
-                        error,
-                        elapsed,
-                        &format!("将在 {seconds} 秒后重试；本次会复用当前会话凭据"),
-                    );
-                }
-                backend.set_connection("重连中", &format!("{reason}（{seconds} 秒后自动重试）"));
-                backend.set_tooltip(&format!("{reason}，{seconds} 秒后重试"));
                 backend.with_state(|shared| {
+                    if let Err(error) = &result {
+                        set_session_failure_in_state(
+                            shared,
+                            error,
+                            elapsed,
+                            &format!("将在 {seconds} 秒后重试；本次会复用当前会话凭据"),
+                        );
+                    }
+                    shared.connection_state = "重连中".to_string();
+                    shared.status_detail = format!("{reason}（{seconds} 秒后自动重试）");
+                    shared.tooltip = format!("{reason}，{seconds} 秒后重试");
                     shared.connected_since = None;
                     shared.hide_at = None;
+                    shared.online_duration = "--".to_string();
                 });
-                backend.set_online_duration("--");
                 backend.publish();
                 if !Self::sleep_interruptibly(delay, &stop, &reconnect_allowed) {
                     if stop.load(Ordering::Relaxed) {
@@ -698,6 +756,7 @@ impl Service {
                 retry_result = Some((result, elapsed));
             }
         });
+        initial_snapshot
     }
 
     fn on_event(&self, event: SessionEvent) {
@@ -716,25 +775,50 @@ impl Service {
                     self.publish();
                 }
                 SessionPhase::Online => {
-                    let minimize = self.with_state(|shared| {
+                    let outcome = self.with_state(|shared| {
+                        if shared.quitting
+                            || shared
+                                .stop
+                                .as_ref()
+                                .is_some_and(|stop| stop.load(Ordering::Relaxed))
+                        {
+                            return None;
+                        }
                         let now = Instant::now();
                         shared.connected_since = Some(now);
                         let minimize = shared.minimize_to_tray;
                         shared.hide_at = minimize.then(|| now + HIDE_AFTER_LOGIN);
-                        minimize
+                        shared.campus_page_status = "此程序 UDP 保活已建立".to_string();
+                        shared.connection_state = "已连接".to_string();
+                        shared.status_detail = "登录成功，可以使用校园网了".to_string();
+                        shared.online_duration = "0 秒".to_string();
+                        // The window is about to disappear, so the status line has to
+                        // carry the news as well.
+                        shared.tooltip = if minimize {
+                            "已连接，稍后最小化到托盘"
+                        } else {
+                            "已连接，正在保持在线"
+                        }
+                        .to_string();
+                        let open_url = if shared.open_portal_on_login
+                            && !shared.portal_opened_for_session
+                            && !shared.active_username.is_empty()
+                        {
+                            shared.portal_opened_for_session = true;
+                            Some(post_login_url(&shared.active_username))
+                        } else {
+                            None
+                        };
+                        Some(open_url)
                     });
+                    let Some(open_url) = outcome else {
+                        return;
+                    };
                     event_log::record("登录成功");
-                    self.set_campus_page_status("此程序 UDP 保活已建立");
-                    self.set_connection("已连接", "登录成功，可以使用校园网了");
-                    self.set_online_duration("0 秒");
-                    // The window is about to disappear, so the status line has to
-                    // carry the news as well.
-                    self.set_tooltip(if minimize {
-                        "已连接，稍后最小化到托盘"
-                    } else {
-                        "已连接，正在保持在线"
-                    });
                     self.publish();
+                    if let Some(url) = open_url {
+                        self.emit(Notification::OpenUrl { url });
+                    }
                 }
                 SessionPhase::KeepAlive => {
                     self.set_connection("已连接", "连接正常，正在保持在线");
@@ -742,8 +826,11 @@ impl Service {
                 }
                 SessionPhase::LoggedOut => {
                     event_log::record("已发送下线报文");
-                    self.set_campus_page_status("此程序 UDP 保活已停止");
-                    self.set_connection("未连接", "已下线");
+                    self.with_state(|shared| {
+                        shared.campus_page_status = "此程序 UDP 保活已停止".to_string();
+                        shared.connection_state = "未连接".to_string();
+                        shared.status_detail = "已下线".to_string();
+                    });
                     self.publish();
                 }
             },
@@ -751,12 +838,20 @@ impl Service {
             // Keep them out of the everyday UI and shareable diagnostics.
             SessionEvent::Note(_) => {}
             SessionEvent::KeepAliveCycle { .. } => {
-                self.set_status("连接正常，正在保持在线");
-                let duration =
-                    self.with_state(|shared| shared.connected_since.map(|start| start.elapsed()));
-                if let Some(duration) = duration {
-                    self.set_online_duration(&format_duration(duration));
-                }
+                self.with_state(|shared| {
+                    if shared.quitting
+                        || shared
+                            .stop
+                            .as_ref()
+                            .is_some_and(|stop| stop.load(Ordering::Relaxed))
+                    {
+                        return;
+                    }
+                    shared.status_detail = "连接正常，正在保持在线".to_string();
+                    if let Some(start) = shared.connected_since {
+                        shared.online_duration = format_duration(start.elapsed());
+                    }
+                });
                 self.publish();
             }
         }
@@ -767,38 +862,61 @@ impl Service {
     /// frontend the final "未连接" state. If a shutdown is waiting for the
     /// session, this is also where the exit becomes possible.
     fn finish(&self, result: Result<(), SessionError>, elapsed: Duration) {
-        self.with_state(|shared| {
+        let (detail, transport_kind, arrears_alert) = match &result {
+            Ok(()) | Err(SessionError::Stopped) => ("已下线".to_string(), None, None),
+            Err(error) => {
+                let detail = describe_failure(error);
+                let kind = match error {
+                    SessionError::Transport(kind) => Some(*kind),
+                    _ => None,
+                };
+                let alert =
+                    arrears_alert_message(error).map(|message| (message, PAY_URL.to_string()));
+                (detail, kind, alert)
+            }
+        };
+        if let Some(kind) = transport_kind {
+            event_log::record(&format!("网络错误类别：{kind:?}"));
+        }
+        event_log::record(&format!("会话结束：{detail}"));
+
+        let exit_ready = self.with_state(|shared| {
             shared.stop = None;
             shared.connected_since = None;
             shared.hide_at = None;
-        });
-        self.set_online_duration("--");
-        let detail = match result {
-            Ok(()) | Err(SessionError::Stopped) => "已下线".to_string(),
-            Err(error) => {
-                let detail = describe_failure(&error);
-                self.remember_session_failure(&error, elapsed, "不会自动重试");
-                if let SessionError::Transport(kind) = &error {
-                    event_log::record(&format!("网络错误类别：{kind:?}"));
-                }
-                detail
+            shared.portal_opened_for_session = false;
+            shared.online_duration = "--".to_string();
+            if let Err(error) = &result
+                && !matches!(error, SessionError::Stopped)
+            {
+                set_session_failure_in_state(shared, error, elapsed, "不会自动重试");
             }
-        };
-        event_log::record(&format!("会话结束：{detail}"));
-        // By now the window is usually in the tray, where the status line is
-        // invisible. Without this the user's only clue is a green dot turning grey.
-        self.set_tooltip(&detail);
-        self.set_connection("未连接", &detail);
+            // By now the window is usually in the tray, where the status line is
+            // invisible. Without this the user's only clue is a green dot turning grey.
+            shared.tooltip = detail.clone();
+            shared.connection_state = "未连接".to_string();
+            shared.status_detail = detail;
+            if shared.quitting && !shared.exit_ready_sent && !shared.editor.busy {
+                shared.exit_ready_sent = true;
+                true
+            } else {
+                false
+            }
+        });
         self.publish();
-        self.maybe_emit_exit_ready();
+        if let Some((message, pay_url)) = arrears_alert {
+            self.emit(Notification::ArrearsAlert { message, pay_url });
+        }
+        if exit_ready {
+            self.emit(Notification::ExitReady);
+        }
     }
 
-    fn logout(&self) {
+    fn logout(&self) -> Snapshot {
         let had_pending = self.with_state(|shared| shared.pending_auto.take().is_some());
         if had_pending {
             self.set_connection("未连接", "已取消自动登录");
-            self.publish();
-            return;
+            return self.publish_snapshot();
         }
         let stop = self.with_state(|shared| {
             shared.reconnect_allowed.store(false, Ordering::Relaxed);
@@ -808,16 +926,15 @@ impl Service {
             Some(stop) => {
                 stop.store(true, Ordering::Relaxed);
                 self.set_connection("断开中", "正在下线…");
-                self.publish();
             }
             None => {
                 self.set_status("当前没有进行中的连接");
-                self.publish();
             }
         }
+        self.publish_snapshot()
     }
 
-    fn probe(&self, kind: ProbeKind) {
+    fn probe(&self, kind: ProbeKind) -> Snapshot {
         let started = self.with_state(|shared| {
             if shared.probe.busy || shared.quitting {
                 false
@@ -827,12 +944,12 @@ impl Service {
             }
         });
         if !started {
-            return;
+            return self.snapshot();
         }
-        self.publish();
-        let selected = text::select_session_adapter(&self.inner.settings);
+        let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
+            let selected = text::select_session_adapter(&backend.inner.settings);
             let include_campus = kind.includes_campus();
             let include_internet = kind.includes_internet();
             let (campus, ipv4, ipv6) = thread::scope(|scope| {
@@ -880,23 +997,22 @@ impl Service {
             });
             backend.publish();
         });
+        snapshot
     }
 
-    fn open_network_editor(&self) {
+    fn open_network_editor(&self) -> Snapshot {
         if let Some(reason) = static_ipv4::unsupported_reason() {
             self.set_status(reason);
-            self.publish();
-            return;
+            return self.publish_snapshot();
         }
         let blocked = self
             .with_state(|shared| shared.stop.is_some() || shared.quitting || shared.editor.busy);
         if blocked {
-            return;
+            return self.snapshot();
         }
         let Some(found) = text::select_route_adapter(&self.inner.settings) else {
             self.set_status("未找到可配置的物理网卡");
-            self.publish();
-            return;
+            return self.publish_snapshot();
         };
         let mask = found
             .details
@@ -932,16 +1048,15 @@ impl Service {
             shared.edit_adapter = Some(found);
             shared.editor = editor;
         });
-        self.publish();
+        self.publish_snapshot()
     }
 
-    fn apply_network(&self, ip: &str, mask: &str, gateway: &str, dns: &str) {
+    fn apply_network(&self, ip: &str, mask: &str, gateway: &str, dns: &str) -> Snapshot {
         let config = match static_ipv4::Configuration::parse(ip, mask, gateway, dns) {
             Ok(config) => config,
             Err(error) => {
                 self.with_state(|shared| shared.editor.message = error);
-                self.publish();
-                return;
+                return self.publish_snapshot();
             }
         };
         let (blocked, edit_adapter) = self.with_state(|shared| {
@@ -951,10 +1066,10 @@ impl Service {
             )
         });
         if blocked {
-            return;
+            return self.snapshot();
         }
         let Some(found) = edit_adapter else {
-            return;
+            return self.snapshot();
         };
         // Confirm that the selected physical adapter still exists before elevation.
         if !adapter::list().iter().any(|item| {
@@ -965,14 +1080,13 @@ impl Service {
             self.with_state(|shared| {
                 shared.editor.message = "网卡已变化，请返回后重新打开网络设置".to_string();
             });
-            self.publish();
-            return;
+            return self.publish_snapshot();
         }
         self.with_state(|shared| {
             shared.editor.busy = true;
             shared.editor.message = "等待管理员授权与应用结果…".to_string();
         });
-        self.publish();
+        let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
             let result = config.apply(&found.friendly_name);
@@ -989,8 +1103,10 @@ impl Service {
             backend.publish();
             backend.maybe_emit_exit_ready();
         });
+        snapshot
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn save_settings(
         &self,
         username: String,
@@ -999,7 +1115,8 @@ impl Service {
         auto_reconnect: bool,
         autostart: bool,
         minimize_to_tray: bool,
-    ) {
+        open_portal_on_login: bool,
+    ) -> Snapshot {
         let password_cleared = password.is_empty();
         let prefs = Preferences {
             username: username.trim().to_string(),
@@ -1008,6 +1125,7 @@ impl Service {
             auto_login,
             auto_reconnect,
             minimize_to_tray,
+            open_portal_on_login,
         };
         let mut saved = false;
         let result = (|| -> Result<(), String> {
@@ -1019,7 +1137,11 @@ impl Service {
                 .map_err(|e| format!("账号已保存，但开机启动设置失败：{e}"))?;
             Ok(())
         })();
-        let autostart_now = preferences::autostart::enabled().ok();
+        let autostart_now = if saved {
+            preferences::autostart::enabled().ok()
+        } else {
+            None
+        };
         let succeeded = result.is_ok();
         let config_status = if succeeded {
             "账号已安全保存"
@@ -1031,10 +1153,11 @@ impl Service {
             Ok(()) => "设置已保存（自动登录在下次启动时生效）".to_string(),
             Err(error) => error.clone(),
         };
-        self.with_state(|shared| {
+        let snapshot = self.with_state(|shared| {
             // The close button reads this option live, so it takes effect
             // immediately rather than at the next launch like auto-login.
             shared.minimize_to_tray = minimize_to_tray;
+            shared.open_portal_on_login = open_portal_on_login;
             if !minimize_to_tray {
                 shared.hide_at = None;
             }
@@ -1048,23 +1171,36 @@ impl Service {
                 shared.remembered = Some(prefs);
             }
             shared.status_detail = status;
+            build_snapshot(shared, &self.inner.settings)
         });
-        self.publish();
+        self.broadcast(Notification::State {
+            snapshot: snapshot.clone(),
+        });
+        snapshot
     }
 
-    fn clear_saved_password(&self, username: String, auto_reconnect: bool, minimize_to_tray: bool) {
+    fn clear_saved_password(
+        &self,
+        username: String,
+        auto_reconnect: bool,
+        minimize_to_tray: bool,
+        open_portal_on_login: bool,
+    ) -> Snapshot {
         let prefs = text::cleared_password_preferences(
             username.trim().to_string(),
             auto_reconnect,
             minimize_to_tray,
+            open_portal_on_login,
         );
         let saved = preferences::path()
             .and_then(|path| preferences::save(&path, &prefs))
             .is_ok();
         let ini_has_password = !self.inner.settings.password.is_empty();
-        self.with_state(|shared| {
+        let snapshot = self.with_state(|shared| {
             shared.pending_auto = None;
             shared.reconnect_allowed.store(false, Ordering::Relaxed);
+            shared.minimize_to_tray = minimize_to_tray;
+            shared.open_portal_on_login = open_portal_on_login;
             // Reports the cleared persisted preference (auto-login off, password
             // empty) without modelling the form-clearing that used to live in the
             // window.
@@ -1092,63 +1228,92 @@ impl Service {
                 "界面密码已清空；当前 UDP 保活继续运行，连接中断后不会自动重连"
             }
             .to_string();
+            build_snapshot(shared, &self.inner.settings)
         });
         event_log::record(if saved {
             "用户清除已保存密码；取消待自动登录并停用后续凭据重连"
         } else {
             "用户请求清除已保存密码；保存清除状态失败，取消待自动登录并停用后续凭据重连"
         });
-        self.publish();
+        self.broadcast(Notification::State {
+            snapshot: snapshot.clone(),
+        });
+        snapshot
     }
 
     /// Applies the (unsaved) "关闭到托盘" checkbox immediately; saving is the
     /// frontend's separate action. Clearing an auto-hide that is already due
     /// keeps the old window's promise: with the option off you never get hidden.
-    fn set_minimize_to_tray(&self, enabled: bool) {
-        self.with_state(|shared| {
+    fn set_minimize_to_tray(&self, enabled: bool) -> Snapshot {
+        let (changed, snapshot) = self.with_state(|shared| {
+            let mut changed = shared.minimize_to_tray != enabled;
             shared.minimize_to_tray = enabled;
-            if !enabled {
-                shared.hide_at = None;
+            if !enabled && shared.hide_at.take().is_some() {
+                changed = true;
             }
+            (changed, build_snapshot(shared, &self.inner.settings))
         });
-        self.publish();
+        if changed {
+            self.broadcast(Notification::State {
+                snapshot: snapshot.clone(),
+            });
+        }
+        snapshot
     }
 
-    fn shutdown(&self) {
-        let (network_busy, stop) = self.with_state(|shared| {
+    /// Applies the (unsaved) "登录后打开网页" checkbox immediately.
+    fn set_open_portal_on_login(&self, enabled: bool) -> Snapshot {
+        let (changed, snapshot) = self.with_state(|shared| {
+            let changed = shared.open_portal_on_login != enabled;
+            shared.open_portal_on_login = enabled;
+            (changed, build_snapshot(shared, &self.inner.settings))
+        });
+        if changed {
+            self.broadcast(Notification::State {
+                snapshot: snapshot.clone(),
+            });
+        }
+        snapshot
+    }
+
+    fn shutdown(&self) -> Snapshot {
+        let (already_quitting, network_busy, stop) = self.with_state(|shared| {
+            let already_quitting = shared.quitting;
             shared.quitting = true;
             shared.pending_auto = None;
             shared.hide_at = None;
-            (shared.editor.busy, shared.stop.clone())
+            if let Some(stop) = &shared.stop {
+                stop.store(true, Ordering::Relaxed);
+                shared.reconnect_allowed.store(false, Ordering::Relaxed);
+            }
+            (already_quitting, shared.editor.busy, shared.stop.clone())
         });
+        if already_quitting {
+            self.maybe_emit_exit_ready();
+            return self.snapshot();
+        }
         event_log::record("请求退出");
         if network_busy {
-            if let Some(stop) = &stop {
-                stop.store(true, Ordering::Relaxed);
-                self.with_state(|shared| {
-                    shared.reconnect_allowed.store(false, Ordering::Relaxed);
-                });
-            }
-            if stop.is_some() {
-                self.set_connection("断开中", "等待网络设置操作完成后退出…");
-            } else {
-                self.set_status("等待网络设置操作完成后退出…");
-            }
-            self.publish();
+            self.with_state(|shared| {
+                if stop.is_some() {
+                    shared.connection_state = "断开中".to_string();
+                }
+                shared.status_detail = "等待网络设置操作完成后退出…".to_string();
+            });
             // The network thread (and the session thread, if any) call
             // `maybe_emit_exit_ready`, so the frontend only exits once both are done.
-            return;
+            return self.publish_snapshot();
         }
-        if let Some(stop) = stop {
-            stop.store(true, Ordering::Relaxed);
+        if stop.is_some() {
             self.with_state(|shared| {
-                shared.reconnect_allowed.store(false, Ordering::Relaxed);
+                shared.connection_state = "断开中".to_string();
+                shared.status_detail = "正在下线，完成后退出…".to_string();
             });
-            self.set_connection("断开中", "正在下线，完成后退出…");
-            self.publish();
+            self.publish_snapshot()
         } else {
-            self.publish();
+            let snapshot = self.publish_snapshot();
             self.maybe_emit_exit_ready();
+            snapshot
         }
     }
 
@@ -1259,44 +1424,6 @@ impl Service {
         !stop.load(Ordering::Relaxed) && reconnect_allowed.load(Ordering::Relaxed)
     }
 
-    fn remember_failure(&self, detail: &str) {
-        self.with_state(|shared| {
-            shared.failure.message = detail.to_string();
-            shared.failure.time = event_log::timestamp();
-        });
-    }
-
-    fn remember_failure_text(&self, detail: &str) {
-        // The timestamp is taken once for both assignments, like the old helper
-        // did (remember_failure then a second lock for the fixed category).
-        self.remember_failure(detail);
-        self.with_state(|shared| {
-            shared.failure.stage = "连接准备".to_string();
-            shared.failure.code = "LOCAL-NETWORK".to_string();
-            shared.failure.duration = "未开始".to_string();
-            shared.failure.retry = "不会自动重试".to_string();
-        });
-    }
-
-    fn remember_session_failure(
-        &self,
-        error: &SessionError,
-        elapsed: Duration,
-        retry_summary: &str,
-    ) {
-        let reason = describe_failure(error);
-        let (stage, code) = failure_stage_and_code(error);
-        self.with_state(|shared| {
-            shared.failure.message = reason;
-            shared.failure.time = event_log::timestamp();
-            shared.failure.stage = stage;
-            shared.failure.code = code;
-            shared.failure.duration =
-                format!("{}.{:03} 秒", elapsed.as_secs(), elapsed.subsec_millis());
-            shared.failure.retry = retry_summary.to_string();
-        });
-    }
-
     fn set_status(&self, text: &str) {
         self.with_state(|shared| shared.status_detail = text.to_string());
     }
@@ -1306,18 +1433,6 @@ impl Service {
             shared.connection_state = state.to_string();
             shared.status_detail = detail.to_string();
         });
-    }
-
-    fn set_online_duration(&self, text: &str) {
-        self.with_state(|shared| shared.online_duration = text.to_string());
-    }
-
-    fn set_campus_page_status(&self, status: &str) {
-        self.with_state(|shared| shared.campus_page_status = status.to_string());
-    }
-
-    fn set_tooltip(&self, note: &str) {
-        self.with_state(|shared| shared.tooltip = note.to_string());
     }
 
     /// Sends `Notification::ExitReady` once every reason to stay alive is gone:
@@ -1361,12 +1476,24 @@ impl Service {
         mutate(&mut shared)
     }
 
+    /// Publishes the current snapshot to every sink and returns it.
+    fn publish_snapshot(&self) -> Snapshot {
+        let snapshot = self.snapshot();
+        self.broadcast(Notification::State {
+            snapshot: snapshot.clone(),
+        });
+        snapshot
+    }
+
     /// Publishes the current snapshot to every sink.
     ///
-    /// The snapshot is built before the sink list is locked and the callbacks run
-    /// with no lock held: a sink is allowed to call [`Service::snapshot`] or
-    /// [`Service::form_seed`].
+    /// The snapshot is built only when at least one sink is subscribed, before
+    /// the sink list is locked, and callbacks run with no lock held: a sink is
+    /// allowed to call [`Service::snapshot`] or [`Service::form_seed`].
     fn publish(&self) {
+        if self.sinks().is_empty() {
+            return;
+        }
         let snapshot = self.snapshot();
         self.broadcast(Notification::State { snapshot });
     }
@@ -1376,13 +1503,51 @@ impl Service {
     }
 
     fn broadcast(&self, notification: Notification) {
-        let sinks = self.sinks().clone();
-        for sink in sinks {
+        let sinks = {
+            let guard = self.sinks();
+            if guard.is_empty() {
+                return;
+            }
+            guard.clone()
+        };
+        let mut iter = sinks.into_iter().peekable();
+        while let Some(sink) = iter.next() {
             // Deliberately no lock held: sinks marshal into their own frontend
             // and may call back into this service.
+            if iter.peek().is_none() {
+                sink(notification);
+                break;
+            }
             sink(notification.clone());
         }
     }
+}
+
+fn set_failure_text_in_state(shared: &mut Shared, detail: &str) {
+    shared.failure.message = detail.to_string();
+    shared.failure.time = event_log::timestamp();
+    shared.failure.stage = "连接准备".to_string();
+    shared.failure.code = "LOCAL-NETWORK".to_string();
+    shared.failure.duration = "未开始".to_string();
+    shared.failure.retry = "不会自动重试".to_string();
+    shared.failure.arrears = false;
+}
+
+fn set_session_failure_in_state(
+    shared: &mut Shared,
+    error: &SessionError,
+    elapsed: Duration,
+    retry_summary: &str,
+) {
+    let reason = describe_failure(error);
+    let (stage, code) = failure_stage_and_code(error);
+    shared.failure.message = reason;
+    shared.failure.time = event_log::timestamp();
+    shared.failure.stage = stage;
+    shared.failure.code = code;
+    shared.failure.duration = format!("{}.{:03} 秒", elapsed.as_secs(), elapsed.subsec_millis());
+    shared.failure.retry = retry_summary.to_string();
+    shared.failure.arrears = is_arrears_error(error);
 }
 
 /// The current snapshot, built from the shared state and the immutable settings.
@@ -1419,6 +1584,7 @@ fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
             auto_login: prefs.auto_login,
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: shared.minimize_to_tray,
+            open_portal_on_login: shared.open_portal_on_login,
             start_with_windows: shared.autostart,
             config_status: shared.config_status.clone(),
         },
@@ -1610,6 +1776,8 @@ mod tests {
         assert!(!snapshot.settings.auto_login);
         assert!(snapshot.settings.auto_reconnect);
         assert!(snapshot.settings.minimize_to_tray);
+        assert!(!snapshot.settings.open_portal_on_login);
+        assert!(!snapshot.failure.arrears);
         assert!(snapshot.campus_page.is_empty());
         assert!(snapshot.tooltip.is_empty());
     }
@@ -1990,6 +2158,7 @@ mod tests {
             auto_reconnect: true,
             autostart: false,
             minimize_to_tray: true,
+            open_portal_on_login: false,
         }) {
             CommandOutcome::Snapshot(snapshot) => snapshot,
             CommandOutcome::Text(_) => panic!("SaveSettings must return a snapshot"),
@@ -1999,5 +2168,113 @@ mod tests {
             Some("保存未完成")
         );
         assert_eq!(snapshot.connection.detail, "缺少 account（账号）");
+    }
+
+    #[test]
+    fn open_portal_on_login_defaults_off_toggles_live_and_emits_open_url_once() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        assert!(!service.form_seed().open_portal_on_login);
+        assert!(!service.snapshot().settings.open_portal_on_login);
+
+        // Live toggle on.
+        let snapshot = match service.execute(Command::SetOpenPortalOnLogin { enabled: true }) {
+            CommandOutcome::Snapshot(snapshot) => snapshot,
+            CommandOutcome::Text(_) => panic!("SetOpenPortalOnLogin must return a snapshot"),
+        };
+        assert!(snapshot.settings.open_portal_on_login);
+        assert!(service.form_seed().open_portal_on_login);
+
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        received.lock().unwrap().clear();
+
+        service.with_state(|shared| {
+            shared.active_username = "20230001".to_string();
+        });
+        service.on_event(SessionEvent::Phase(SessionPhase::Online));
+        // Repeated Online or KeepAlive must not open the browser a second time.
+        service.on_event(SessionEvent::Phase(SessionPhase::Online));
+        service.on_event(SessionEvent::Phase(SessionPhase::KeepAlive));
+
+        let open_urls: Vec<String> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|n| match n {
+                Notification::OpenUrl { url } => Some(url.clone()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(
+            open_urls,
+            vec!["http://login.jlu.edu.cn/notice.php?id=20230001"]
+        );
+
+        assert_eq!(
+            post_login_url("  2023 0001&x=1 "),
+            "http://login.jlu.edu.cn/notice.php?id=2023%200001%26x%3D1"
+        );
+    }
+
+    #[test]
+    fn arrears_rejection_sets_failure_flag_emits_alert_and_resets_on_other_failure() {
+        use drcom_core::login_response::LoginFailure;
+
+        let service = service_with_preferences(Some(default_prefs()), None);
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        received.lock().unwrap().clear();
+
+        // GBK `账号录入错误或欠费`
+        let gbk_arrears = vec![
+            0xd5, 0xcb, 0xba, 0xc5, 0xc2, 0xbc, 0xc8, 0xeb, 0xb4, 0xed, 0xce, 0xf3, 0xbb, 0xf2,
+            0xc7, 0xb7, 0xb7, 0xd1,
+        ];
+        service.finish(
+            Err(SessionError::Rejected(LoginFailure {
+                code: 21,
+                ip: None,
+                mac: None,
+                message: Some(gbk_arrears),
+            })),
+            Duration::from_millis(250),
+        );
+
+        let snap = service.snapshot();
+        assert!(snap.failure.arrears);
+        assert_eq!(snap.failure.code, "DRCOM-21");
+        let alerts: Vec<(String, String)> = received
+            .lock()
+            .unwrap()
+            .iter()
+            .filter_map(|n| match n {
+                Notification::ArrearsAlert { message, pay_url } => {
+                    Some((message.clone(), pay_url.clone()))
+                }
+                _ => None,
+            })
+            .collect();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].1, PAY_URL);
+
+        // Non-arrears failure must clear failure.arrears and not emit ArrearsAlert.
+        received.lock().unwrap().clear();
+        service.finish(
+            Err(SessionError::Rejected(LoginFailure {
+                code: 2,
+                ip: None,
+                mac: None,
+                message: None,
+            })),
+            Duration::from_millis(120),
+        );
+        assert!(!service.snapshot().failure.arrears);
+        assert!(
+            !received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| matches!(n, Notification::ArrearsAlert { .. }))
+        );
     }
 }

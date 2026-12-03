@@ -30,6 +30,62 @@ impl LoginFailure {
         }
         Some(decode_simplified_chinese(trimmed))
     }
+
+    /// Returns `true` when this login rejection indicates arrears, balance
+    /// exhaustion, cost overrun, or account suspension/expiry.
+    ///
+    /// Bare credential rejections (`code == 2` / `code == 3`) are only treated
+    /// as arrears when the accompanying server message explicitly matches an
+    /// arrears/suspension keyword.
+    pub fn is_arrears(&self) -> bool {
+        if matches!(self.code, 4 | 5 | 9) {
+            return true;
+        }
+        let Some(text) = self.message_text() else {
+            return false;
+        };
+        contains_arrears_keyword(&text)
+    }
+}
+
+fn contains_ignore_ascii_case(haystack: &[u8], needle: &[u8]) -> bool {
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
+}
+
+fn contains_arrears_keyword(text: &str) -> bool {
+    const CHINESE_KEYWORDS: &[&str] = &[
+        "欠费",
+        "超支",
+        "停机",
+        "暂停使用",
+        "余额不足",
+        "费用不足",
+        "可用时间等于零",
+        "已超出使用期限",
+    ];
+    const ASCII_KEYWORDS: &[&[u8]] = &[
+        b"errcode=04",
+        b"errcode=4",
+        b"errcode=05",
+        b"errcode=5",
+        b"errcode=09",
+        b"errcode=9",
+        b"auth error4",
+        b"auth error5",
+        b"auth error9",
+        b"userid error4",
+        b"login error(5)",
+        b"oppp error: timeout",
+    ];
+    if CHINESE_KEYWORDS.iter().any(|kw| text.contains(kw)) {
+        return true;
+    }
+    let bytes = text.as_bytes();
+    ASCII_KEYWORDS
+        .iter()
+        .any(|kw| contains_ignore_ascii_case(bytes, kw))
 }
 
 /// Drops the padding the fixed-width reply carries: everything from the first
@@ -270,5 +326,57 @@ mod tests {
             reply.message_text().as_deref(),
             Some("此账号密码错误，请到自助服务平台修改邮箱密码！")
         );
+    }
+
+    #[test]
+    fn arrears_detection_matches_codes_and_keywords_without_false_positives() {
+        for code in [4u8, 5, 9] {
+            let reply = LoginFailure {
+                code,
+                ip: None,
+                mac: None,
+                message: None,
+            };
+            assert!(reply.is_arrears(), "code {code} must count as arrears");
+        }
+
+        // Bare credential/binding errors must not false-positive as arrears.
+        for code in [1u8, 2, 3, 7, 11, 21] {
+            let reply = LoginFailure {
+                code,
+                ip: None,
+                mac: None,
+                message: None,
+            };
+            assert!(
+                !reply.is_arrears(),
+                "bare code {code} must not trigger arrears"
+            );
+        }
+
+        let wrong_pw = failure(&message_packet(b"ldap auth error"));
+        assert!(!wrong_pw.is_arrears());
+
+        // GBK `账号录入错误或欠费`
+        let gbk_arrears: &[u8] = &[
+            0xd5, 0xcb, 0xba, 0xc5, 0xc2, 0xbc, 0xc8, 0xeb, 0xb4, 0xed, 0xce, 0xf3, 0xbb, 0xf2,
+            0xc7, 0xb7, 0xb7, 0xd1,
+        ];
+        let gbk_reply = failure(&message_packet(gbk_arrears));
+        assert_eq!(
+            gbk_reply.message_text().as_deref(),
+            Some("账号录入错误或欠费")
+        );
+        assert!(gbk_reply.is_arrears());
+
+        for ascii in [
+            b"Authentication Fail ErrCode=05".as_slice(),
+            b"Rpost=2;ret='Authentication Fail ErrCode=9'".as_slice(),
+            b"userid error4".as_slice(),
+            b"Login error(5)".as_slice(),
+            b"Oppp error: Timeout".as_slice(),
+        ] {
+            assert!(failure(&message_packet(ascii)).is_arrears());
+        }
     }
 }

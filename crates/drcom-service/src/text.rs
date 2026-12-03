@@ -68,6 +68,7 @@ pub(crate) fn initial_failure() -> FailureView {
         code: "--".to_string(),
         duration: "--".to_string(),
         retry: "--".to_string(),
+        arrears: false,
     }
 }
 
@@ -127,11 +128,38 @@ pub(crate) fn page_probe_status(
     }
 }
 
+pub(crate) fn is_arrears_error(error: &SessionError) -> bool {
+    matches!(error, SessionError::Rejected(failure) if failure.is_arrears())
+}
+
+pub(crate) fn arrears_alert_message(error: &SessionError) -> Option<String> {
+    let SessionError::Rejected(failure) = error else {
+        return None;
+    };
+    if !failure.is_arrears() {
+        return None;
+    }
+    Some(match failure.code {
+        4 => "当前账号累计时间/流量已超限或费用已超支（错误码 4）。".to_string(),
+        5 => "当前账号已欠费停机、暂停使用或期限已到（错误码 5）。".to_string(),
+        9 => "当前账号费用已超支（错误码 9）。".to_string(),
+        code => format!("当前账号可能已欠费、费用超支或停机（错误码 {code}）。"),
+    })
+}
+
 /// The failure text, plus a sentence saying what to do when one is known.
 ///
 /// `SessionError` already renders Chinese, but "认证服务器未响应：keepalive" leaves the
 /// user with nothing to try. The guidance supplies the "and now what".
 pub(crate) fn describe_failure(error: &SessionError) -> String {
+    if let SessionError::Rejected(failure) = error
+        && failure.is_arrears()
+    {
+        return format!(
+            "账号可能已欠费、费用超支或停机，错误码 {}｜请前往自助服务平台缴费或核对账户状态",
+            failure.code
+        );
+    }
     let summary = match error {
         SessionError::Configuration(_) => "认证配置无效".to_string(),
         SessionError::Challenge(_) => "无法开始登录".to_string(),
@@ -325,6 +353,7 @@ pub(crate) fn cleared_password_preferences(
     username: String,
     auto_reconnect: bool,
     minimize_to_tray: bool,
+    open_portal_on_login: bool,
 ) -> Preferences {
     Preferences {
         username,
@@ -333,6 +362,7 @@ pub(crate) fn cleared_password_preferences(
         auto_login: false,
         auto_reconnect,
         minimize_to_tray,
+        open_portal_on_login,
     }
 }
 
@@ -340,14 +370,17 @@ pub(crate) fn host_name() -> String {
     drcom_core::system::host_name()
 }
 
-/// Reads the settings file, reporting a broken one instead of silently falling
-/// back to defaults.
-pub(crate) fn load_settings() -> Result<ClientConfig, String> {
-    match drcom_core::config::discover() {
-        Some(path) => drcom_core::config::load(&path)
+/// Reads the settings file along with the discovered path (if any), reporting a
+/// broken file instead of silently falling back to defaults.
+pub(crate) fn load_settings_with_path() -> (Option<std::path::PathBuf>, Result<ClientConfig, String>)
+{
+    let discovered = drcom_core::config::discover();
+    let result = match &discovered {
+        Some(path) => drcom_core::config::load(path)
             .map_err(|error| format!("配置文件 {} 未生效：{error}", path.display())),
         None => Ok(ClientConfig::default()),
-    }
+    };
+    (discovered, result)
 }
 
 /// The adapter that should carry a session: a manually configured `local_ip`
@@ -355,14 +388,14 @@ pub(crate) fn load_settings() -> Result<ClientConfig, String> {
 pub(crate) fn select_session_adapter(settings: &ClientConfig) -> Option<AdapterInfo> {
     match settings.local_ip {
         Some(ip) => adapter::list().into_iter().find(|item| item.ipv4 == ip),
-        None => adapter::select_for(settings.servers_or_env().first().copied()),
+        None => adapter::select_for(settings.first_server_or_env()),
     }
 }
 
 /// The adapter the adapter panel and the network editor show. They always follow
 /// the route to the first authentication server, like the old window did.
 pub(crate) fn select_route_adapter(settings: &ClientConfig) -> Option<AdapterInfo> {
-    adapter::select_for(settings.servers_or_env().first().copied())
+    adapter::select_for(settings.first_server_or_env())
 }
 
 #[cfg(test)]
@@ -398,13 +431,14 @@ mod tests {
 
     #[test]
     fn clearing_password_disables_saved_login_and_overrides_ini_backfill() {
-        let prefs = cleared_password_preferences("test-user".into(), true, false);
+        let prefs = cleared_password_preferences("test-user".into(), true, false, true);
         assert_eq!(prefs.username, "test-user");
         assert!(prefs.password.is_empty());
         assert!(!prefs.auto_login);
         assert!(prefs.password_cleared);
         assert!(prefs.auto_reconnect);
         assert!(!prefs.minimize_to_tray);
+        assert!(prefs.open_portal_on_login);
         assert_eq!(saved_password_for_form(&prefs).as_deref(), Some(""));
 
         // A legacy preference file without a username leaves the drcom.ini
