@@ -1,7 +1,8 @@
 //! Campus self-service portal (`info.php`) parser, MAC matcher, and balance estimator.
 //!
-//! Supports both raw `info.php` HTML (GB2312/GBK or UTF-8) and plain text copied
-//! from a browser. All network/balance data stays local in preferences; no HTTP
+//! Supports HTML fetched directly from the local WebView login window as well
+//! as saved `info.php` files (GB2312/GBK or UTF-8) and plain text copied from
+//! a browser. All network/balance data stays local in preferences; no HTTP
 //! requests are made here.
 
 use std::net::Ipv4Addr;

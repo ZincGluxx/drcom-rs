@@ -33,10 +33,10 @@ export component AppWindow inherits Window {
     icon: @image-url("../assets/icon-128.png");
     preferred-width: 360px;
     preferred-height: 410px;
-    min-width: 340px;
-    min-height: 360px;
-    max-width: 480px;
-    max-height: 600px;
+    min-width: 360px;
+    min-height: 410px;
+    max-width: 360px;
+    max-height: 410px;
     in-out property <string> ui-font-family;
     in-out property <bool> tray-available: true;
     default-font-family: ui-font-family;
@@ -84,6 +84,7 @@ export component AppWindow inherits Window {
     private property <bool> show-password: false;
     in-out property <bool> network-editor-visible: false;
     in-out property <bool> network-busy: false;
+    in-out property <bool> self-service-busy: false;
     in-out property <string> edit-adapter-name;
     in-out property <string> edit-ip;
     in-out property <string> edit-mask;
@@ -122,7 +123,7 @@ export component AppWindow inherits Window {
     callback clear-password-requested();
     // Dismisses the backend-owned static-IP editor so the next state push cannot reopen it.
     callback close-network-editor-requested();
-    callback open-self-service-requested();
+    callback import-webview-requested();
     callback import-clipboard-requested();
     callback import-file-requested();
     callback minimize-to-tray-toggled(bool);
@@ -251,6 +252,7 @@ export component AppWindow inherits Window {
                     balance-note: root.balance-note;
                     balance-status: root.balance-status;
                     mac-mismatch-warning: root.mac-mismatch-warning;
+                    self-service-busy: root.self-service-busy;
                     probe-busy: root.probe-busy;
                     campus-result: root.campus-result;
                     ipv4-result: root.ipv4-result;
@@ -262,6 +264,7 @@ export component AppWindow inherits Window {
 
                     refresh-requested() => { root.refresh-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
+                    import-webview-requested() => { root.import-webview-requested(); }
                     probe-requested(k) => { root.probe-requested(k); }
                     copy-requested() => { root.copy-requested(); }
                     export-requested() => { root.export-requested(); }
@@ -294,6 +297,7 @@ export component AppWindow inherits Window {
                 if root.network-editor-visible : NetworkEditorView {
                     network-editor-visible <=> root.network-editor-visible;
                     network-busy: root.network-busy;
+                    self-service-busy: root.self-service-busy;
                     edit-adapter-name: root.edit-adapter-name;
                     edit-ip <=> root.edit-ip;
                     edit-mask <=> root.edit-mask;
@@ -305,7 +309,7 @@ export component AppWindow inherits Window {
                     close-network-editor-requested() => { root.close-network-editor-requested(); }
                     system-network-requested() => { root.system-network-requested(); }
                     apply-network-requested(ip, mask, gw, dns) => { root.apply-network-requested(ip, mask, gw, dns); }
-                    open-self-service-requested() => { root.open-self-service-requested(); }
+                    import-webview-requested() => { root.import-webview-requested(); }
                     import-clipboard-requested() => { root.import-clipboard-requested(); }
                     import-file-requested() => { root.import-file-requested(); }
                 }

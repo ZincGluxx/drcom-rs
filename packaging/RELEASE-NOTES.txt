@@ -1,41 +1,35 @@
-DrCom Campus / drcom-rs — native Rust + Slint release
+DrCom Campus / drcom-rs v1.5.0 — native Rust + Slint release
 
-New in v1.4.0:
-- Campus self-service portal import (info.php HTML file or clipboard) to prefill
-  account username and static IPv4 settings in one click.
-- Local monthly balance estimation (20 CNY/month, Feb & Jul exempt) with zero-balance
-  and arrears payment reminders, plus active-adapter MAC mismatch warning.
+## Changelog (v1.5.0)
+- **WebView Direct Self-Service Import (`info.php`)**:
+  - Clicking **「导入配置」** (highlighted primary action on the Network tab) directly opens a chromeless Chromium/Edge `--app` window at `https://ip.jlu.edu.cn/pay/info.php` so you can log in manually (password + image captcha).
+  - Once you click **「信息」**, the client fetches the rendered DOM over a local loopback CDP channel, pre-fills account username, registered MAC, balance record, and static IPv4 settings, closes the WebView automatically, and jumps to **「修改配置」** for confirmation (clipboard and saved HTML file import remain as fallbacks).
+- **Fixed Minimum Viable Window Across Platforms**:
+  - Locked the GUI window to its compact `360×410` minimum viable size (`min == max == 360×410`) with resizing/maximizing disabled on Windows, macOS, and Linux.
+- **UI Consistency & Memory Optimizations**:
+  - Renamed **「静态 IP」** to **「修改配置」** across tabs and the editor view.
+  - Unified Chromium browser discovery/launch helpers across `platform.rs` and `self_service_webview.rs`, replaced `serde_json::Value` AST trees with typed `serde::Deserialize` structs during CDP polling, and added WebSocket buffer shrinking.
 
-GUI bundles include drcom-campus (GUI), drcom-cli and drcom-daemon.
-Standalone CLI archives (drcom-cli-*) include drcom-cli and drcom-daemon only.
-The daemon is not installed as a privileged/system service and is not auto-started.
-LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, drcom.ini.example and BUILD-INFO.json
-travel with every package. Source: https://github.com/ZincGluxx/drcom-rs
-(version and revision are recorded in BUILD-INFO.json).
+## Direct Downloads (Mainstream Installers)
+- **Windows x64 (Setup Installer)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-setup.exe
+- **Windows x64 (Portable ZIP)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-portable.zip
+- **macOS Apple Silicon (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-macos-aarch64-v1.5.0.dmg
+- **macOS Intel (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-macos-x86_64-v1.5.0.dmg
+- **Linux x64 (`.deb` / `.rpm` / `.tar.gz`)**:
+  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus_1.5.0_amd64.deb
+  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-1.5.0-1.x86_64.rpm
+  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-linux-x86_64-v1.5.0.tar.gz
+- **Linux ARM64 (`.deb` / `.rpm` / `.tar.gz`)**:
+  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus_1.5.0_arm64.deb
+  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-1.5.0-1.aarch64.rpm
+  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-linux-aarch64-v1.5.0.tar.gz
 
-Windows x64: use the setup installer, extract the portable ZIP, or use the
-standalone drcom-cli ZIP. The installer needs administrator permission;
-portable and CLI archives do not. Account/preferences data is retained on uninstall.
+## Package Notes
+GUI bundles include `drcom-campus` (GUI), `drcom-cli`, and `drcom-daemon`. Standalone CLI archives (`drcom-cli-*`) include `drcom-cli` and `drcom-daemon` only. The daemon is not installed as a privileged/system service and is not auto-started.
+`LICENSE`, `NOTICE`, `THIRD-PARTY-NOTICES.md`, `drcom.ini.example`, and `BUILD-INFO.json` travel with every package. Source: https://github.com/ZincGluxx/drcom-rs.
 
-macOS arm64/x64: open the DMG and drag DrCom Campus.app into Applications
-(or extract .app.tar.gz), or extract the standalone drcom-cli tar.gz.
-All binaries are AD-HOC SIGNED, NOT Developer ID signed and NOT NOTARIZED.
-Gatekeeper can block downloaded builds; review/trust the source before allowing it
-in System Settings > Privacy & Security. Do not disable Gatekeeper globally.
-CLI/daemon inside the app: '/Applications/DrCom Campus.app/Contents/MacOS/drcom-cli' --help
+- **Windows x64**: Use the setup installer (requires administrator permission) or extract the portable ZIP / standalone CLI ZIP (no elevation needed). Account/preferences data is retained on uninstall.
+- **macOS arm64/x64**: Open the DMG and drag `DrCom Campus.app` into Applications (or extract `.app.tar.gz`). Binaries are AD-HOC SIGNED (not notarized); review/allow in System Settings > Privacy & Security if Gatekeeper prompts.
+- **Linux x64 / arm64**: Install `.deb` (`apt`), `.rpm` (`dnf`/`zypper`/`rpm`), or extract `.tar.gz` and run `./install.sh` (user-only `~/.local`). Requires GTK3, Ayatana AppIndicator, X11/Wayland, xkbcommon, libxdo, and D-Bus; Secret Service (GNOME Keyring) is recommended for credential storage, and `wl-clipboard`/`xclip` + `zenity`/`kdialog` are optional fallbacks.
 
-Linux x64 / arm64: extract drcom-campus-linux-<arch>-v<ver>.tar.gz and run
-./install.sh, install the .deb (apt) or .rpm (dnf/zypper/rpm), or extract the
-standalone drcom-cli tar.gz. Archives are NOT AppImages and link dynamically to
-glibc (x86_64 built on Ubuntu 22.04, aarch64 built on Ubuntu 24.04).
-Required GUI/tray runtime: GTK3, Ayatana AppIndicator, X11/Wayland, xkbcommon,
-libxdo and D-Bus. A session Secret Service provider (GNOME Keyring or compatible)
-is recommended for credential storage; no provider means secure persistence may
-be unavailable (never plaintext fallback). GNOME needs an AppIndicator extension
-for a visible tray. Optional diagnostics use curl/ping/iproute2; NetworkManager, wl-clipboard/xclip,
-and zenity/kdialog (for file import dialogs) are optional integrations.
-Portable install is user-only (~/.local); .deb and .rpm install to /usr without
-enabling a daemon or autostart. No installer removes account data.
-
-Verify the downloaded asset with its .sha256 or the release SHA256SUMS file.
-Checksums detect corruption; they are not a signature or proof of provenance.
+Verify downloaded assets against `.sha256` or `SHA256SUMS`. Checksums detect corruption; they are not a signature or proof of provenance.

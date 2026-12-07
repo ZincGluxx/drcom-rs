@@ -309,7 +309,7 @@ pub fn open_network_settings() -> io::Result<()> {
     }
 }
 
-fn validate_http_url(url: &str) -> io::Result<()> {
+pub(crate) fn validate_http_url(url: &str) -> io::Result<()> {
     if !(url.starts_with("http://") || url.starts_with("https://")) {
         return Err(io::Error::new(
             io::ErrorKind::InvalidInput,
@@ -401,11 +401,8 @@ fn portal_profile_directory() -> std::path::PathBuf {
         .unwrap_or_else(|_| std::env::temp_dir().join("drcom-portal-webview"))
 }
 
-/// Seeds `Default/Preferences` inside the isolated `portal-webview` profile
-/// when it does not exist yet so HTTPS-First defaults and Edge's first-run
-/// sync modal do not interrupt plain-HTTP campus portal windows.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn seed_portal_profile_preferences(profile_dir: &Path) -> io::Result<()> {
+pub(crate) fn seed_profile_preferences(profile_dir: &Path, json: &str) -> io::Result<()> {
     use std::io::Write;
     let default_dir = profile_dir.join("Default");
     std::fs::create_dir_all(&default_dir)?;
@@ -415,17 +412,27 @@ fn seed_portal_profile_preferences(profile_dir: &Path) -> io::Result<()> {
         .create_new(true)
         .open(prefs_path)
     {
-        Ok(mut file) => file.write_all(PORTAL_PROFILE_PREFERENCES_JSON.as_bytes()),
+        Ok(mut file) => file.write_all(json.as_bytes()),
         Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
         Err(error) => Err(error),
     }
 }
 
+/// Seeds `Default/Preferences` inside the isolated `portal-webview` profile
+/// when it does not exist yet so HTTPS-First defaults and Edge's first-run
+/// sync modal do not interrupt plain-HTTP campus portal windows.
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn chromium_app_args(
+fn seed_portal_profile_preferences(profile_dir: &Path) -> io::Result<()> {
+    seed_profile_preferences(profile_dir, PORTAL_PROFILE_PREFERENCES_JSON)
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn chromium_app_args_with_size(
     url: &str,
+    size: (i32, i32),
     profile_dir: &Path,
     position: Option<(i32, i32)>,
+    extra_args: &[&str],
 ) -> Vec<std::ffi::OsString> {
     use std::ffi::OsString;
 
@@ -437,9 +444,7 @@ fn chromium_app_args(
 
     let mut args = vec![
         app_arg,
-        OsString::from(format!(
-            "--window-size={PORTAL_WINDOW_WIDTH},{PORTAL_WINDOW_HEIGHT}"
-        )),
+        OsString::from(format!("--window-size={},{}", size.0, size.1)),
     ];
     if let Some((x, y)) = position {
         args.push(OsString::from(format!("--window-position={x},{y}")));
@@ -452,21 +457,40 @@ fn chromium_app_args(
     if url.starts_with("http://") {
         args.push(OsString::from(PORTAL_HTTP_DISABLE_FEATURES_ARG));
     }
+    for extra in extra_args {
+        args.push(OsString::from(extra));
+    }
     args
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn launch_chromium_app(
+#[cfg_attr(not(test), allow(dead_code))]
+fn chromium_app_args(
+    url: &str,
+    profile_dir: &Path,
+    position: Option<(i32, i32)>,
+) -> Vec<std::ffi::OsString> {
+    chromium_app_args_with_size(
+        url,
+        (PORTAL_WINDOW_WIDTH, PORTAL_WINDOW_HEIGHT),
+        profile_dir,
+        position,
+        &[],
+    )
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+pub(crate) fn spawn_chromium_app(
     program: &std::ffi::OsStr,
     url: &str,
+    size: (i32, i32),
     position: Option<(i32, i32)>,
-) -> io::Result<()> {
+    profile_dir: &Path,
+    extra_args: &[&str],
+) -> io::Result<std::process::Child> {
     use std::process::Stdio;
 
-    let profile_dir = portal_profile_directory();
-    let _ = seed_portal_profile_preferences(&profile_dir);
-    let args = chromium_app_args(url, &profile_dir, position);
-
+    let args = chromium_app_args_with_size(url, size, profile_dir, position, extra_args);
     let mut command = Command::new(program);
     command
         .args(&args)
@@ -478,7 +502,25 @@ fn launch_chromium_app(
         use std::os::windows::process::CommandExt;
         command.creation_flags(0x08000000);
     }
-    command.spawn()?;
+    command.spawn()
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn launch_chromium_app(
+    program: &std::ffi::OsStr,
+    url: &str,
+    position: Option<(i32, i32)>,
+) -> io::Result<()> {
+    let profile_dir = portal_profile_directory();
+    let _ = seed_portal_profile_preferences(&profile_dir);
+    let _child = spawn_chromium_app(
+        program,
+        url,
+        (PORTAL_WINDOW_WIDTH, PORTAL_WINDOW_HEIGHT),
+        position,
+        &profile_dir,
+        &[],
+    )?;
     Ok(())
 }
 
@@ -515,47 +557,98 @@ fn macos_portal_browsers() -> Vec<std::path::PathBuf> {
     candidates
 }
 
+/// Returns all available Chromium-based browser executables on this platform in
+/// preference order.
+pub(crate) fn chromium_browser_candidates() -> Vec<std::ffi::OsString> {
+    #[cfg(windows)]
+    {
+        windows_portal_browsers()
+            .into_iter()
+            .filter(|candidate| candidate.is_file())
+            .map(std::path::PathBuf::into_os_string)
+            .collect()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        macos_portal_browsers()
+            .into_iter()
+            .filter(|candidate| candidate.is_file())
+            .map(std::path::PathBuf::into_os_string)
+            .collect()
+    }
+    #[cfg(target_os = "linux")]
+    {
+        find_linux_chromium_browsers()
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Vec::new()
+    }
+}
+
+/// Finds the first available Chromium-based browser executable on this platform.
+pub(crate) fn find_chromium_browser() -> Option<std::ffi::OsString> {
+    chromium_browser_candidates().into_iter().next()
+}
+
+#[cfg(target_os = "linux")]
+fn find_linux_chromium_browsers() -> Vec<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return Vec::new();
+    };
+    let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var).collect();
+    let mut found = Vec::new();
+    for program in [
+        "microsoft-edge",
+        "google-chrome",
+        "chromium",
+        "chromium-browser",
+    ] {
+        for dir in &dirs {
+            let candidate = dir.join(program);
+            if candidate.is_file()
+                && let Ok(meta) = std::fs::metadata(&candidate)
+                && (meta.permissions().mode() & 0o111) != 0
+            {
+                found.push(candidate.into_os_string());
+                break;
+            }
+        }
+    }
+    found
+}
+
+/// Computes the primary-screen-centered top-left coordinates for a window of
+/// `(width, height)` on platforms that support explicit window positioning.
+pub(crate) fn centered_window_position_for_size(width: i32, height: i32) -> Option<(i32, i32)> {
+    #[cfg(windows)]
+    {
+        let (screen_width, screen_height) = primary_screen_size();
+        Some(centered_window_position(
+            screen_width,
+            screen_height,
+            width,
+            height,
+        ))
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = (width, height);
+        None
+    }
+}
+
 /// Opens the post-login portal URL in a standalone chromeless WebView-style app
 /// window (centered on Windows), falling back to the default system browser.
 pub fn open_portal_window(url: &str) -> io::Result<()> {
     validate_http_url(url)?;
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
-        let (screen_width, screen_height) = primary_screen_size();
-        let position = centered_window_position(
-            screen_width,
-            screen_height,
-            PORTAL_WINDOW_WIDTH,
-            PORTAL_WINDOW_HEIGHT,
-        );
-        for candidate in windows_portal_browsers() {
-            if candidate.is_file()
-                && launch_chromium_app(candidate.as_os_str(), url, Some(position)).is_ok()
-            {
-                return Ok(());
-            }
-        }
-        open_validated_url(url)
-    }
-    #[cfg(target_os = "macos")]
-    {
-        for candidate in macos_portal_browsers() {
-            if candidate.is_file() && launch_chromium_app(candidate.as_os_str(), url, None).is_ok()
-            {
-                return Ok(());
-            }
-        }
-        open_validated_url(url)
-    }
-    #[cfg(target_os = "linux")]
-    {
-        for program in [
-            "microsoft-edge",
-            "google-chrome",
-            "chromium",
-            "chromium-browser",
-        ] {
-            if launch_chromium_app(std::ffi::OsStr::new(program), url, None).is_ok() {
+        let position = centered_window_position_for_size(PORTAL_WINDOW_WIDTH, PORTAL_WINDOW_HEIGHT);
+        for candidate in chromium_browser_candidates() {
+            if launch_chromium_app(candidate.as_os_str(), url, position).is_ok() {
                 return Ok(());
             }
         }

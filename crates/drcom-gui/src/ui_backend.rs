@@ -56,6 +56,10 @@ pub struct Backend {
     wake_requested: Arc<AtomicBool>,
     /// Guards against spawning overlapping OS file-picker dialogs.
     file_picker_open: Arc<AtomicBool>,
+    /// Guards against spawning overlapping self-service WebView windows.
+    webview_import_open: Arc<AtomicBool>,
+    /// Signals a running self-service WebView poller to stop and close.
+    webview_cancel: Arc<AtomicBool>,
 }
 
 impl Clone for Backend {
@@ -69,6 +73,8 @@ impl Clone for Backend {
             release_requested: Arc::clone(&self.release_requested),
             wake_requested: Arc::clone(&self.wake_requested),
             file_picker_open: Arc::clone(&self.file_picker_open),
+            webview_import_open: Arc::clone(&self.webview_import_open),
+            webview_cancel: Arc::clone(&self.webview_cancel),
         }
     }
 }
@@ -85,6 +91,8 @@ impl Backend {
             release_requested: Arc::new(AtomicBool::new(false)),
             wake_requested: Arc::new(AtomicBool::new(false)),
             file_picker_open: Arc::new(AtomicBool::new(false)),
+            webview_import_open: Arc::new(AtomicBool::new(false)),
+            webview_cancel: Arc::new(AtomicBool::new(false)),
         };
         backend.subscribe();
         backend
@@ -162,6 +170,7 @@ impl Backend {
         self.publish(window);
         window.set_ui_font_family(platform::font_family().into());
         window.set_tray_available(self.tray.upgrade().is_some());
+        window.set_self_service_busy(self.webview_import_open.load(Ordering::Acquire));
 
         // The form seed is the one source of a saved password, and it is applied
         // only here. State pushes must not overwrite what the user is typing.
@@ -252,6 +261,7 @@ impl Backend {
     /// the service sends `Notification::ExitReady` once the logout packet (if any)
     /// has been sent, and the sink then quits the loop.
     pub fn quit(&self) {
+        self.webview_cancel.store(true, Ordering::Relaxed);
         self.service.execute(Command::Shutdown);
     }
 
@@ -328,13 +338,62 @@ impl Backend {
             close_editor.service.execute(Command::CloseNetworkEditor);
         });
 
-        let open_self_service = self.clone();
-        window.on_open_self_service_requested(move || {
-            if let Err(error) = platform::open_url(SELF_SERVICE_INFO_URL) {
-                let message = format!("无法打开自助服务页面：{error}");
-                event_log::record(&message);
-                open_self_service.set_import_feedback(&message);
+        let import_webview = self.clone();
+        window.on_import_webview_requested(move || {
+            if import_webview
+                .webview_import_open
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
             }
+            import_webview
+                .webview_cancel
+                .store(false, Ordering::Release);
+            if let Some(window) = import_webview.ui() {
+                window.set_self_service_busy(true);
+            }
+            import_webview.set_import_feedback(
+                "请在弹出窗口中登录自助服务平台，点击「信息」页后将自动抓取导入…",
+            );
+
+            let backend = import_webview.clone();
+            std::thread::spawn(move || {
+                struct WebviewGuard(Arc<AtomicBool>);
+                impl Drop for WebviewGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let guard = WebviewGuard(Arc::clone(&backend.webview_import_open));
+                let fetched = crate::self_service_webview::fetch_via_webview(
+                    SELF_SERVICE_INFO_URL,
+                    &backend.webview_cancel,
+                );
+                drop(guard);
+                let _ = slint::invoke_from_event_loop(move || {
+                    if let Some(window) = backend.ui() {
+                        window.set_self_service_busy(false);
+                    }
+                    match fetched {
+                        Ok(Some(raw_text)) => {
+                            backend.service.execute(Command::ImportSelfService {
+                                raw_text,
+                                open_editor: true,
+                            });
+                        }
+                        Ok(None) => {
+                            backend.set_import_feedback("已取消自助服务平台导入");
+                        }
+                        Err(error) => {
+                            let message =
+                                format!("无法启动登录窗口：{error}（也可使用剪贴板或文件导入）");
+                            event_log::record(&message);
+                            backend.set_import_feedback(&message);
+                        }
+                    }
+                });
+            });
         });
 
         let import_clipboard = self.clone();
@@ -1094,5 +1153,24 @@ mod tests {
 
         assert_eq!(window.get_username().as_str(), "synthetic-user");
         assert_eq!(window.get_password().as_str(), "existing-secret");
+    }
+
+    #[test]
+    fn bind_syncs_self_service_busy_and_quit_sets_cancel() {
+        i_slint_backend_testing::init_no_event_loop();
+        let service = Service::new(ServiceOptions::for_test());
+        let backend = Backend::new(None, service);
+        let window = AppWindow::new().expect("headless Slint component");
+
+        backend.webview_import_open.store(true, Ordering::Release);
+        backend.bind(&window);
+        assert!(window.get_self_service_busy());
+
+        backend.webview_import_open.store(false, Ordering::Release);
+        backend.bind(&window);
+        assert!(!window.get_self_service_busy());
+
+        backend.quit();
+        assert!(backend.webview_cancel.load(Ordering::Acquire));
     }
 }

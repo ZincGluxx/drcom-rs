@@ -16,6 +16,7 @@
 //! in this process. The tray, the session and the timer survive on their own.
 
 mod platform;
+mod self_service_webview;
 mod single_instance;
 mod ui_backend;
 

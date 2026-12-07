@@ -93,6 +93,7 @@ export component NetworkView inherits VerticalLayout {
     in property <string> balance-note: "";
     in property <int> balance-status: 0;
     in property <string> mac-mismatch-warning: "";
+    in property <bool> self-service-busy: false;
 
     in property <bool> probe-busy;
     in property <string> campus-result;
@@ -105,6 +106,7 @@ export component NetworkView inherits VerticalLayout {
 
     callback refresh-requested();
     callback network-settings-requested();
+    callback import-webview-requested();
     callback probe-requested(int);
     callback copy-requested();
     callback export-requested();
@@ -222,21 +224,21 @@ export component NetworkView inherits VerticalLayout {
                 ActionButton {
                     width: 58px;
                     height: 24px;
-                    kind: "secondary";
+                    kind: "primary";
                     font-size: 11px;
-                    text: "导入配置";
-                    enabled: !root.session-active;
+                    text: root.self-service-busy ? "导入中…" : "导入配置";
+                    enabled: !root.session-active && !root.self-service-busy;
                     clicked => {
-                        root.network-settings-requested();
+                        root.import-webview-requested();
                     }
                 }
 
                 ActionButton {
-                    width: 52px;
+                    width: 58px;
                     height: 24px;
                     kind: "secondary";
                     font-size: 11px;
-                    text: "静态 IP";
+                    text: "修改配置";
                     enabled: !root.session-active;
                     clicked => {
                         root.network-settings-requested();
