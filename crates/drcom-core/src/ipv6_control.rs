@@ -13,7 +13,9 @@ pub fn is_supported() -> bool {
 /// Human-readable reason when the current platform cannot toggle IPv6 in-app.
 pub fn unsupported_reason() -> Option<&'static str> {
     #[cfg(windows)]
-    return None;
+    {
+        None
+    }
     #[cfg(target_os = "linux")]
     {
         if let Some(reason) = crate::static_ipv4::network_manager::unavailable_reason() {
@@ -22,17 +24,20 @@ pub fn unsupported_reason() -> Option<&'static str> {
         if crate::static_ipv4::network_manager::pkexec().is_none() {
             return Some("未找到系统 pkexec；请在系统网络设置中调整 IPv6");
         }
-        return None;
+        None
     }
     #[cfg(target_os = "macos")]
     {
         if crate::adapter::command::system_program("networksetup").is_ok() {
-            return None;
+            None
+        } else {
+            Some("未找到系统 networksetup；请在系统网络设置中调整 IPv6")
         }
-        return Some("未找到系统 networksetup；请在系统网络设置中调整 IPv6");
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-    Some("当前平台不支持应用内 IPv6 开关；请在系统网络设置中调整")
+    {
+        Some("当前平台不支持应用内 IPv6 开关；请在系统网络设置中调整")
+    }
 }
 
 /// Enables or disables IPv6 on `adapter_name` using native platform elevation.
