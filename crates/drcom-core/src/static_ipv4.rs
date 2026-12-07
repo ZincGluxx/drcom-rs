@@ -5,7 +5,7 @@
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::net::Ipv4Addr;
 #[cfg(any(target_os = "linux", test))]
-mod network_manager;
+pub(crate) mod network_manager;
 
 /// Whether this platform implements static IPv4 editing. Linux additionally
 /// requires nmcli at a trusted system location; macOS must hide/disable the UI.
@@ -23,6 +23,7 @@ pub fn unsupported_reason() -> Option<&'static str> {
     Some("当前平台不支持应用内静态 IPv4 设置；请在系统网络设置中配置")
 }
 
+#[derive(Debug)]
 pub struct Configuration {
     address: Ipv4Addr,
     mask: Ipv4Addr,
@@ -33,10 +34,13 @@ pub struct Configuration {
 impl Configuration {
     pub fn parse(address: &str, mask: &str, gateway: &str, dns: &str) -> Result<Self, String> {
         fn parse(value: &str, label: &str) -> Result<Ipv4Addr, String> {
-            value
-                .trim()
+            let trimmed = value.trim();
+            if trimmed.is_empty() {
+                return Err(format!("{label} 不能为空"));
+            }
+            trimmed
                 .parse()
-                .map_err(|_| format!("{label} 格式不正确"))
+                .map_err(|_| format!("{label}「{trimmed}」不是有效的 IPv4 地址"))
         }
         fn unicast(ip: Ipv4Addr) -> bool {
             !ip.is_unspecified()
@@ -55,20 +59,45 @@ impl Configuration {
         let mask = u32::from(config.mask);
         let prefix = mask.leading_ones();
         if prefix == 0 || prefix > 30 || mask != u32::MAX << (32 - prefix) {
-            return Err("子网掩码必须连续，支持 /1 到 /30".into());
+            return Err(format!(
+                "子网掩码「{}」必须连续，支持 /1 到 /30",
+                config.mask
+            ));
         }
-        if !unicast(config.address) || !unicast(config.gateway) || !unicast(config.dns) {
-            return Err("地址、网关和 DNS 必须是有效单播 IPv4 地址".into());
+        for (ip, label) in [
+            (config.address, "IPv4 地址"),
+            (config.gateway, "网关"),
+            (config.dns, "DNS"),
+        ] {
+            if !unicast(ip) {
+                return Err(format!("{label}「{ip}」必须是有效单播 IPv4 地址"));
+            }
         }
         let host = u32::from(config.address) & !mask;
         let gateway_host = u32::from(config.gateway) & !mask;
-        if host == 0 || host == !mask || gateway_host == 0 || gateway_host == !mask {
-            return Err("地址和网关不能使用子网的网络地址或广播地址".into());
+        if host == 0 || host == !mask {
+            return Err(format!(
+                "IPv4 地址「{}」不能是子网（{}）的网络地址或广播地址",
+                config.address, config.mask
+            ));
         }
-        if u32::from(config.address) & mask != u32::from(config.gateway) & mask
-            || config.address == config.gateway
-        {
-            return Err("网关必须与地址处于同一子网，且不能相同".into());
+        if gateway_host == 0 || gateway_host == !mask {
+            return Err(format!(
+                "网关「{}」不能是子网（{}）的网络地址或广播地址",
+                config.gateway, config.mask
+            ));
+        }
+        if config.address == config.gateway {
+            return Err(format!(
+                "网关「{}」不能与 IPv4 地址「{}」相同",
+                config.gateway, config.address
+            ));
+        }
+        if u32::from(config.address) & mask != u32::from(config.gateway) & mask {
+            return Err(format!(
+                "网关「{}」必须与 IPv4 地址「{}」（掩码 {}）处于同一子网",
+                config.gateway, config.address, config.mask
+            ));
         }
         Ok(config)
     }
@@ -91,24 +120,7 @@ exit 0"#,
     pub fn apply(&self, adapter_name: &str) -> Result<(), String> {
         #[cfg(windows)]
         {
-            use std::os::windows::process::CommandExt;
-            let encoded = STANDARD.encode(
-                self.script(adapter_name)
-                    .encode_utf16()
-                    .flat_map(u16::to_le_bytes)
-                    .collect::<Vec<_>>(),
-            );
-            // Only fixed switches and a base64 payload reach the outer command.
-            // Windows displays the standard UAC dialog at this point.
-            let wrapper = format!(
-                r#"try {{ $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}' -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 12 }}"#
-            );
-            let output = std::process::Command::new("powershell.exe")
-                .args(["-NoProfile", "-NonInteractive", "-Command", &wrapper])
-                .creation_flags(0x08000000)
-                .output()
-                .map_err(|e| e.to_string())?;
-            match output.status.code() {
+            match crate::system::run_elevated_powershell(&self.script(adapter_name))? {
                 Some(0) => Ok(()),
                 Some(10) => Err("IPv4 地址设置失败，请检查地址和网卡状态".into()),
                 Some(11) => Err(
@@ -137,14 +149,23 @@ mod tests {
     #[test]
     fn rejects_invalid_subnets_and_command_text() {
         assert!(Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "1.1.1.1").is_ok());
-        assert!(
-            Configuration::parse("10.0.0.8; exit", "255.255.255.0", "10.0.0.1", "1.1.1.1").is_err()
-        );
-        assert!(Configuration::parse("10.0.0.8", "255.0.255.0", "10.0.0.1", "1.1.1.1").is_err());
-        assert!(Configuration::parse("10.0.0.8", "255.255.255.0", "10.1.0.1", "1.1.1.1").is_err());
-        assert!(
-            Configuration::parse("10.0.0.255", "255.255.255.0", "10.0.0.1", "1.1.1.1").is_err()
-        );
+        let bad_ip = Configuration::parse("10.0.0.8; exit", "255.255.255.0", "10.0.0.1", "1.1.1.1")
+            .unwrap_err();
+        assert!(bad_ip.contains("IPv4 地址") && bad_ip.contains("10.0.0.8; exit"));
+        let bad_mask =
+            Configuration::parse("10.0.0.8", "255.0.255.0", "10.0.0.1", "1.1.1.1").unwrap_err();
+        assert!(bad_mask.contains("子网掩码") && bad_mask.contains("255.0.255.0"));
+        let bad_gw =
+            Configuration::parse("10.0.0.8", "255.255.255.0", "10.1.0.1", "1.1.1.1").unwrap_err();
+        assert!(bad_gw.contains("网关") && bad_gw.contains("10.1.0.1"));
+        let bad_broadcast =
+            Configuration::parse("10.0.0.255", "255.255.255.0", "10.0.0.1", "1.1.1.1").unwrap_err();
+        assert!(bad_broadcast.contains("IPv4 地址") && bad_broadcast.contains("10.0.0.255"));
+        let bad_dns =
+            Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "127.0.0.1").unwrap_err();
+        assert!(bad_dns.contains("DNS") && bad_dns.contains("127.0.0.1"));
+        let empty = Configuration::parse("", "255.255.255.0", "10.0.0.1", "1.1.1.1").unwrap_err();
+        assert!(empty.contains("IPv4 地址") && empty.contains("不能为空"));
     }
     #[test]
     fn adapter_names_cannot_inject_powershell() {

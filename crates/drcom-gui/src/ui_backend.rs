@@ -337,7 +337,8 @@ impl Backend {
                   auto_reconnect,
                   autostart,
                   minimize_to_tray,
-                  open_portal_on_login| {
+                  open_portal_on_login,
+                  disable_ipv6| {
                 save.service.execute(Command::SaveSettings {
                     username: username.to_string(),
                     password: password.to_string(),
@@ -346,6 +347,7 @@ impl Backend {
                     autostart,
                     minimize_to_tray,
                     open_portal_on_login,
+                    disable_ipv6,
                 });
             },
         );
@@ -360,6 +362,7 @@ impl Backend {
                 auto_reconnect: window.get_auto_reconnect(),
                 minimize_to_tray: window.get_minimize_to_tray(),
                 open_portal_on_login: window.get_open_portal_on_login(),
+                disable_ipv6: window.get_disable_ipv6(),
             });
             // The password is never part of a snapshot, so the form has to be
             // cleared here; automatic login would otherwise retry with the
@@ -404,6 +407,17 @@ impl Backend {
             portal_toggle
                 .service
                 .execute(Command::SetOpenPortalOnLogin { enabled });
+        });
+
+        let ipv6_toggle = self.clone();
+        window.on_disable_ipv6_toggled(move |enabled| {
+            if let CommandOutcome::Snapshot(snapshot) = ipv6_toggle
+                .service
+                .execute(Command::SetDisableIpv6 { enabled })
+                && let Some(window) = ipv6_toggle.ui()
+            {
+                apply_snapshot(&window, &snapshot);
+            }
         });
 
         let pay = self.clone();
@@ -485,6 +499,7 @@ fn seed_form(window: &AppWindow, seed: &FormSeed) {
     window.set_auto_reconnect(seed.auto_reconnect);
     window.set_minimize_to_tray(seed.minimize_to_tray);
     window.set_open_portal_on_login(seed.open_portal_on_login);
+    window.set_disable_ipv6(seed.disable_ipv6);
     if let Some(enabled) = seed.start_with_windows {
         window.set_start_with_windows(enabled);
     }
@@ -590,6 +605,9 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
     set_str_if_changed(window.get_last_failure(), &failure.message, |value| {
         window.set_last_failure(value);
     });
+    set_str_if_changed(window.get_last_failure_source(), &failure.source, |value| {
+        window.set_last_failure_source(value);
+    });
     set_str_if_changed(window.get_last_failure_time(), &failure.time, |value| {
         window.set_last_failure_time(value);
     });
@@ -623,6 +641,24 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
     });
     set_str_if_changed(window.get_ipv6_result(), &probe.ipv6, |value| {
         window.set_ipv6_result(value);
+    });
+    set_i32_if_changed(
+        window.get_campus_state(),
+        i32::from(probe.campus_state),
+        |value| window.set_campus_state(value),
+    );
+    set_i32_if_changed(
+        window.get_ipv4_state(),
+        i32::from(probe.ipv4_state),
+        |value| window.set_ipv4_state(value),
+    );
+    set_i32_if_changed(
+        window.get_ipv6_state(),
+        i32::from(probe.ipv6_state),
+        |value| window.set_ipv6_state(value),
+    );
+    set_str_if_changed(window.get_probe_detail(), &probe.detail, |value| {
+        window.set_probe_detail(value);
     });
 
     let editor = &snapshot.network_editor;
@@ -675,6 +711,20 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
         set_bool_if_changed(window.get_start_with_windows(), enabled, |value| {
             window.set_start_with_windows(value);
         });
+    }
+    set_bool_if_changed(
+        window.get_ipv6_busy(),
+        snapshot.settings.ipv6_busy,
+        |value| window.set_ipv6_busy(value),
+    );
+    // Keep the user's in-flight switch position until the elevated operation
+    // completes; once ipv6_busy clears, sync (or revert) from the backend.
+    if !snapshot.settings.ipv6_busy {
+        set_bool_if_changed(
+            window.get_disable_ipv6(),
+            snapshot.settings.disable_ipv6,
+            |value| window.set_disable_ipv6(value),
+        );
     }
 }
 
@@ -797,6 +847,89 @@ mod tests {
         assert!(window.get_open_portal_on_login());
         assert!(window.get_failure_arrears());
         assert_eq!(window.get_connection_state().as_str(), "未连接");
+    }
+
+    #[test]
+    fn seed_form_populates_disable_ipv6_and_open_portal_on_login() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().expect("headless Slint component");
+        let seed = FormSeed {
+            username: "stu01".to_string(),
+            password: Some("pw".to_string()),
+            auto_login: true,
+            auto_reconnect: false,
+            minimize_to_tray: false,
+            open_portal_on_login: true,
+            disable_ipv6: true,
+            start_with_windows: Some(true),
+            config_status: Some("已加载".to_string()),
+        };
+
+        seed_form(&window, &seed);
+        assert_eq!(window.get_username().as_str(), "stu01");
+        assert_eq!(window.get_password().as_str(), "pw");
+        assert!(window.get_open_portal_on_login());
+        assert!(window.get_disable_ipv6());
+        assert!(window.get_start_with_windows());
+        assert_eq!(window.get_config_status().as_str(), "已加载");
+    }
+
+    #[test]
+    fn apply_snapshot_syncs_probe_states_failure_source_and_ipv6_revert() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().expect("headless Slint component");
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.failure.source = "网卡配置".to_string();
+        snapshot.probe.campus_state = 1;
+        snapshot.probe.ipv4_state = 2;
+        snapshot.probe.ipv6_state = 4;
+        snapshot.probe.detail = "已禁用 IPv6；IPv4 被网关拦截".to_string();
+
+        // While ipv6_busy is true, keep the optimistic toggle state in the UI.
+        window.set_disable_ipv6(true);
+        snapshot.settings.ipv6_busy = true;
+        snapshot.settings.disable_ipv6 = false;
+        apply_snapshot(&window, &snapshot);
+
+        assert_eq!(window.get_last_failure_source().as_str(), "网卡配置");
+        assert_eq!(window.get_campus_state(), 1);
+        assert_eq!(window.get_ipv4_state(), 2);
+        assert_eq!(window.get_ipv6_state(), 4);
+        assert_eq!(
+            window.get_probe_detail().as_str(),
+            "已禁用 IPv6；IPv4 被网关拦截"
+        );
+        assert!(window.get_ipv6_busy());
+        assert!(window.get_disable_ipv6());
+
+        // When the elevated call cancels/fails, ipv6_busy clears and UI reverts.
+        snapshot.settings.ipv6_busy = false;
+        snapshot.settings.disable_ipv6 = false;
+        apply_snapshot(&window, &snapshot);
+
+        assert!(!window.get_ipv6_busy());
+        assert!(!window.get_disable_ipv6());
+    }
+
+    #[test]
+    fn disable_ipv6_callback_reverts_when_session_is_active() {
+        i_slint_backend_testing::init_no_event_loop();
+        let service = Service::new(ServiceOptions::for_test());
+        let backend = Backend::new(None, service.clone());
+        let window = AppWindow::new().expect("headless Slint component");
+        backend.bind(&window);
+
+        let _ = service.execute(Command::Login {
+            username: "stu01".to_string(),
+            password: "secret".to_string(),
+            auto_reconnect: false,
+        });
+        window.set_disable_ipv6(true);
+        window.invoke_disable_ipv6_toggled(true);
+
+        assert!(!window.get_disable_ipv6());
+        assert!(!window.get_ipv6_busy());
+        let _ = service.execute(Command::Shutdown);
     }
 
     #[test]

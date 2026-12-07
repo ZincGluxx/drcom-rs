@@ -76,15 +76,18 @@ fn request_round_trips_every_command_variant() {
             autostart: false,
             minimize_to_tray: true,
             open_portal_on_login: true,
+            disable_ipv6: false,
         },
         Command::ClearSavedPassword {
             username: "20230001".to_owned(),
             auto_reconnect: false,
             minimize_to_tray: true,
             open_portal_on_login: false,
+            disable_ipv6: false,
         },
         Command::SetMinimizeToTray { enabled: false },
         Command::SetOpenPortalOnLogin { enabled: true },
+        Command::SetDisableIpv6 { enabled: true },
         Command::DiagnosticsText,
         Command::Shutdown,
     ];
@@ -487,4 +490,63 @@ fn tcp_client_round_trips_ping_snapshot_diagnostics_and_shutdown() {
         server.join().expect("server thread"),
         ConnectionEnd::Stopped
     );
+}
+
+#[test]
+fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
+    let legacy_save = r#"{"id":1,"type":"command","command":{"command":"save_settings","username":"u","password":"p","auto_login":false,"auto_reconnect":true,"autostart":false,"minimize_to_tray":true}}"#;
+    let parsed = parse_request(legacy_save).expect("legacy save_settings must parse");
+    match parsed.body {
+        RequestBody::Command {
+            command:
+                Command::SaveSettings {
+                    disable_ipv6,
+                    open_portal_on_login,
+                    ..
+                },
+        } => {
+            assert!(!disable_ipv6);
+            assert!(!open_portal_on_login);
+        }
+        other => panic!("unexpected parsed request: {other:?}"),
+    }
+
+    let legacy_clear = r#"{"id":2,"type":"command","command":{"command":"clear_saved_password","username":"u","auto_reconnect":true,"minimize_to_tray":true}}"#;
+    let parsed_clear = parse_request(legacy_clear).expect("legacy clear_saved_password must parse");
+    match parsed_clear.body {
+        RequestBody::Command {
+            command:
+                Command::ClearSavedPassword {
+                    disable_ipv6,
+                    open_portal_on_login,
+                    ..
+                },
+        } => {
+            assert!(!disable_ipv6);
+            assert!(!open_portal_on_login);
+        }
+        other => panic!("unexpected parsed clear request: {other:?}"),
+    }
+
+    let mut snap_value = serde_json::to_value(sample_snapshot()).unwrap();
+    let probe = snap_value["probe"].as_object_mut().unwrap();
+    for key in ["campus_state", "ipv4_state", "ipv6_state", "detail"] {
+        probe.remove(key);
+    }
+    snap_value["failure"]
+        .as_object_mut()
+        .unwrap()
+        .remove("source");
+    let settings = snap_value["settings"].as_object_mut().unwrap();
+    settings.remove("disable_ipv6");
+    settings.remove("ipv6_busy");
+
+    let decoded: Snapshot = serde_json::from_value(snap_value).expect("legacy snapshot parses");
+    assert_eq!(decoded.probe.campus_state, 0);
+    assert_eq!(decoded.probe.ipv4_state, 0);
+    assert_eq!(decoded.probe.ipv6_state, 0);
+    assert!(decoded.probe.detail.is_empty());
+    assert!(decoded.failure.source.is_empty());
+    assert!(!decoded.settings.disable_ipv6);
+    assert!(!decoded.settings.ipv6_busy);
 }

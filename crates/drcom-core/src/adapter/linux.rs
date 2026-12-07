@@ -152,6 +152,41 @@ pub fn list() -> Vec<AdapterInfo> {
     adapters
 }
 
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn physical_statuses() -> Vec<super::PhysicalAdapterStatus> {
+    let Some(interfaces) = ip_json::<InterfaceRow>(&["addr", "show"]) else {
+        return Vec::new();
+    };
+    let mut statuses = Vec::new();
+    for interface in &interfaces {
+        if !is_physical_interface(interface) || parse_mac(&interface.address).is_none() {
+            continue;
+        }
+        let mut chosen: Option<Ipv4Addr> = None;
+        for row in &interface.addr_info {
+            if row.family != "inet" || !address_ready(row) {
+                continue;
+            }
+            let Ok(ip) = row.local.parse::<Ipv4Addr>() else {
+                continue;
+            };
+            if usable_ipv4(ip) {
+                chosen = Some(ip);
+                break;
+            }
+            if !ip.is_unspecified() && !ip.is_loopback() && chosen.is_none() {
+                chosen = Some(ip);
+            }
+        }
+        statuses.push(super::PhysicalAdapterStatus {
+            friendly_name: interface.ifname.clone(),
+            ipv4: chosen,
+            is_apipa: chosen.is_some_and(|ip| ip.is_link_local()),
+        });
+    }
+    statuses
+}
+
 /// Runs `ip -j <arguments>` and decodes the JSON array it prints.
 ///
 /// Values are passed as separate arguments, never through a shell.

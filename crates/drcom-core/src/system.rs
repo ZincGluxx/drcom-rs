@@ -26,3 +26,29 @@ pub fn host_name() -> String {
     }
     "DRCOM-PC".into()
 }
+
+/// Runs a PowerShell script in an elevated (UAC) hidden PowerShell process via
+/// UTF-16LE Base64 `-EncodedCommand`, avoiding any shell-argument quoting.
+#[cfg(windows)]
+pub(crate) fn run_elevated_powershell(script: &str) -> Result<Option<i32>, String> {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use std::os::windows::process::CommandExt;
+
+    let encoded = STANDARD.encode(
+        script
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+    );
+    // Only fixed switches and a base64 payload reach the outer command.
+    // Windows displays the standard UAC dialog at this point.
+    let wrapper = format!(
+        r#"try {{ $p = Start-Process -FilePath "$env:SystemRoot\System32\WindowsPowerShell\v1.0\powershell.exe" -Verb RunAs -WindowStyle Hidden -ArgumentList '-NoProfile -NonInteractive -WindowStyle Hidden -EncodedCommand {encoded}' -Wait -PassThru; exit $p.ExitCode }} catch {{ exit 12 }}"#
+    );
+    let output = std::process::Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command", &wrapper])
+        .creation_flags(0x08000000)
+        .output()
+        .map_err(|e| e.to_string())?;
+    Ok(output.status.code())
+}

@@ -242,7 +242,14 @@ pub fn parse(text: &str) -> Result<ClientConfig, ConfigError> {
         let value = value.trim();
         let result: Result<(), String> = match key.as_str() {
             "auth_server" | "server" | "servers" | "server_list" => {
-                parse_servers(value).map(|servers| config.servers.extend(servers))
+                parse_servers(value).and_then(|servers| {
+                    if servers.is_empty() {
+                        Err("auth_server 不能为空".to_string())
+                    } else {
+                        config.servers.extend(servers);
+                        Ok(())
+                    }
+                })
             }
             "account" | "user" | "username" => {
                 config.account = value.to_string();

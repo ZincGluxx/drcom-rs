@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use drcom_core::adapter::{self, AdapterInfo};
 use drcom_core::config::ClientConfig;
+use drcom_core::login_response::LoginFailure;
 use drcom_core::page_status::CampusPage;
 use drcom_core::preferences::Preferences;
 use drcom_core::session::{SessionConfig, SessionError};
@@ -69,6 +70,7 @@ pub(crate) fn initial_failure() -> FailureView {
         duration: "--".to_string(),
         retry: "--".to_string(),
         arrears: false,
+        source: "--".to_string(),
     }
 }
 
@@ -79,6 +81,10 @@ pub(crate) fn initial_probe() -> ProbeView {
         campus: "未检测".to_string(),
         ipv4: "未检测".to_string(),
         ipv6: "未检测".to_string(),
+        campus_state: 0,
+        ipv4_state: 0,
+        ipv6_state: 0,
+        detail: String::new(),
     }
 }
 
@@ -147,23 +153,86 @@ pub(crate) fn arrears_alert_message(error: &SessionError) -> Option<String> {
     })
 }
 
+/// Pinpoint source tag for a session failure.
+pub(crate) fn failure_source(error: &SessionError) -> &'static str {
+    match error {
+        SessionError::Configuration(_) => "配置文件",
+        SessionError::Credentials(_) | SessionError::Stopped => "用户输入",
+        SessionError::Transport(
+            std::io::ErrorKind::AddrInUse
+            | std::io::ErrorKind::PermissionDenied
+            | std::io::ErrorKind::AddrNotAvailable,
+        )
+        | SessionError::Route(_) => "网卡配置",
+        SessionError::NoResponse("未检测到可用的物理网卡") => "网卡配置",
+        SessionError::Transport(_)
+        | SessionError::NoResponse(_)
+        | SessionError::LogoutPacket(_) => "网络连接",
+        SessionError::Challenge(_) | SessionError::Rejected(_) => "认证服务器",
+    }
+}
+
+fn format_conflict_binding(failure: &LoginFailure) -> String {
+    let mut parts = Vec::new();
+    if let Some(ip) = failure.ip {
+        parts.push(format!("登记/占用 IP {ip}"));
+    }
+    if let Some(mac) = failure.mac {
+        let mac_text = mac
+            .iter()
+            .map(|b| format!("{b:02X}"))
+            .collect::<Vec<_>>()
+            .join(":");
+        parts.push(format!("MAC {mac_text}"));
+    }
+    if parts.is_empty() {
+        String::new()
+    } else {
+        format!("，{}", parts.join("，"))
+    }
+}
+
 /// The failure text, plus a sentence saying what to do when one is known.
 ///
 /// `SessionError` already renders Chinese, but "认证服务器未响应：keepalive" leaves the
 /// user with nothing to try. The guidance supplies the "and now what".
+/// Deliberately never embeds raw server-supplied trailing text (`failure.message_text()`).
 pub(crate) fn describe_failure(error: &SessionError) -> String {
-    if let SessionError::Rejected(failure) = error
-        && failure.is_arrears()
-    {
-        return format!(
-            "账号可能已欠费、费用超支或停机，错误码 {}｜请前往自助服务平台缴费或核对账户状态",
-            failure.code
-        );
+    if let SessionError::Rejected(failure) = error {
+        if failure.is_arrears() {
+            let reason = match failure.code {
+                4 => "当前账号累计时间/流量已超限或费用已超支（错误码 4）".to_string(),
+                5 => "当前账号已欠费停机、暂停使用或已超期限（错误码 5）".to_string(),
+                9 => "当前账号费用已超支（错误码 9）".to_string(),
+                code => format!("账号可能已欠费、费用超支或停机，错误码 {code}"),
+            };
+            return format!("{reason}｜请前往自助服务平台缴费或核对账户状态");
+        }
+        let conflict = format_conflict_binding(failure);
+        return match failure.code {
+            1 => format!(
+                "账号已在其他设备登录，或 IP/MAC 与绑定记录冲突（错误码 1{conflict}）｜请先下线其他设备，或核对本机网卡与学校登记信息"
+            ),
+            7 => format!(
+                "当前网卡 IP 与学校绑定记录不一致（错误码 7{conflict}）｜请核对本机 IPv4 地址或切换正确校园网卡"
+            ),
+            11 => format!(
+                "当前网卡 MAC 与学校绑定记录不一致（错误码 11{conflict}）｜请确认未使用随机 MAC 或虚拟网卡，并核对设备绑定情况"
+            ),
+            2 => "账号不存在或密码错误（错误码 2）｜请仔细核对账号密码（注意大小写与空格）"
+                .to_string(),
+            3 => "账号或密码校验失败（错误码 3）｜请核对账号密码后重试".to_string(),
+            21 => "服务器拒绝认证（错误码 21）｜请核对账号密码、设备绑定及校园网账户状态；若仍被拒绝，可将错误码与诊断报告交给校园网服务人员"
+                .to_string(),
+            code => format!(
+                "服务器拒绝认证，错误码 {code}｜请核对账号密码及校园网账户状态；若仍被拒绝，可将提示和错误码交给校园网服务人员"
+            ),
+        };
     }
     let summary = match error {
         SessionError::Configuration(_) => "认证配置无效".to_string(),
         SessionError::Challenge(_) => "无法开始登录".to_string(),
-        SessionError::Rejected(failure) => format!("服务器拒绝认证，错误码 {}", failure.code),
+        SessionError::Rejected(_) => unreachable!("handled above"),
         SessionError::LogoutPacket(_) => "下线请求无法构造".to_string(),
         SessionError::Route(_) => "无法为认证服务器设置网络路由".to_string(),
         // These variants contain only a fixed stage name or an ErrorKind.
@@ -325,6 +394,7 @@ pub(crate) fn validate_preferences(
     prefs: &Preferences,
     servers: Vec<std::net::Ipv4Addr>,
 ) -> Result<(), String> {
+    crate::diagnosis::validate_settings_input(&prefs.username, &prefs.password)?;
     if !prefs.auto_login && prefs.username.is_empty() && prefs.password.is_empty() {
         return Ok(());
     }
@@ -354,6 +424,7 @@ pub(crate) fn cleared_password_preferences(
     auto_reconnect: bool,
     minimize_to_tray: bool,
     open_portal_on_login: bool,
+    disable_ipv6: bool,
 ) -> Preferences {
     Preferences {
         username,
@@ -363,6 +434,7 @@ pub(crate) fn cleared_password_preferences(
         auto_reconnect,
         minimize_to_tray,
         open_portal_on_login,
+        disable_ipv6,
     }
 }
 
@@ -431,7 +503,7 @@ mod tests {
 
     #[test]
     fn clearing_password_disables_saved_login_and_overrides_ini_backfill() {
-        let prefs = cleared_password_preferences("test-user".into(), true, false, true);
+        let prefs = cleared_password_preferences("test-user".into(), true, false, true, true);
         assert_eq!(prefs.username, "test-user");
         assert!(prefs.password.is_empty());
         assert!(!prefs.auto_login);
@@ -439,11 +511,55 @@ mod tests {
         assert!(prefs.auto_reconnect);
         assert!(!prefs.minimize_to_tray);
         assert!(prefs.open_portal_on_login);
+        assert!(prefs.disable_ipv6);
         assert_eq!(saved_password_for_form(&prefs).as_deref(), Some(""));
 
         // A legacy preference file without a username leaves the drcom.ini
         // password alone; the persisted clear marker overrides it explicitly.
         assert_eq!(saved_password_for_form(&Preferences::default()), None);
+    }
+
+    #[test]
+    fn failure_descriptions_include_conflict_binding_and_source_tags() {
+        use std::net::Ipv4Addr;
+
+        let conflict = describe_failure(&SessionError::Rejected(LoginFailure {
+            code: 1,
+            ip: Some(Ipv4Addr::new(10, 100, 61, 88)),
+            mac: Some([0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF]),
+            message: None,
+        }));
+        assert!(conflict.contains("10.100.61.88"), "{conflict}");
+        assert!(conflict.contains("AA:BB:CC:DD:EE:FF"), "{conflict}");
+        assert!(conflict.contains("错误码 1"), "{conflict}");
+
+        let mac_mismatch = describe_failure(&SessionError::Rejected(LoginFailure {
+            code: 11,
+            ip: None,
+            mac: Some([0x11, 0x22, 0x33, 0x44, 0x55, 0x66]),
+            message: None,
+        }));
+        assert!(mac_mismatch.contains("11:22:33:44:55:66"), "{mac_mismatch}");
+
+        let port_in_use = describe_failure(&SessionError::Transport(std::io::ErrorKind::AddrInUse));
+        assert!(port_in_use.contains("local_port"), "{port_in_use}");
+        assert_eq!(
+            failure_source(&SessionError::Transport(std::io::ErrorKind::AddrInUse)),
+            "网卡配置"
+        );
+        assert_eq!(
+            failure_source(&SessionError::Rejected(LoginFailure {
+                code: 2,
+                ip: None,
+                mac: None,
+                message: None,
+            })),
+            "认证服务器"
+        );
+        assert_eq!(
+            failure_source(&SessionError::Transport(std::io::ErrorKind::TimedOut)),
+            "网络连接"
+        );
     }
 
     #[test]

@@ -60,6 +60,7 @@ export component KeyValueRow inherits HorizontalLayout {
 
 export component FailureBanner inherits Rectangle {
     in property <string> message;
+    in property <string> source: "--";
     in property <string> stage;
     in property <string> code;
     in property <string> time;
@@ -86,12 +87,37 @@ export component FailureBanner inherits Rectangle {
             spacing: 6px;
 
             Text {
-                horizontal-stretch: 1;
                 text: "连接失败";
                 color: Theme.danger-text;
                 font-size: 12px;
                 font-weight: 700;
                 vertical-alignment: center;
+            }
+
+            if root.source != "" && root.source != "--" : Rectangle {
+                height: 18px;
+                border-radius: 9px;
+                background: Theme.surface-background;
+                border-width: 1px;
+                border-color: Theme.danger-border;
+
+                HorizontalLayout {
+                    padding-left: 7px;
+                    padding-right: 7px;
+
+                    Text {
+                        text: root.source;
+                        color: Theme.danger-text;
+                        font-size: 10px;
+                        font-weight: 600;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
             }
 
             if root.failure-arrears : ActionButton {

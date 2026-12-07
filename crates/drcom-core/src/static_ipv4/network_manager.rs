@@ -8,7 +8,7 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
-fn nmcli() -> Option<PathBuf> {
+pub(crate) fn nmcli() -> Option<PathBuf> {
     // No PATH lookup: this command can request polkit authorization. Do not run
     // an executable planted in the current directory or a user-supplied PATH.
     ["/usr/bin/nmcli", "/bin/nmcli"]
@@ -18,7 +18,15 @@ fn nmcli() -> Option<PathBuf> {
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn unavailable_reason() -> Option<&'static str> {
+pub(crate) fn pkexec() -> Option<PathBuf> {
+    ["/usr/bin/pkexec", "/bin/pkexec"]
+        .into_iter()
+        .map(PathBuf::from)
+        .find(|path| path.is_file())
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn unavailable_reason() -> Option<&'static str> {
     if nmcli().is_some() {
         None
     } else {
@@ -47,7 +55,7 @@ fn modify_arguments(config: &Configuration, uuid: &str) -> Vec<String> {
     ]
 }
 
-fn activate_arguments(uuid: &str) -> Vec<String> {
+pub(crate) fn activate_arguments(uuid: &str) -> Vec<String> {
     vec!["connection".into(), "up".into(), "uuid".into(), uuid.into()]
 }
 
@@ -100,7 +108,35 @@ fn uuid_for_device(listing: &str, adapter: &str) -> Result<String, String> {
 }
 
 #[cfg(target_os = "linux")]
-fn run_nmcli(executable: &Path, arguments: &[String]) -> Result<String, String> {
+fn classify_nmcli_failure(exit_code: Option<i32>, stderr: &[u8]) -> String {
+    let details = String::from_utf8_lossy(stderr);
+    let lower = details.to_ascii_lowercase();
+    if [
+        "not authorized",
+        "authorization",
+        "polkit",
+        "permission denied",
+        "not allowed",
+        "dismissed",
+    ]
+    .iter()
+    .any(|needle| lower.contains(needle))
+        || matches!(exit_code, Some(126 | 127))
+    {
+        return "NetworkManager 拒绝修改网络；需要桌面会话的 polkit 授权，请允许系统授权或在系统网络设置中配置".into();
+    }
+    if lower.contains("not running") || lower.contains("could not connect") {
+        return "无法连接 NetworkManager；请确认服务和桌面会话 D-Bus 已启用".into();
+    }
+    format!(
+        "nmcli 操作失败（退出码 {:?}）：{}",
+        exit_code,
+        details.trim()
+    )
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn run_nmcli(executable: &Path, arguments: &[String]) -> Result<String, String> {
     let output = Command::new(executable)
         .args(["--wait", "20"])
         .args(arguments)
@@ -111,39 +147,36 @@ fn run_nmcli(executable: &Path, arguments: &[String]) -> Result<String, String> 
         return String::from_utf8(output.stdout)
             .map_err(|_| "nmcli 返回了无效 UTF-8，未继续配置".into());
     }
-    let details = String::from_utf8_lossy(&output.stderr);
-    let lower = details.to_ascii_lowercase();
-    if [
-        "not authorized",
-        "authorization",
-        "polkit",
-        "permission denied",
-        "not allowed",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle))
-    {
-        return Err("NetworkManager 拒绝修改网络；需要桌面会话的 polkit 授权，请允许系统授权或在系统网络设置中配置".into());
-    }
-    if lower.contains("not running") || lower.contains("could not connect") {
-        return Err("无法连接 NetworkManager；请确认服务和桌面会话 D-Bus 已启用".into());
-    }
-    Err(format!(
-        "nmcli 操作失败（退出码 {:?}）：{}",
-        output.status.code(),
-        details.trim()
-    ))
+    Err(classify_nmcli_failure(output.status.code(), &output.stderr))
 }
 
 #[cfg(target_os = "linux")]
-pub(super) fn apply(config: &Configuration, adapter: &str) -> Result<(), String> {
+pub(crate) fn run_pkexec_nmcli(
+    pkexec_exe: &Path,
+    nmcli_exe: &Path,
+    arguments: &[String],
+) -> Result<String, String> {
+    let output = Command::new(pkexec_exe)
+        .arg(nmcli_exe)
+        .args(["--wait", "20"])
+        .args(arguments)
+        .env("LC_ALL", "C")
+        .output()
+        .map_err(|error| format!("无法执行 pkexec nmcli：{error}"))?;
+    if output.status.success() {
+        return String::from_utf8(output.stdout)
+            .map_err(|_| "nmcli 返回了无效 UTF-8，未继续配置".into());
+    }
+    Err(classify_nmcli_failure(output.status.code(), &output.stderr))
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn active_uuid_for_device(executable: &Path, adapter: &str) -> Result<String, String> {
     if adapter.is_empty() || adapter.chars().any(char::is_control) {
         return Err("网卡名称无效，未修改任何连接".into());
     }
-    let executable =
-        nmcli().ok_or_else(|| unavailable_reason().unwrap_or("nmcli 不可用").to_string())?;
     let listing = run_nmcli(
-        &executable,
+        executable,
         &[
             "--terse".into(),
             "--escape".into(),
@@ -155,7 +188,14 @@ pub(super) fn apply(config: &Configuration, adapter: &str) -> Result<(), String>
             "--active".into(),
         ],
     )?;
-    let uuid = uuid_for_device(&listing, adapter)?;
+    uuid_for_device(&listing, adapter)
+}
+
+#[cfg(target_os = "linux")]
+pub(super) fn apply(config: &Configuration, adapter: &str) -> Result<(), String> {
+    let executable =
+        nmcli().ok_or_else(|| unavailable_reason().unwrap_or("nmcli 不可用").to_string())?;
+    let uuid = active_uuid_for_device(&executable, adapter)?;
     run_nmcli(&executable, &modify_arguments(config, &uuid))
         .map_err(|error| format!("静态 IPv4 连接配置未完成：{error}"))?;
     run_nmcli(&executable, &activate_arguments(&uuid)).map_err(|error| {

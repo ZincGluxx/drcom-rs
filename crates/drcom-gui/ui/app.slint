@@ -32,7 +32,7 @@ export component AppWindow inherits Window {
     title: "DrCom 校园网助手";
     icon: @image-url("../assets/icon-128.png");
     preferred-width: 360px;
-    preferred-height: 390px;
+    preferred-height: 410px;
     min-width: 340px;
     min-height: 360px;
     max-width: 480px;
@@ -48,6 +48,7 @@ export component AppWindow inherits Window {
     in-out property <string> connection-state: "未连接";
     in-out property <string> status-detail: "正在查找可用的网络连接…";
     in-out property <string> last-failure: "本次运行尚未发生连接问题";
+    in-out property <string> last-failure-source: "--";
     in-out property <string> last-failure-stage: "--";
     in-out property <string> last-failure-code: "--";
     in-out property <string> last-failure-time: "--";
@@ -65,6 +66,10 @@ export component AppWindow inherits Window {
     in-out property <string> campus-result: "未检测";
     in-out property <string> ipv4-result: "未检测";
     in-out property <string> ipv6-result: "未检测";
+    in-out property <int> campus-state: 0;
+    in-out property <int> ipv4-state: 0;
+    in-out property <int> ipv6-state: 0;
+    in-out property <string> probe-detail: "";
     in-out property <bool> probe-busy: false;
     in-out property <bool> auto-reconnect: true;
     in-out property <bool> auto-login: false;
@@ -92,6 +97,8 @@ export component AppWindow inherits Window {
     in-out property <string> app-version: "";
 
     in-out property <bool> open-portal-on-login: false;
+    in-out property <bool> disable-ipv6: false;
+    in-out property <bool> ipv6-busy: false;
     in-out property <bool> failure-arrears: false;
     in-out property <bool> arrears-dialog-visible: false;
     in-out property <string> arrears-message: "";
@@ -106,12 +113,13 @@ export component AppWindow inherits Window {
     callback network-settings-requested();
     callback system-network-requested();
     callback apply-network-requested(string, string, string, string);
-    callback save-requested(string, string, bool, bool, bool, bool, bool);
+    callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
     callback clear-password-requested();
     // Dismisses the backend-owned static-IP editor so the next state push cannot reopen it.
     callback close-network-editor-requested();
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
+    callback disable-ipv6-toggled(bool);
     callback open-pay-url-requested();
     callback dismiss-arrears-dialog-requested();
 
@@ -190,6 +198,7 @@ export component AppWindow inherits Window {
                     ipv4-address: root.ipv4-address;
                     adapter-available: root.adapter-available;
                     last-failure: root.last-failure;
+                    last-failure-source: root.last-failure-source;
                     last-failure-stage: root.last-failure-stage;
                     last-failure-code: root.last-failure-code;
                     last-failure-time: root.last-failure-time;
@@ -205,12 +214,13 @@ export component AppWindow inherits Window {
                     start-with-windows: root.start-with-windows;
                     minimize-to-tray: root.minimize-to-tray;
                     open-portal-on-login: root.open-portal-on-login;
+                    disable-ipv6: root.disable-ipv6;
                     config-status: root.config-status;
 
                     connect-requested(u, p, ar) => { root.connect-requested(u, p, ar); }
                     disconnect-requested() => { root.disconnect-requested(); }
                     refresh-requested() => { root.refresh-requested(); }
-                    save-requested(u, p, al, ar, sw, mt, op) => { root.save-requested(u, p, al, ar, sw, mt, op); }
+                    save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     open-pay-url-requested() => { root.open-pay-url-requested(); }
                 }
 
@@ -221,11 +231,16 @@ export component AppWindow inherits Window {
                     gateway: root.gateway;
                     dns: root.dns;
                     ipv6: root.ipv6;
+                    disable-ipv6: root.disable-ipv6;
                     campus-page-status: root.campus-page-status;
                     probe-busy: root.probe-busy;
                     campus-result: root.campus-result;
                     ipv4-result: root.ipv4-result;
                     ipv6-result: root.ipv6-result;
+                    campus-state: root.campus-state;
+                    ipv4-state: root.ipv4-state;
+                    ipv6-state: root.ipv6-state;
+                    probe-detail: root.probe-detail;
 
                     refresh-requested() => { root.refresh-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
@@ -244,12 +259,15 @@ export component AppWindow inherits Window {
                     start-with-windows <=> root.start-with-windows;
                     minimize-to-tray <=> root.minimize-to-tray;
                     open-portal-on-login <=> root.open-portal-on-login;
+                    disable-ipv6 <=> root.disable-ipv6;
+                    ipv6-busy: root.ipv6-busy;
                     config-status: root.config-status;
                     app-version: root.app-version;
 
                     minimize-to-tray-toggled(v) => { root.minimize-to-tray-toggled(v); }
                     open-portal-on-login-toggled(v) => { root.open-portal-on-login-toggled(v); }
-                    save-requested(u, p, al, ar, sw, mt, op) => { root.save-requested(u, p, al, ar, sw, mt, op); }
+                    disable-ipv6-toggled(v) => { root.disable-ipv6-toggled(v); }
+                    save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     clear-password-requested() => { root.clear-password-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
                     system-network-requested() => { root.system-network-requested(); }

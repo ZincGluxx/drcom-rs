@@ -142,6 +142,9 @@ pub struct FailureView {
     /// suspension/expiry.
     #[serde(default)]
     pub arrears: bool,
+    /// Pinpoint source tag (`用户输入`, `配置文件`, `网卡配置`, `网络连接`, `认证服务器`).
+    #[serde(default)]
+    pub source: String,
 }
 
 /// Connectivity check state (the "检测网络" button).
@@ -149,12 +152,24 @@ pub struct FailureView {
 pub struct ProbeView {
     /// True while a check is running; frontends should disable the button.
     pub busy: bool,
-    /// Campus Ping result (`未检测` before the first check).
+    /// Campus reachability summary (`未检测` before the first check).
     pub campus: String,
-    /// Public IPv4 HTTPS result.
+    /// Public IPv4 reachability summary.
     pub ipv4: String,
-    /// Public IPv6 HTTPS result.
+    /// Public IPv6 reachability summary.
     pub ipv6: String,
+    /// Campus probe state (`0=Untested, 1=Ok, 2=Warning, 3=Failed, 4=Disabled`).
+    #[serde(default)]
+    pub campus_state: u8,
+    /// Public IPv4 probe state (`0=Untested, 1=Ok, 2=Warning, 3=Failed, 4=Disabled`).
+    #[serde(default)]
+    pub ipv4_state: u8,
+    /// Public IPv6 probe state (`0=Untested, 1=Ok, 2=Warning, 3=Failed, 4=Disabled`).
+    #[serde(default)]
+    pub ipv6_state: u8,
+    /// Concise 1-line probe diagnostic detail.
+    #[serde(default)]
+    pub detail: String,
 }
 
 /// State of the static-IPv4 editor overlay.
@@ -191,6 +206,12 @@ pub struct SettingsView {
     /// Open the campus portal notice URL in the system browser after login succeeds.
     #[serde(default)]
     pub open_portal_on_login: bool,
+    /// Disable IPv6 on the active physical adapter (default OFF).
+    #[serde(default)]
+    pub disable_ipv6: bool,
+    /// True while an elevated IPv6 toggle is in flight.
+    #[serde(default)]
+    pub ipv6_busy: bool,
     /// Current platform's login-autostart state when it could be read.
     /// The legacy field name is retained for IPC v1 compatibility; Unix uses
     /// LaunchAgent/XDG autostart, not the Windows registry.
@@ -237,6 +258,7 @@ pub struct FormSeed {
     pub auto_reconnect: bool,
     pub minimize_to_tray: bool,
     pub open_portal_on_login: bool,
+    pub disable_ipv6: bool,
     pub start_with_windows: Option<bool>,
     pub config_status: Option<String>,
 }
@@ -284,6 +306,8 @@ pub enum Command {
         minimize_to_tray: bool,
         #[serde(default)]
         open_portal_on_login: bool,
+        #[serde(default)]
+        disable_ipv6: bool,
     },
     /// Clear the remembered password, keep the account, and disable automatic
     /// reconnects that would reuse the old credentials.
@@ -293,11 +317,16 @@ pub enum Command {
         minimize_to_tray: bool,
         #[serde(default)]
         open_portal_on_login: bool,
+        #[serde(default)]
+        disable_ipv6: bool,
     },
     /// Apply the (unsaved) "关闭到托盘" checkbox immediately.
     SetMinimizeToTray { enabled: bool },
     /// Apply the (unsaved) "登录后打开网页" checkbox immediately.
     SetOpenPortalOnLogin { enabled: bool },
+    /// Toggle IPv6 on the active physical adapter via platform elevation and
+    /// persist on success.
+    SetDisableIpv6 { enabled: bool },
     /// Build the diagnostics report (adapters + recent log + failure card) and
     /// return it as text. The frontend decides where to put it.
     DiagnosticsText,

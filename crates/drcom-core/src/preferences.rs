@@ -33,6 +33,9 @@ pub struct Preferences {
     /// succeeds (`http://login.jlu.edu.cn/notice.php?id=<account>`).
     #[serde(default)]
     pub open_portal_on_login: bool,
+    /// Disable IPv6 on the active campus network adapter (default OFF).
+    #[serde(default)]
+    pub disable_ipv6: bool,
 }
 
 impl Default for Preferences {
@@ -45,6 +48,7 @@ impl Default for Preferences {
             auto_reconnect: true,
             minimize_to_tray: true,
             open_portal_on_login: false,
+            disable_ipv6: false,
         }
     }
 }
@@ -388,6 +392,7 @@ mod tests {
             auto_reconnect: false,
             minimize_to_tray: false,
             open_portal_on_login: true,
+            disable_ipv6: true,
         };
         save(&path, &prefs).unwrap();
         assert!(load(&path).unwrap() == prefs);
@@ -403,6 +408,7 @@ mod tests {
         // saved credentials over a new boolean would be unforgivable.
         assert!(Preferences::default().minimize_to_tray);
         assert!(!Preferences::default().open_portal_on_login);
+        assert!(!Preferences::default().disable_ipv6);
         let older = serde_json::json!({
             "username": "someone",
             "password": "secret",
@@ -415,5 +421,6 @@ mod tests {
         assert!(decoded.minimize_to_tray, "the new option must default on");
         assert!(!decoded.password_cleared);
         assert!(!decoded.open_portal_on_login);
+        assert!(!decoded.disable_ipv6);
     }
 }

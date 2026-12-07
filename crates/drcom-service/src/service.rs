@@ -23,8 +23,9 @@ use std::time::{Duration, Instant};
 
 use drcom_core::adapter;
 use drcom_core::config::{self, ClientConfig};
-use drcom_core::connectivity::{self, Family};
+use drcom_core::connectivity::{self, Family, ProbeReport, ProbeState};
 use drcom_core::event_log;
+use drcom_core::ipv6_control;
 use drcom_core::page_status::{self, CampusPage};
 use drcom_core::preferences::{self, Preferences};
 use drcom_core::session::{LoginSession, SessionConfig, SessionError, SessionEvent, SessionPhase};
@@ -36,8 +37,9 @@ use crate::api::{
     FailureView, FormSeed, NetworkEditorView, Notification, PAY_URL, ProbeKind, ProbeView,
     ServiceOptions, SettingsView, Snapshot, post_login_url,
 };
+use crate::diagnosis;
 use crate::text::{
-    self, ReconnectBackoff, adapter_view, arrears_alert_message, describe_failure,
+    self, ReconnectBackoff, adapter_view, arrears_alert_message, describe_failure, failure_source,
     failure_stage_and_code, format_duration, host_name, initial_failure, initial_network_editor,
     initial_probe, is_arrears_error, page_probe_status, retry_attempt_admitted, retryable_error,
     saved_password_for_form, unavailable_adapter_view, validate_preferences,
@@ -76,6 +78,10 @@ struct Shared {
     minimize_to_tray: bool,
     /// Mirror of the "登录后打开网页" option, applied live when login succeeds.
     open_portal_on_login: bool,
+    /// Persisted "禁用 IPv6" toggle state (default OFF).
+    disable_ipv6: bool,
+    /// True while an elevated IPv6 toggle command is running in the background.
+    ipv6_busy: bool,
     /// Trimmed account name for the active session, used to build the
     /// post-login notice URL without exposing credentials in snapshots.
     active_username: String,
@@ -112,6 +118,8 @@ impl Default for Shared {
             // Same default as the C# client's `MinimizeToTray`.
             minimize_to_tray: true,
             open_portal_on_login: false,
+            disable_ipv6: false,
+            ipv6_busy: false,
             active_username: String::new(),
             portal_opened_for_session: false,
             quitting: false,
@@ -161,6 +169,9 @@ struct Inner {
     /// Settings read from `drcom.ini` at startup. Kept immutable; preferences are
     /// what saving changes.
     settings: ClientConfig,
+    /// Configuration load/parse complaint captured at startup, surfaced on
+    /// login pre-flight diagnosis.
+    startup_config_error: Option<String>,
     state: Mutex<Shared>,
     sinks: Mutex<Vec<Sink>>,
 }
@@ -191,6 +202,7 @@ impl Service {
             inner: Arc::new(Inner {
                 options,
                 settings,
+                startup_config_error: startup_complaint.clone(),
                 state: Mutex::new(Shared::default()),
                 sinks: Mutex::new(Vec::new()),
             }),
@@ -242,6 +254,7 @@ impl Service {
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: shared.minimize_to_tray,
             open_portal_on_login: shared.open_portal_on_login,
+            disable_ipv6: shared.disable_ipv6,
             start_with_windows: shared.autostart,
             config_status: shared.config_status.clone(),
         };
@@ -289,6 +302,7 @@ impl Service {
                 autostart,
                 minimize_to_tray,
                 open_portal_on_login,
+                disable_ipv6,
             } => CommandOutcome::Snapshot(self.save_settings(
                 username,
                 password,
@@ -297,23 +311,29 @@ impl Service {
                 autostart,
                 minimize_to_tray,
                 open_portal_on_login,
+                disable_ipv6,
             )),
             Command::ClearSavedPassword {
                 username,
                 auto_reconnect,
                 minimize_to_tray,
                 open_portal_on_login,
+                disable_ipv6,
             } => CommandOutcome::Snapshot(self.clear_saved_password(
                 username,
                 auto_reconnect,
                 minimize_to_tray,
                 open_portal_on_login,
+                disable_ipv6,
             )),
             Command::SetMinimizeToTray { enabled } => {
                 CommandOutcome::Snapshot(self.set_minimize_to_tray(enabled))
             }
             Command::SetOpenPortalOnLogin { enabled } => {
                 CommandOutcome::Snapshot(self.set_open_portal_on_login(enabled))
+            }
+            Command::SetDisableIpv6 { enabled } => {
+                CommandOutcome::Snapshot(self.set_disable_ipv6(enabled))
             }
             Command::DiagnosticsText => CommandOutcome::Text(self.diagnostics_report()),
             Command::Shutdown => CommandOutcome::Snapshot(self.shutdown()),
@@ -437,6 +457,7 @@ impl Service {
                 self.with_state(|shared| {
                     shared.minimize_to_tray = prefs.minimize_to_tray;
                     shared.open_portal_on_login = prefs.open_portal_on_login;
+                    shared.disable_ipv6 = prefs.disable_ipv6;
                     shared.config_status = if prefs.username.is_empty() {
                         None
                     } else {
@@ -464,6 +485,7 @@ impl Service {
                     if let Some(prefs) = non_sensitive {
                         shared.minimize_to_tray = prefs.minimize_to_tray;
                         shared.open_portal_on_login = prefs.open_portal_on_login;
+                        shared.disable_ipv6 = prefs.disable_ipv6;
                         shared.remembered = Some(prefs);
                     }
                     shared.config_status = Some(format!(
@@ -487,7 +509,13 @@ impl Service {
 
         if let Some(complaint) = complaint {
             self.with_state(|shared| {
-                set_failure_text_in_state(shared, &complaint);
+                set_diagnosis_failure_in_state(
+                    shared,
+                    "配置文件",
+                    "配置加载",
+                    "CONFIG-INI",
+                    &complaint,
+                );
                 shared.connection_state = "未连接".to_string();
                 shared.status_detail = complaint;
             });
@@ -583,33 +611,52 @@ impl Service {
             }
             StartState::Ready => {}
         }
-        let trimmed_username = username.trim();
-        if trimmed_username.is_empty() || password.is_empty() {
-            self.set_status("请先填写账号和密码");
-            return self.publish_snapshot();
-        }
-        let servers = self.inner.settings.servers_or_env();
-        if servers.is_empty() {
-            // `servers_or_env` falls back to the built-in campus address, so
-            // this branch only fires if that constant is ever emptied.
-            self.with_state(|shared| {
-                set_failure_text_in_state(shared, "没有可用的认证服务器地址");
-                shared.connection_state = "未连接".to_string();
-                shared.status_detail = "没有可用的认证服务器地址".to_string();
-            });
-            return self.publish_snapshot();
-        }
-        // Resolve the servers first so adapter choice can follow the route the
-        // OS would actually use to reach them.
-        let Some(found) = text::select_session_adapter(&self.inner.settings) else {
-            self.with_state(|shared| {
-                set_failure_text_in_state(shared, "没有找到可用的校园网连接");
-                shared.connection_state = "未连接".to_string();
-                shared.status_detail =
-                    "没有找到可用的校园网连接，请插好网线或连接校园 Wi-Fi，再点击刷新".to_string();
-            });
-            return self.publish_snapshot();
+        let adapters = adapter::candidates_for(self.inner.settings.first_server_or_env());
+        let physical_statuses = if adapters.is_empty() {
+            adapter::physical_adapter_statuses()
+        } else {
+            Vec::new()
         };
+        let env_server_raw = std::env::var(config::SERVER_ENV).ok();
+        let report = match diagnosis::diagnose_login_preflight(
+            &username,
+            &password,
+            &self.inner.settings,
+            self.inner.startup_config_error.as_deref(),
+            env_server_raw.as_deref(),
+            &adapters,
+            &physical_statuses,
+        ) {
+            Ok(report) => report,
+            Err(issue) => {
+                if issue.code != "INPUT-EMPTY" {
+                    event_log::record(&format!(
+                        "登录预检未通过（{} / {}）：{}",
+                        issue.source, issue.code, issue.message
+                    ));
+                }
+                self.with_state(|shared| {
+                    set_diagnosis_failure_in_state(
+                        shared,
+                        issue.source,
+                        issue.stage,
+                        issue.code,
+                        &issue.message,
+                    );
+                    shared.connection_state = "未连接".to_string();
+                    shared.status_detail = issue.status_detail;
+                });
+                return self.publish_snapshot();
+            }
+        };
+
+        for warning in &report.warnings {
+            event_log::record(&format!("预检提示：{warning}"));
+        }
+
+        let trimmed_username = username.trim();
+        let servers = report.servers;
+        let found = report.adapter;
 
         let mut session_config = SessionConfig::new(
             servers,
@@ -896,7 +943,11 @@ impl Service {
             shared.tooltip = detail.clone();
             shared.connection_state = "未连接".to_string();
             shared.status_detail = detail;
-            if shared.quitting && !shared.exit_ready_sent && !shared.editor.busy {
+            if shared.quitting
+                && !shared.exit_ready_sent
+                && !shared.editor.busy
+                && !shared.ipv6_busy
+            {
                 shared.exit_ready_sent = true;
                 true
             } else {
@@ -935,12 +986,12 @@ impl Service {
     }
 
     fn probe(&self, kind: ProbeKind) -> Snapshot {
-        let started = self.with_state(|shared| {
+        let (started, ipv6_disabled) = self.with_state(|shared| {
             if shared.probe.busy || shared.quitting {
-                false
+                (false, shared.disable_ipv6)
             } else {
                 shared.probe.busy = true;
-                true
+                (true, shared.disable_ipv6)
             }
         });
         if !started {
@@ -950,17 +1001,23 @@ impl Service {
         let backend = self.clone();
         thread::spawn(move || {
             let selected = text::select_session_adapter(&backend.inner.settings);
+            let servers = backend.inner.settings.servers_or_env();
             let include_campus = kind.includes_campus();
             let include_internet = kind.includes_internet();
             let (campus, ipv4, ipv6) = thread::scope(|scope| {
-                let campus = scope.spawn(|| include_campus.then(connectivity::campus_probe));
+                let campus = scope.spawn(|| {
+                    include_campus
+                        .then(|| connectivity::campus_probe_for(&servers, selected.as_ref()))
+                });
                 let ipv4 = scope.spawn(|| {
-                    include_internet
-                        .then(|| connectivity::internet_probe(Family::V4, selected.as_ref()))
+                    include_internet.then(|| {
+                        connectivity::internet_probe(Family::V4, selected.as_ref(), ipv6_disabled)
+                    })
                 });
                 let ipv6 = scope.spawn(|| {
-                    include_internet
-                        .then(|| connectivity::internet_probe(Family::V6, selected.as_ref()))
+                    include_internet.then(|| {
+                        connectivity::internet_probe(Family::V6, selected.as_ref(), ipv6_disabled)
+                    })
                 });
                 (
                     campus.join().unwrap(),
@@ -968,31 +1025,33 @@ impl Service {
                     ipv6.join().unwrap(),
                 )
             });
-            // Recorded so a user reporting "the check says IPv6 is down" leaves
-            // behind what it actually saw; otherwise the only evidence is the
-            // screenshot they did not take.
             for (label, result) in [
-                ("校内测试", campus.as_deref()),
-                ("公网测试 IPv4", ipv4.as_deref()),
-                ("公网测试 IPv6", ipv6.as_deref()),
+                ("校内测试", campus.as_ref()),
+                ("公网测试 IPv4", ipv4.as_ref()),
+                ("公网测试 IPv6", ipv6.as_ref()),
             ] {
-                if let Some(text) = result {
-                    event_log::record(&format!("{label}：{text}"));
+                if let Some(report) = result {
+                    event_log::record(&format!("{label}：{}｜{}", report.summary, report.detail));
                 }
             }
+            let combined_detail =
+                summarize_probe_detail(campus.as_ref(), ipv4.as_ref(), ipv6.as_ref());
             backend.with_state(|shared| {
                 shared.probe.busy = false;
-                if let Some(result) = campus {
-                    shared.probe.campus = result;
+                if let Some(report) = campus {
+                    shared.probe.campus_state = report.state as u8;
+                    shared.probe.campus = report.summary;
                 }
-                // The window showed only the verdict before the "｜" separator;
-                // the report uses the same truncated string, so the full sentence
-                // stays in the event log instead of in the snapshot.
-                if let Some(result) = ipv4 {
-                    shared.probe.ipv4 = result.split('｜').next().unwrap_or(&result).to_string();
+                if let Some(report) = ipv4 {
+                    shared.probe.ipv4_state = report.state as u8;
+                    shared.probe.ipv4 = report.summary;
                 }
-                if let Some(result) = ipv6 {
-                    shared.probe.ipv6 = result.split('｜').next().unwrap_or(&result).to_string();
+                if let Some(report) = ipv6 {
+                    shared.probe.ipv6_state = report.state as u8;
+                    shared.probe.ipv6 = report.summary;
+                }
+                if !combined_detail.is_empty() {
+                    shared.probe.detail = combined_detail;
                 }
             });
             backend.publish();
@@ -1116,6 +1175,7 @@ impl Service {
         autostart: bool,
         minimize_to_tray: bool,
         open_portal_on_login: bool,
+        disable_ipv6: bool,
     ) -> Snapshot {
         let password_cleared = password.is_empty();
         let prefs = Preferences {
@@ -1126,18 +1186,23 @@ impl Service {
             auto_reconnect,
             minimize_to_tray,
             open_portal_on_login,
+            disable_ipv6,
         };
         let mut saved = false;
         let result = (|| -> Result<(), String> {
             validate_preferences(&prefs, self.inner.settings.servers_or_env())?;
-            let path = preferences::path().map_err(|e| e.to_string())?;
-            preferences::save(&path, &prefs).map_err(|e| format!("保存失败：{e}"))?;
+            if test_preferences_override().is_none() {
+                let path = preferences::path().map_err(|e| e.to_string())?;
+                preferences::save(&path, &prefs).map_err(|e| format!("保存失败：{e}"))?;
+            }
             saved = true;
-            preferences::autostart::set(autostart)
-                .map_err(|e| format!("账号已保存，但开机启动设置失败：{e}"))?;
+            if test_preferences_override().is_none() {
+                preferences::autostart::set(autostart)
+                    .map_err(|e| format!("账号已保存，但开机启动设置失败：{e}"))?;
+            }
             Ok(())
         })();
-        let autostart_now = if saved {
+        let autostart_now = if saved && test_preferences_override().is_none() {
             preferences::autostart::enabled().ok()
         } else {
             None
@@ -1166,6 +1231,7 @@ impl Service {
                 shared.autostart = Some(enabled);
             }
             if saved {
+                shared.disable_ipv6 = disable_ipv6;
                 // Mirrors what is now on disk, so the next snapshot does not keep
                 // showing the previously saved account.
                 shared.remembered = Some(prefs);
@@ -1185,22 +1251,29 @@ impl Service {
         auto_reconnect: bool,
         minimize_to_tray: bool,
         open_portal_on_login: bool,
+        disable_ipv6: bool,
     ) -> Snapshot {
         let prefs = text::cleared_password_preferences(
             username.trim().to_string(),
             auto_reconnect,
             minimize_to_tray,
             open_portal_on_login,
+            disable_ipv6,
         );
-        let saved = preferences::path()
-            .and_then(|path| preferences::save(&path, &prefs))
-            .is_ok();
+        let saved = if test_preferences_override().is_some() {
+            true
+        } else {
+            preferences::path()
+                .and_then(|path| preferences::save(&path, &prefs))
+                .is_ok()
+        };
         let ini_has_password = !self.inner.settings.password.is_empty();
         let snapshot = self.with_state(|shared| {
             shared.pending_auto = None;
             shared.reconnect_allowed.store(false, Ordering::Relaxed);
             shared.minimize_to_tray = minimize_to_tray;
             shared.open_portal_on_login = open_portal_on_login;
+            shared.disable_ipv6 = disable_ipv6;
             // Reports the cleared persisted preference (auto-login off, password
             // empty) without modelling the form-clearing that used to live in the
             // window.
@@ -1276,6 +1349,118 @@ impl Service {
         snapshot
     }
 
+    /// Applies the "禁用 IPv6" toggle via platform elevation on a background
+    /// thread and persists `disable_ipv6` only when the OS change succeeds.
+    fn set_disable_ipv6(&self, enabled: bool) -> Snapshot {
+        if let Some(reason) = ipv6_control::unsupported_reason() {
+            self.set_status(reason);
+            return self.publish_snapshot();
+        }
+        enum StartIpv6 {
+            Blocked,
+            SessionActive,
+            AlreadyMatches,
+            Ready,
+        }
+        let gate = self.with_state(|shared| {
+            if shared.quitting || shared.ipv6_busy || shared.editor.busy {
+                StartIpv6::Blocked
+            } else if shared.stop.is_some() {
+                StartIpv6::SessionActive
+            } else if shared.disable_ipv6 == enabled {
+                StartIpv6::AlreadyMatches
+            } else {
+                StartIpv6::Ready
+            }
+        });
+        match gate {
+            StartIpv6::Blocked | StartIpv6::AlreadyMatches => return self.snapshot(),
+            StartIpv6::SessionActive => {
+                self.set_status("请先下线后再切换 IPv6 状态");
+                return self.publish_snapshot();
+            }
+            StartIpv6::Ready => {}
+        }
+
+        let Some(found) = text::select_route_adapter(&self.inner.settings) else {
+            self.set_status("未检测到物理网卡，无法修改 IPv6 设置");
+            return self.publish_snapshot();
+        };
+
+        self.with_state(|shared| {
+            shared.ipv6_busy = true;
+            shared.status_detail = if enabled {
+                "正在禁用当前网卡 IPv6（等待系统授权）…".to_string()
+            } else {
+                "正在恢复当前网卡 IPv6（等待系统授权）…".to_string()
+            };
+        });
+        let snapshot = self.publish_snapshot();
+        let backend = self.clone();
+        thread::spawn(move || {
+            let result = ipv6_control::apply(&found.friendly_name, enabled);
+            backend.refresh_adapter(None);
+            match result {
+                Ok(()) => {
+                    let save_error = backend.persist_disable_ipv6(enabled).err();
+                    backend.with_state(|shared| {
+                        shared.ipv6_busy = false;
+                        shared.disable_ipv6 = enabled;
+                        if let Some(err) = save_error {
+                            shared.status_detail = format!(
+                                "{}，但保存配置失败：{err}",
+                                if enabled {
+                                    "已禁用当前网卡 IPv6"
+                                } else {
+                                    "已恢复当前网卡 IPv6"
+                                }
+                            );
+                        } else {
+                            shared.status_detail = if enabled {
+                                "已禁用当前网卡 IPv6".to_string()
+                            } else {
+                                "已恢复当前网卡 IPv6".to_string()
+                            };
+                        }
+                    });
+                    event_log::record(if enabled {
+                        "已禁用当前网卡 IPv6"
+                    } else {
+                        "已恢复当前网卡 IPv6"
+                    });
+                }
+                Err(error) => {
+                    backend.with_state(|shared| {
+                        shared.ipv6_busy = false;
+                        shared.disable_ipv6 = !enabled;
+                        shared.status_detail = format!(
+                            "{} IPv6 失败：{error}",
+                            if enabled { "禁用" } else { "恢复" }
+                        );
+                    });
+                    event_log::record(&format!(
+                        "{} IPv6 失败：{error}",
+                        if enabled { "禁用" } else { "恢复" }
+                    ));
+                }
+            }
+            backend.publish();
+            backend.maybe_emit_exit_ready();
+        });
+        snapshot
+    }
+
+    fn persist_disable_ipv6(&self, enabled: bool) -> Result<(), String> {
+        let mut prefs = self.with_state(|shared| shared.remembered.clone().unwrap_or_default());
+        prefs.disable_ipv6 = enabled;
+        if test_preferences_override().is_none() {
+            let path = preferences::path().map_err(|e| e.to_string())?;
+            preferences::save(&path, &prefs).map_err(|e| e.to_string())?;
+        }
+        self.with_state(|shared| shared.remembered = Some(prefs));
+        Ok(())
+    }
+
     fn shutdown(&self) -> Snapshot {
         let (already_quitting, network_busy, stop) = self.with_state(|shared| {
             let already_quitting = shared.quitting;
@@ -1286,7 +1471,11 @@ impl Service {
                 stop.store(true, Ordering::Relaxed);
                 shared.reconnect_allowed.store(false, Ordering::Relaxed);
             }
-            (already_quitting, shared.editor.busy, shared.stop.clone())
+            (
+                already_quitting,
+                shared.editor.busy || shared.ipv6_busy,
+                shared.stop.clone(),
+            )
         });
         if already_quitting {
             self.maybe_emit_exit_ready();
@@ -1353,10 +1542,11 @@ impl Service {
         format!(
             "DrCom 校园网助手 {}\n检测结果生成时间：{}\n\n\
              当前状态：{}\n当前说明：{}\n网页只读状态：{}\n最近一次连接问题：{}\n\
-             错误阶段：{}\n错误码：{}\n发生时间：{}\n本次会话/尝试耗时：{}\n重试安全摘要：{}\n\n\
+             问题来源：{}\n错误阶段：{}\n错误码：{}\n发生时间：{}\n本次会话/尝试耗时：{}\n重试安全摘要：{}\n\n\
              登录使用的网卡：{}\nIPv4：{}\nMAC：{}\n网关：{}\nDNS：{}\nIPv6：{}\n在线时长：{}\n\n\
-             校内（Ping jlu.edu.cn / IPv4）：{}\n外网（HTTPS / IPv4）：{}\n外网（HTTPS / IPv6）：{}\n\
-             外网通过所选校园网网卡直接访问 HTTPS 网站，分别指定 IPv4 / IPv6，不使用应用代理，验证证书与网站响应，主站失败后使用备用站点复核。校内仍使用 Ping，Ping 无回复不等于断网。\n\n\
+             校内（TCP 探测）：{}\n外网（HTTP 204 / IPv4）：{}\n外网（IPv6）：{}\n\
+             探测详情：{}\n\
+             外网通过所选校园网网卡直接发起纯 Rust TCP / HTTP 204 探测（分别绑定 IPv4 / IPv6 源地址，不使用系统代理），可识别校园网认证网关拦截、DNS 故障与 TCP 不可达。\n\n\
              认证服务器：{}\n服务器端口：{}\n本地端口设置：{}\n配置文件：{}\n\n\
              可用物理网卡：\n{}\n\n本次运行的诊断摘要（仅保存在内存，退出后清空）：\n{}",
             env!("CARGO_PKG_VERSION"),
@@ -1365,6 +1555,7 @@ impl Service {
             snapshot.connection.detail,
             snapshot.campus_page,
             snapshot.failure.message,
+            snapshot.failure.source,
             snapshot.failure.stage,
             snapshot.failure.code,
             snapshot.failure.time,
@@ -1380,6 +1571,11 @@ impl Service {
             snapshot.probe.campus,
             snapshot.probe.ipv4,
             snapshot.probe.ipv6,
+            if snapshot.probe.detail.is_empty() {
+                "--".to_string()
+            } else {
+                snapshot.probe.detail
+            },
             self.inner
                 .settings
                 .servers_or_env()
@@ -1444,6 +1640,7 @@ impl Service {
             if shared.quitting
                 && !shared.exit_ready_sent
                 && !shared.editor.busy
+                && !shared.ipv6_busy
                 && shared.stop.is_none()
             {
                 shared.exit_ready_sent = true;
@@ -1523,14 +1720,52 @@ impl Service {
     }
 }
 
-fn set_failure_text_in_state(shared: &mut Shared, detail: &str) {
+fn summarize_probe_detail(
+    campus: Option<&ProbeReport>,
+    ipv4: Option<&ProbeReport>,
+    ipv6: Option<&ProbeReport>,
+) -> String {
+    let mut parts = Vec::new();
+    for (label, report) in [("校内", campus), ("IPv4", ipv4), ("IPv6", ipv6)] {
+        if let Some(report) = report
+            && !report.detail.is_empty()
+            && report.state != ProbeState::Ok
+        {
+            parts.push(format!("{label}：{}", report.detail));
+        }
+    }
+    if parts.is_empty() {
+        for (label, report) in [("IPv4", ipv4), ("校内", campus), ("IPv6", ipv6)] {
+            if let Some(report) = report
+                && !report.detail.is_empty()
+            {
+                parts.push(format!("{label}：{}", report.detail));
+                break;
+            }
+        }
+    }
+    parts.join("；")
+}
+
+fn set_diagnosis_failure_in_state(
+    shared: &mut Shared,
+    source: &str,
+    stage: &str,
+    code: &str,
+    detail: &str,
+) {
     shared.failure.message = detail.to_string();
     shared.failure.time = event_log::timestamp();
-    shared.failure.stage = "连接准备".to_string();
-    shared.failure.code = "LOCAL-NETWORK".to_string();
+    shared.failure.stage = stage.to_string();
+    shared.failure.code = code.to_string();
     shared.failure.duration = "未开始".to_string();
     shared.failure.retry = "不会自动重试".to_string();
     shared.failure.arrears = false;
+    shared.failure.source = source.to_string();
+}
+
+fn set_failure_text_in_state(shared: &mut Shared, detail: &str) {
+    set_diagnosis_failure_in_state(shared, "网卡配置", "连接准备", "LOCAL-NETWORK", detail);
 }
 
 fn set_session_failure_in_state(
@@ -1548,6 +1783,7 @@ fn set_session_failure_in_state(
     shared.failure.duration = format!("{}.{:03} 秒", elapsed.as_secs(), elapsed.subsec_millis());
     shared.failure.retry = retry_summary.to_string();
     shared.failure.arrears = is_arrears_error(error);
+    shared.failure.source = failure_source(error).to_string();
 }
 
 /// The current snapshot, built from the shared state and the immutable settings.
@@ -1585,6 +1821,8 @@ fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: shared.minimize_to_tray,
             open_portal_on_login: shared.open_portal_on_login,
+            disable_ipv6: shared.disable_ipv6,
+            ipv6_busy: shared.ipv6_busy,
             start_with_windows: shared.autostart,
             config_status: shared.config_status.clone(),
         },
@@ -1777,7 +2015,14 @@ mod tests {
         assert!(snapshot.settings.auto_reconnect);
         assert!(snapshot.settings.minimize_to_tray);
         assert!(!snapshot.settings.open_portal_on_login);
+        assert!(!snapshot.settings.disable_ipv6);
+        assert!(!snapshot.settings.ipv6_busy);
         assert!(!snapshot.failure.arrears);
+        assert_eq!(snapshot.failure.source, "--");
+        assert_eq!(snapshot.probe.campus_state, 0);
+        assert_eq!(snapshot.probe.ipv4_state, 0);
+        assert_eq!(snapshot.probe.ipv6_state, 0);
+        assert!(snapshot.probe.detail.is_empty());
         assert!(snapshot.campus_page.is_empty());
         assert!(snapshot.tooltip.is_empty());
     }
@@ -1933,7 +2178,10 @@ mod tests {
             CommandOutcome::Snapshot(snapshot) => snapshot,
             CommandOutcome::Text(_) => panic!("ApplyNetwork must return a snapshot"),
         };
-        assert_eq!(snapshot.network_editor.message, "IPv4 地址 格式不正确");
+        assert_eq!(
+            snapshot.network_editor.message,
+            "IPv4 地址「not-an-address」不是有效的 IPv4 地址"
+        );
         assert!(!snapshot.network_editor.busy);
     }
 
@@ -2159,6 +2407,7 @@ mod tests {
             autostart: false,
             minimize_to_tray: true,
             open_portal_on_login: false,
+            disable_ipv6: false,
         }) {
             CommandOutcome::Snapshot(snapshot) => snapshot,
             CommandOutcome::Text(_) => panic!("SaveSettings must return a snapshot"),
@@ -2269,6 +2518,7 @@ mod tests {
             Duration::from_millis(120),
         );
         assert!(!service.snapshot().failure.arrears);
+        assert_eq!(service.snapshot().failure.source, "认证服务器");
         assert!(
             !received
                 .lock()
@@ -2276,5 +2526,55 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n, Notification::ArrearsAlert { .. }))
         );
+    }
+
+    #[test]
+    fn preflight_diagnosis_populates_failure_source_for_input_and_config_errors() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        let snap = match service.execute(Command::Login {
+            username: " 20230001 ".into(),
+            password: "secret".into(),
+            auto_reconnect: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("Login must return snapshot"),
+        };
+        assert!(!snap.connection.session_active);
+        assert_eq!(snap.failure.source, "用户输入");
+        assert_eq!(snap.failure.code, "INPUT-USERNAME-WHITESPACE");
+
+        let cjk_long = "校园网".repeat(13); // 117 bytes > 36
+        let snap = match service.execute(Command::Login {
+            username: cjk_long,
+            password: "secret".into(),
+            auto_reconnect: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("Login must return snapshot"),
+        };
+        assert_eq!(snap.failure.source, "用户输入");
+        assert!(snap.failure.message.contains("117 字节"));
+        assert!(snap.failure.message.contains("36 字节"));
+    }
+
+    #[test]
+    fn disable_ipv6_defaults_off_and_rejects_when_session_active() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        assert!(!service.form_seed().disable_ipv6);
+        assert!(!service.snapshot().settings.disable_ipv6);
+        assert!(!service.snapshot().settings.ipv6_busy);
+
+        service.with_state(|shared| {
+            shared.stop = Some(Arc::new(AtomicBool::new(false)));
+        });
+        let snap = match service.execute(Command::SetDisableIpv6 { enabled: true }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("SetDisableIpv6 must return snapshot"),
+        };
+        assert!(!snap.settings.disable_ipv6);
+        assert!(!snap.settings.ipv6_busy);
+        if ipv6_control::is_supported() {
+            assert_eq!(snap.connection.detail, "请先下线后再切换 IPv6 状态");
+        }
     }
 }

@@ -51,6 +51,7 @@
 #![allow(clippy::large_enum_variant)]
 
 mod api;
+mod diagnosis;
 mod service;
 mod text;
 

@@ -109,3 +109,47 @@ pub fn list() -> Vec<AdapterInfo> {
     result.sort_by_key(|a| (a.interface_index, a.ipv4));
     result
 }
+
+pub fn physical_statuses() -> Vec<super::PhysicalAdapterStatus> {
+    let Some(hardware) = command::read("networksetup", &["-listallhardwareports"]) else {
+        return Vec::new();
+    };
+    let Ok(addresses) = unix::Addresses::get() else {
+        return Vec::new();
+    };
+    let mut statuses = Vec::new();
+    for port in macos_parse::hardware_ports(&hardware) {
+        let Some(state) = command::read("ifconfig", &[&port.device]) else {
+            continue;
+        };
+        if !macos_parse::active(&state) {
+            continue;
+        }
+        let mut chosen = None;
+        for entry in addresses.iter() {
+            if entry.ifa_name.is_null()
+                || unsafe { CStr::from_ptr(entry.ifa_name) }.to_bytes() != port.device.as_bytes()
+            {
+                continue;
+            }
+            if let Some(IpAddr::V4(ip)) = (unsafe { unix::ip(entry.ifa_addr) })
+                && !ip.is_unspecified()
+                && !ip.is_loopback()
+            {
+                if usable_ipv4(ip) {
+                    chosen = Some(ip);
+                    break;
+                }
+                if chosen.is_none() {
+                    chosen = Some(ip);
+                }
+            }
+        }
+        statuses.push(super::PhysicalAdapterStatus {
+            friendly_name: port.name,
+            ipv4: chosen,
+            is_apipa: chosen.is_some_and(|ip| ip.is_link_local()),
+        });
+    }
+    statuses
+}

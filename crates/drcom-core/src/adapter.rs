@@ -170,9 +170,22 @@ pub fn select() -> Option<AdapterInfo> {
     select_for(None)
 }
 
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PhysicalAdapterStatus {
+    pub friendly_name: String,
+    pub ipv4: Option<Ipv4Addr>,
+    pub is_apipa: bool,
+}
+
 /// Every adapter that looks physically present and usable.
 pub fn list() -> Vec<AdapterInfo> {
     platform::list()
+}
+
+/// Inspects connected physical adapters even when they only hold an APIPA
+/// (`169.254.x.x`) or missing IPv4 address, for pre-flight diagnosis.
+pub fn physical_adapter_statuses() -> Vec<PhysicalAdapterStatus> {
+    platform::physical_statuses()
 }
 
 /// Descriptions that never carry campus authentication traffic.
@@ -298,6 +311,83 @@ mod platform {
             current = unsafe { (*current).Next };
         }
         adapters
+    }
+
+    pub fn physical_statuses() -> Vec<super::PhysicalAdapterStatus> {
+        let mut size = 16 * 1024u32;
+        let mut buffer: Vec<u64> = Vec::new();
+        let flags = GAA_FLAG_SKIP_ANYCAST | GAA_FLAG_SKIP_MULTICAST;
+        let mut succeeded = false;
+        for _ in 0..3 {
+            buffer.resize((size as usize).div_ceil(8), 0);
+            let result = unsafe {
+                GetAdaptersAddresses(
+                    AF_UNSPEC as u32,
+                    flags,
+                    std::ptr::null_mut(),
+                    buffer.as_mut_ptr() as *mut IP_ADAPTER_ADDRESSES_LH,
+                    &mut size,
+                )
+            };
+            if result == 0 {
+                succeeded = true;
+                break;
+            }
+            if result != ERROR_BUFFER_OVERFLOW {
+                return Vec::new();
+            }
+        }
+        if !succeeded {
+            return Vec::new();
+        }
+
+        let mut statuses = Vec::new();
+        let mut current = buffer.as_ptr() as *const IP_ADAPTER_ADDRESSES_LH;
+        while !current.is_null() {
+            let adapter = unsafe { &*current };
+            if adapter.OperStatus == IF_OPER_STATUS_UP
+                && (adapter.IfType == IF_TYPE_ETHERNET_CSMACD
+                    || adapter.IfType == IF_TYPE_IEEE80211)
+            {
+                let length = adapter.PhysicalAddressLength as usize;
+                if length > 0
+                    && length <= MAX_ADAPTER_ADDRESS_LENGTH
+                    && !adapter.AdapterName.is_null()
+                    && mac_from_bytes(&adapter.PhysicalAddress[..length]).is_some()
+                {
+                    let friendly_name = unsafe { wide_to_string(adapter.FriendlyName) };
+                    let description = unsafe { wide_to_string(adapter.Description) };
+                    if !looks_virtual(&friendly_name, &description) {
+                        let mut chosen: Option<Ipv4Addr> = None;
+                        let mut unicast = adapter.FirstUnicastAddress;
+                        while !unicast.is_null() {
+                            let entry = unsafe { &*unicast };
+                            if let Some(std::net::IpAddr::V4(ip)) =
+                                unsafe { ip_from_socket(entry.Address.lpSockaddr) }
+                                && !ip.is_unspecified()
+                                && !ip.is_loopback()
+                            {
+                                if usable_ipv4(ip) {
+                                    chosen = Some(ip);
+                                    break;
+                                }
+                                if chosen.is_none() {
+                                    chosen = Some(ip);
+                                }
+                            }
+                            unicast = entry.Next;
+                        }
+                        statuses.push(super::PhysicalAdapterStatus {
+                            friendly_name,
+                            ipv4: chosen,
+                            is_apipa: chosen.is_some_and(|ip| ip.is_link_local()),
+                        });
+                    }
+                }
+            }
+            current = unsafe { (*current).Next };
+        }
+        statuses
     }
 
     unsafe fn read_adapter(current: *const IP_ADAPTER_ADDRESSES_LH) -> Option<Vec<AdapterInfo>> {
@@ -465,9 +555,13 @@ pub(crate) mod unix;
 
 #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 mod platform {
-    use super::AdapterInfo;
+    use super::{AdapterInfo, PhysicalAdapterStatus};
 
     pub fn list() -> Vec<AdapterInfo> {
+        Vec::new()
+    }
+
+    pub fn physical_statuses() -> Vec<PhysicalAdapterStatus> {
         Vec::new()
     }
 }

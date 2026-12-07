@@ -42,6 +42,7 @@ pub mod config;
 /// diagnostics report. No clipboard or desktop integration lives here.
 pub mod connectivity;
 pub mod event_log;
+pub mod ipv6_control;
 pub mod keepalive;
 pub mod login_response;
 mod md5;

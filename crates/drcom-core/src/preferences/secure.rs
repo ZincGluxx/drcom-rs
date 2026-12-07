@@ -14,6 +14,7 @@ struct DiskPreferences {
     auto_reconnect: bool,
     minimize_to_tray: bool,
     open_portal_on_login: bool,
+    disable_ipv6: bool,
     credential_saved: bool,
 }
 
@@ -33,6 +34,7 @@ impl DiskPreferences {
             auto_reconnect: prefs.auto_reconnect,
             minimize_to_tray: prefs.minimize_to_tray,
             open_portal_on_login: prefs.open_portal_on_login,
+            disable_ipv6: prefs.disable_ipv6,
             credential_saved: !prefs.password.is_empty() && !prefs.password_cleared,
         }
     }
@@ -45,6 +47,7 @@ impl DiskPreferences {
             auto_reconnect: self.auto_reconnect,
             minimize_to_tray: self.minimize_to_tray,
             open_portal_on_login: self.open_portal_on_login,
+            disable_ipv6: self.disable_ipv6,
         }
     }
 }

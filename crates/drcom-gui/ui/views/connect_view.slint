@@ -14,6 +14,7 @@ export component ConnectView inherits VerticalLayout {
     in property <bool> adapter-available: true;
 
     in property <string> last-failure;
+    in property <string> last-failure-source: "--";
     in property <string> last-failure-stage;
     in property <string> last-failure-code;
     in property <string> last-failure-time;
@@ -30,12 +31,13 @@ export component ConnectView inherits VerticalLayout {
     in property <bool> start-with-windows;
     in property <bool> minimize-to-tray;
     in property <bool> open-portal-on-login;
+    in property <bool> disable-ipv6: false;
     in property <string> config-status;
 
     callback connect-requested(string, string, bool);
     callback disconnect-requested();
     callback refresh-requested();
-    callback save-requested(string, string, bool, bool, bool, bool, bool);
+    callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
     callback open-pay-url-requested();
 
     vertical-stretch: 0;
@@ -93,6 +95,7 @@ export component ConnectView inherits VerticalLayout {
     // Conditional Compact Failure Banner
     if !root.online && root.last-failure != "本次运行尚未发生连接问题" : FailureBanner {
         message: root.last-failure;
+        source: root.last-failure-source;
         stage: root.last-failure-stage;
         code: root.last-failure-code;
         time: root.last-failure-time;
@@ -178,7 +181,8 @@ export component ConnectView inherits VerticalLayout {
                             root.auto-reconnect,
                             root.start-with-windows,
                             root.minimize-to-tray,
-                            root.open-portal-on-login
+                            root.open-portal-on-login,
+                            root.disable-ipv6
                         );
                     }
                 }

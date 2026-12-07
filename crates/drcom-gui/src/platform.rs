@@ -205,10 +205,69 @@ fn primary_screen_size() -> (i32, i32) {
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const PORTAL_PROFILE_PREFERENCES_JSON: &str = r#"{"https_first_mode_incognito":false,"https_only_mode_enabled":false,"signin":{"allowed":false}}"#;
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+const PORTAL_HTTP_DISABLE_FEATURES_ARG: &str = "--disable-features=HttpsUpgrades,HttpsFirstModeV2,HttpsFirstModeV2ForEngagedSites,HttpsFirstBalancedModeAutoEnable,EdgeAutomaticHttps";
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 fn portal_profile_directory() -> std::path::PathBuf {
     drcom_core::preferences::data_directory()
         .map(|directory| directory.join("portal-webview"))
         .unwrap_or_else(|_| std::env::temp_dir().join("drcom-portal-webview"))
+}
+
+/// Seeds `Default/Preferences` inside the isolated `portal-webview` profile
+/// when it does not exist yet so HTTPS-First defaults and Edge's first-run
+/// sync modal do not interrupt plain-HTTP campus portal windows.
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn seed_portal_profile_preferences(profile_dir: &Path) -> io::Result<()> {
+    use std::io::Write;
+    let default_dir = profile_dir.join("Default");
+    std::fs::create_dir_all(&default_dir)?;
+    let prefs_path = default_dir.join("Preferences");
+    match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(prefs_path)
+    {
+        Ok(mut file) => file.write_all(PORTAL_PROFILE_PREFERENCES_JSON.as_bytes()),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+#[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+fn chromium_app_args(
+    url: &str,
+    profile_dir: &Path,
+    position: Option<(i32, i32)>,
+) -> Vec<std::ffi::OsString> {
+    use std::ffi::OsString;
+
+    let mut app_arg = OsString::from("--app=");
+    app_arg.push(url);
+
+    let mut profile_arg = OsString::from("--user-data-dir=");
+    profile_arg.push(profile_dir.as_os_str());
+
+    let mut args = vec![
+        app_arg,
+        OsString::from(format!(
+            "--window-size={PORTAL_WINDOW_WIDTH},{PORTAL_WINDOW_HEIGHT}"
+        )),
+    ];
+    if let Some((x, y)) = position {
+        args.push(OsString::from(format!("--window-position={x},{y}")));
+    }
+    args.push(profile_arg);
+    args.push(OsString::from("--no-first-run"));
+    args.push(OsString::from("--no-default-browser-check"));
+    // The campus portal only serves plain HTTP (port 443 hangs/closes), so
+    // prevent Chromium/Edge from auto-upgrading `http://` portal URLs to HTTPS.
+    if url.starts_with("http://") {
+        args.push(OsString::from(PORTAL_HTTP_DISABLE_FEATURES_ARG));
+    }
+    args
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
@@ -217,25 +276,15 @@ fn launch_chromium_app(
     url: &str,
     position: Option<(i32, i32)>,
 ) -> io::Result<()> {
-    use std::ffi::OsString;
     use std::process::Stdio;
 
-    let mut app_arg = OsString::from("--app=");
-    app_arg.push(url);
-
-    let mut profile_arg = OsString::from("--user-data-dir=");
-    profile_arg.push(portal_profile_directory().as_os_str());
+    let profile_dir = portal_profile_directory();
+    let _ = seed_portal_profile_preferences(&profile_dir);
+    let args = chromium_app_args(url, &profile_dir, position);
 
     let mut command = Command::new(program);
-    command.arg(app_arg).arg(format!(
-        "--window-size={PORTAL_WINDOW_WIDTH},{PORTAL_WINDOW_HEIGHT}"
-    ));
-    if let Some((x, y)) = position {
-        command.arg(format!("--window-position={x},{y}"));
-    }
     command
-        .arg(profile_arg)
-        .args(["--no-first-run", "--no-default-browser-check"])
+        .args(&args)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
@@ -467,5 +516,70 @@ mod tests {
         assert_eq!(centered_window_position(640, 400, 680, 480), (0, 0));
         assert_eq!(centered_window_position(0, 0, 680, 480), (0, 0));
         assert_eq!(centered_window_position(-100, -50, 680, 480), (0, 0));
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn chromium_app_args_scopes_https_upgrade_bypass_to_http_urls() {
+        use super::{PORTAL_HTTP_DISABLE_FEATURES_ARG, chromium_app_args};
+        let profile = std::path::Path::new("/tmp/portal-webview");
+
+        let http_args: Vec<String> = chromium_app_args(
+            "http://login.jlu.edu.cn/notice.php?id=test",
+            profile,
+            Some((100, 200)),
+        )
+        .into_iter()
+        .map(|arg| arg.to_string_lossy().into_owned())
+        .collect();
+        assert!(
+            http_args.contains(&"--app=http://login.jlu.edu.cn/notice.php?id=test".to_string())
+        );
+        assert!(http_args.contains(&"--window-position=100,200".to_string()));
+        assert!(http_args.contains(&PORTAL_HTTP_DISABLE_FEATURES_ARG.to_string()));
+        assert!(
+            !http_args
+                .iter()
+                .any(|arg| arg.contains("ignore-certificate-errors")
+                    || arg.contains("unsafely-treat-insecure-origin-as-secure"))
+        );
+
+        let https_args: Vec<String> =
+            chromium_app_args("https://ip.jlu.edu.cn/pay/", profile, None)
+                .into_iter()
+                .map(|arg| arg.to_string_lossy().into_owned())
+                .collect();
+        assert!(!https_args.contains(&PORTAL_HTTP_DISABLE_FEATURES_ARG.to_string()));
+        assert!(
+            !https_args
+                .iter()
+                .any(|arg| arg.starts_with("--window-position="))
+        );
+    }
+
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
+    #[test]
+    fn seed_portal_profile_preferences_creates_once_and_preserves_existing() {
+        use super::{PORTAL_PROFILE_PREFERENCES_JSON, seed_portal_profile_preferences};
+
+        let temp_dir =
+            std::env::temp_dir().join(format!("drcom-portal-pref-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&temp_dir);
+
+        seed_portal_profile_preferences(&temp_dir).expect("should seed fresh profile");
+        let prefs_path = temp_dir.join("Default").join("Preferences");
+        let seeded = std::fs::read_to_string(&prefs_path).expect("should read seeded Preferences");
+        assert_eq!(seeded, PORTAL_PROFILE_PREFERENCES_JSON);
+        assert!(seeded.contains("\"https_only_mode_enabled\":false"));
+        assert!(seeded.contains("\"https_first_mode_incognito\":false"));
+        assert!(seeded.contains("\"signin\":{\"allowed\":false}"));
+
+        std::fs::write(&prefs_path, "{\"custom\":true}").expect("should write custom prefs");
+        seed_portal_profile_preferences(&temp_dir).expect("should not fail when file exists");
+        let preserved =
+            std::fs::read_to_string(&prefs_path).expect("should keep existing Preferences");
+        assert_eq!(preserved, "{\"custom\":true}");
+
+        let _ = std::fs::remove_dir_all(&temp_dir);
     }
 }

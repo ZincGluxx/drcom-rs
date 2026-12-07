@@ -23,7 +23,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         .nth(1)
         .ok_or("provide an output PNG path")?;
     let width: f32 = std::env::args().nth(2).unwrap_or("360".into()).parse()?;
-    let height: f32 = std::env::args().nth(3).unwrap_or("390".into()).parse()?;
+    let height: f32 = std::env::args().nth(3).unwrap_or("410".into()).parse()?;
     let app = AppWindow::new()?;
     // 0 = follow the system, 1 = light, 2 = dark (see `Theme.scheme-override`).
     let scheme = match std::env::args().nth(5).as_deref() {
@@ -65,21 +65,24 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             let failure = "Windows 阻止了客户端使用网络，可能是端口被系统保留或安全软件拦截。";
             app.set_status_detail("本次连接未成功，请查看下方说明".into());
             app.set_last_failure(failure.into());
+            app.set_last_failure_source("网络连接".into());
             app.set_last_failure_stage("网络通信".into());
             app.set_last_failure_code("NETWORK-PermissionDenied".into());
             app.set_last_failure_time("2026-10-16 10:29:43".into());
             app.set_last_failure_duration("1.2 秒".into());
             app.set_last_failure_retry("不会自动重试".into());
             app.set_failure_details_expanded(true);
-            app.set_campus_result("可以连通（202.198.16.3）".into());
-            app.set_ipv4_result(
-                "未收到回复；可能断网或对方不回应 Ping，不能据此判断登录失败".into(),
-            );
-            app.set_ipv6_result("baidu.com 没有 IPv6 地址，暂时无法检测这条线路".into());
+            app.set_campus_state(1);
+            app.set_campus_result("可达 · 2 ms".into());
+            app.set_ipv4_state(3);
+            app.set_ipv4_result("外网不可达".into());
+            app.set_ipv6_state(2);
+            app.set_ipv6_result("无 IPv6 地址".into());
         }
         Some("arrears") => {
             app.set_status_detail("账号已欠费，请缴费后重试".into());
             app.set_last_failure("校园网账号已欠费或停机，本次登录被拒绝。".into());
+            app.set_last_failure_source("认证服务器".into());
             app.set_last_failure_stage("认证登录".into());
             app.set_last_failure_code("AUTH-Arrears".into());
             app.set_last_failure_time("2026-10-16 10:29:43".into());
@@ -92,9 +95,13 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         Some("network-tab") => {
             app.set_active_tab(1);
             app.set_campus_page_status("网页状态未知（尚未登录或未检测到网页）".into());
-            app.set_campus_result("可以连通（202.198.16.3，延迟 2 ms）".into());
-            app.set_ipv4_result("已连通（baidu.com，HTTP 200）".into());
-            app.set_ipv6_result("baidu.com 没有 IPv6 地址，暂时无法检测这条线路".into());
+            app.set_campus_state(1);
+            app.set_campus_result("可达 · 2 ms".into());
+            app.set_ipv4_state(2);
+            app.set_ipv4_result("需校园网认证（被网关拦截）".into());
+            app.set_ipv6_state(3);
+            app.set_ipv6_result("外网不可达".into());
+            app.set_probe_detail("connect.rom.miui.com 返回 HTTP 302（需先完成校园网认证）".into());
         }
         Some("settings-tab") => {
             app.set_active_tab(2);
@@ -103,6 +110,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_start_with_windows(false);
             app.set_minimize_to_tray(true);
             app.set_open_portal_on_login(true);
+            app.set_disable_ipv6(false);
             app.set_config_status("已记住你的账号".into());
         }
         Some("network") => {
