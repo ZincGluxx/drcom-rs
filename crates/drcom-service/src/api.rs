@@ -41,6 +41,9 @@ pub const POST_LOGIN_URL_PREFIX: &str = "http://login.jlu.edu.cn/notice.php?id="
 /// Campus self-service payment page opened when an arrears failure is detected.
 pub const PAY_URL: &str = "https://ip.jlu.edu.cn/pay/";
 
+/// Campus self-service user info page (`info.php`).
+pub const SELF_SERVICE_INFO_URL: &str = "https://ip.jlu.edu.cn/pay/info.php";
+
 /// Builds the post-login campus portal notice URL for `username`, trimming
 /// whitespace and percent-encoding non-unreserved bytes safely.
 pub fn post_login_url(username: &str) -> String {
@@ -118,6 +121,21 @@ pub struct AdapterView {
     pub dns: String,
     /// Summary of routable IPv6 addresses (link-local addresses are hidden).
     pub ipv6: String,
+    /// Non-empty when the active adapter's MAC differs from the imported
+    /// self-service registered MAC.
+    #[serde(default)]
+    pub mac_mismatch_warning: String,
+}
+
+/// Estimated balance state imported from the campus self-service portal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct BalanceView {
+    pub available: bool,
+    pub estimated_yuan: i32,
+    pub display: String,
+    pub note: String,
+    /// `0=none, 1=ok, 2=zero, 3=arrears`.
+    pub status: u8,
 }
 
 /// The failure card kept for the current process lifetime.
@@ -240,6 +258,9 @@ pub struct Snapshot {
     pub campus_page: String,
     /// Short status shown in a tray tooltip or status bar (`已连接，正在保持在线`).
     pub tooltip: String,
+    /// Estimated campus-network balance imported from `info.php`.
+    #[serde(default)]
+    pub balance: BalanceView,
 }
 
 /// Initial login-form values, for in-process frontends only.
@@ -327,6 +348,13 @@ pub enum Command {
     /// Toggle IPv6 on the active physical adapter via platform elevation and
     /// persist on success.
     SetDisableIpv6 { enabled: bool },
+    /// Parse `info.php` HTML or copied self-service text, store balance/MAC,
+    /// prefill static IPv4 settings, and emit [`Notification::FillUsername`].
+    ImportSelfService {
+        raw_text: String,
+        #[serde(default)]
+        open_editor: bool,
+    },
     /// Build the diagnostics report (adapters + recent log + failure card) and
     /// return it as text. The frontend decides where to put it.
     DiagnosticsText,
@@ -376,6 +404,9 @@ pub enum Notification {
     /// Authentication was rejected due to account arrears, cost overrun, or
     /// suspension; the frontend should surface a payment prompt.
     ArrearsAlert { message: String, pay_url: String },
+    /// The frontend should fill the login username field (for example after
+    /// importing `info.php`) without modifying the password field.
+    FillUsername { username: String },
     /// The backend finished shutting down; the frontend may terminate its event
     /// loop or exit its process.
     ExitReady,

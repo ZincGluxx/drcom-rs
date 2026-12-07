@@ -88,6 +88,10 @@ fn request_round_trips_every_command_variant() {
         Command::SetMinimizeToTray { enabled: false },
         Command::SetOpenPortalOnLogin { enabled: true },
         Command::SetDisableIpv6 { enabled: true },
+        Command::ImportSelfService {
+            raw_text: "电子信箱\ttestuser@mails.jlu.edu.cn".to_owned(),
+            open_editor: true,
+        },
         Command::DiagnosticsText,
         Command::Shutdown,
     ];
@@ -192,6 +196,9 @@ fn ready_and_notifications_share_the_server_message_envelope() {
         Notification::ArrearsAlert {
             message: "当前账号已欠费停机（错误码 5）。".to_owned(),
             pay_url: "https://ip.jlu.edu.cn/pay/".to_owned(),
+        },
+        Notification::FillUsername {
+            username: "testuser".to_owned(),
         },
         Notification::ExitReady,
     ];
@@ -540,6 +547,11 @@ fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
     let settings = snap_value["settings"].as_object_mut().unwrap();
     settings.remove("disable_ipv6");
     settings.remove("ipv6_busy");
+    snap_value["adapter"]
+        .as_object_mut()
+        .unwrap()
+        .remove("mac_mismatch_warning");
+    snap_value.as_object_mut().unwrap().remove("balance");
 
     let decoded: Snapshot = serde_json::from_value(snap_value).expect("legacy snapshot parses");
     assert_eq!(decoded.probe.campus_state, 0);
@@ -549,4 +561,17 @@ fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
     assert!(decoded.failure.source.is_empty());
     assert!(!decoded.settings.disable_ipv6);
     assert!(!decoded.settings.ipv6_busy);
+    assert!(decoded.adapter.mac_mismatch_warning.is_empty());
+    assert!(!decoded.balance.available);
+    assert_eq!(decoded.balance.status, 0);
+
+    let legacy_import =
+        r#"{"id":3,"type":"command","command":{"command":"import_self_service","raw_text":"abc"}}"#;
+    let parsed_import = parse_request(legacy_import).expect("legacy import_self_service parses");
+    match parsed_import.body {
+        RequestBody::Command {
+            command: Command::ImportSelfService { open_editor, .. },
+        } => assert!(!open_editor),
+        other => panic!("unexpected parsed import request: {other:?}"),
+    }
 }

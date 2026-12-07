@@ -56,6 +56,12 @@ pub fn compact_timestamp() -> String {
     )
 }
 
+/// Local calendar year and month (`1..=12`).
+pub fn local_year_month() -> (u16, u8) {
+    let now = local_time();
+    (now.year, now.month.clamp(1, 12) as u8)
+}
+
 /// The pieces of the local clock this module needs, kept separate from the Win32
 /// struct so the formatting above is plain arithmetic.
 struct LocalTime {
@@ -116,6 +122,9 @@ mod tests {
         let stamp = timestamp();
         assert_eq!(stamp.len(), 19);
         assert!(!stamp.starts_with("1970-"));
+        let (year, month) = local_year_month();
+        assert!(year >= 2020);
+        assert!((1..=12).contains(&month));
         let compact = compact_timestamp();
         assert_eq!(compact.len(), 15);
         assert!(

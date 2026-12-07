@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
-import { Card, SectionHeader, KeyValueRow } from "../components/cards.slint";
+import { BalancePill, Card, KeyValueRow, MacMismatchBanner, SectionHeader } from "../components/cards.slint";
 
 component ProbeTile inherits Rectangle {
     in property <string> label;
@@ -88,6 +88,11 @@ export component NetworkView inherits VerticalLayout {
     in property <string> ipv6;
     in property <bool> disable-ipv6: false;
     in property <string> campus-page-status;
+    in property <bool> balance-available: false;
+    in property <string> balance-display: "";
+    in property <string> balance-note: "";
+    in property <int> balance-status: 0;
+    in property <string> mac-mismatch-warning: "";
 
     in property <bool> probe-busy;
     in property <string> campus-result;
@@ -219,6 +224,18 @@ export component NetworkView inherits VerticalLayout {
                     height: 24px;
                     kind: "secondary";
                     font-size: 11px;
+                    text: "导入配置";
+                    enabled: !root.session-active;
+                    clicked => {
+                        root.network-settings-requested();
+                    }
+                }
+
+                ActionButton {
+                    width: 52px;
+                    height: 24px;
+                    kind: "secondary";
+                    font-size: 11px;
                     text: "静态 IP";
                     enabled: !root.session-active;
                     clicked => {
@@ -280,6 +297,42 @@ export component NetworkView inherits VerticalLayout {
             }
 
             KeyValueRow { label: "网页"; value: root.campus-page-status; label-width: 44px; value-font-size: 11.5px; }
+
+            if root.balance-available : HorizontalLayout {
+                spacing: 6px;
+
+                Text {
+                    width: 44px;
+                    text: "余额";
+                    color: Theme.muted-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                BalancePill {
+                    balance-display: root.balance-display;
+                    balance-status: root.balance-status;
+                }
+
+                if root.balance-note != "" : Text {
+                    horizontal-stretch: 1;
+                    text: root.balance-note;
+                    color: Theme.muted-text;
+                    font-size: 10.5px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.balance-note == "" : Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+            }
         }
+    }
+
+    if root.mac-mismatch-warning != "" : MacMismatchBanner {
+        message: root.mac-mismatch-warning;
     }
 }

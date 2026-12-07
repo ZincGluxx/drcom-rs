@@ -5,6 +5,10 @@ import { Card } from "../components/cards.slint";
 export component ArrearsDialog inherits Rectangle {
     in property <string> arrears-message;
     in property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
+    in property <int> balance-status: 0;
+    in property <bool> failure-arrears: false;
+
+    private property <bool> is-zero-reminder: root.balance-status == 2 && !root.failure-arrears;
 
     callback dismiss-requested();
     callback open-pay-url-requested();
@@ -26,8 +30,8 @@ export component ArrearsDialog inherits Rectangle {
             spacing: 8px;
 
             Text {
-                text: "账号已欠费";
-                color: Theme.danger-text;
+                text: root.is-zero-reminder ? "余额不足提醒" : "账号已欠费";
+                color: root.is-zero-reminder ? Theme.warning-text : Theme.danger-text;
                 font-size: 14px;
                 font-weight: 700;
             }
@@ -40,7 +44,7 @@ export component ArrearsDialog inherits Rectangle {
             }
 
             Text {
-                text: "请前往自助服务平台缴费后重试。";
+                text: root.is-zero-reminder ? "请前往自助服务平台及时充值，以免影响后续联网。" : "请前往自助服务平台缴费后重试。";
                 color: Theme.body-text;
                 font-size: 12px;
                 wrap: word-wrap;

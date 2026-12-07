@@ -1,6 +1,7 @@
 //! Unix persistence: only settings/credential-presence metadata go to disk.
 //! Tests inject a store directly; they never install a global mock keyring.
 use super::{Preferences, atomic_write, paths};
+use crate::self_service::BalanceRecord;
 use serde::{Deserialize, Serialize};
 use std::{io, path::Path};
 
@@ -16,6 +17,10 @@ struct DiskPreferences {
     open_portal_on_login: bool,
     disable_ipv6: bool,
     credential_saved: bool,
+    #[serde(default)]
+    balance: Option<BalanceRecord>,
+    #[serde(default)]
+    registered_mac: Option<String>,
 }
 
 impl Default for DiskPreferences {
@@ -36,6 +41,8 @@ impl DiskPreferences {
             open_portal_on_login: prefs.open_portal_on_login,
             disable_ipv6: prefs.disable_ipv6,
             credential_saved: !prefs.password.is_empty() && !prefs.password_cleared,
+            balance: prefs.balance.clone(),
+            registered_mac: prefs.registered_mac.clone(),
         }
     }
     fn into_preferences(self) -> Preferences {
@@ -48,6 +55,8 @@ impl DiskPreferences {
             minimize_to_tray: self.minimize_to_tray,
             open_portal_on_login: self.open_portal_on_login,
             disable_ipv6: self.disable_ipv6,
+            balance: self.balance,
+            registered_mac: self.registered_mac,
         }
     }
 }
@@ -296,6 +305,13 @@ mod tests {
             username: "student".into(),
             password: "secret-not-on-disk".into(),
             auto_login: true,
+            balance: Some(BalanceRecord {
+                base_balance: 80,
+                recorded_year: 2026,
+                recorded_month: 4,
+                zero_reminded: true,
+            }),
+            registered_mac: Some("AA:BB:CC:DD:EE:FF".into()),
             ..Preferences::default()
         };
         let store = FakeStore::default();

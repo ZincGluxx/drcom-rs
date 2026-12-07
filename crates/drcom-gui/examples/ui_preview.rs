@@ -60,6 +60,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_campus_page_status("此程序 UDP 保活已建立".into());
             app.set_password("example-secret".into());
             app.set_config_status("已记住你的账号".into());
+            app.set_balance_available(true);
+            app.set_balance_status(1);
+            app.set_balance_display("预计余额 160 元".into());
+            app.set_balance_note(
+                "记录于 2026-10（160 元），按每月 20 元估算（2 月/7 月免扣）".into(),
+            );
         }
         Some("failure") => {
             let failure = "Windows 阻止了客户端使用网络，可能是端口被系统保留或安全软件拦截。";
@@ -91,6 +97,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_failure_arrears(true);
             app.set_arrears_dialog_visible(true);
             app.set_arrears_message("当前校园网账号余额不足或已欠费停机。".into());
+            app.set_balance_available(true);
+            app.set_balance_status(3);
+            app.set_balance_display("预计欠费 20 元".into());
         }
         Some("network-tab") => {
             app.set_active_tab(1);
@@ -102,6 +111,12 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_ipv6_state(3);
             app.set_ipv6_result("外网不可达".into());
             app.set_probe_detail("connect.rom.miui.com 返回 HTTP 302（需先完成校园网认证）".into());
+            app.set_balance_available(true);
+            app.set_balance_status(1);
+            app.set_balance_display("预计余额 160 元".into());
+            app.set_balance_note(
+                "记录于 2026-10（160 元），按每月 20 元估算（2 月/7 月免扣）".into(),
+            );
         }
         Some("settings-tab") => {
             app.set_active_tab(2);
@@ -120,6 +135,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             app.set_edit_mask("255.255.255.0".into());
             app.set_edit_gateway("10.0.0.1".into());
             app.set_edit_dns("1.1.1.1".into());
+            app.set_mac_mismatch_warning(
+                "当前网卡 MAC（AA:BB:CC:DD:EE:FF）与自助平台登记 MAC（11:22:33:44:55:66）不一致，请检查随机 MAC 或切换物理网卡"
+                    .into(),
+            );
             app.set_network_message("应用时会请求管理员权限，并可能短暂中断此网卡的连接。".into());
         }
         _ => {}

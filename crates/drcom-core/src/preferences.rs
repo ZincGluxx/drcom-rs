@@ -6,6 +6,7 @@ mod paths;
 mod secure;
 #[cfg(any(target_os = "macos", target_os = "linux", test))]
 mod unix_autostart;
+use crate::self_service::BalanceRecord;
 use serde::{Deserialize, Serialize};
 use std::{
     io,
@@ -36,6 +37,12 @@ pub struct Preferences {
     /// Disable IPv6 on the active campus network adapter (default OFF).
     #[serde(default)]
     pub disable_ipv6: bool,
+    /// Imported campus self-service balance record.
+    #[serde(default)]
+    pub balance: Option<BalanceRecord>,
+    /// Registered MAC address imported from the campus self-service portal.
+    #[serde(default)]
+    pub registered_mac: Option<String>,
 }
 
 impl Default for Preferences {
@@ -49,6 +56,8 @@ impl Default for Preferences {
             minimize_to_tray: true,
             open_portal_on_login: false,
             disable_ipv6: false,
+            balance: None,
+            registered_mac: None,
         }
     }
 }
@@ -393,6 +402,13 @@ mod tests {
             minimize_to_tray: false,
             open_portal_on_login: true,
             disable_ipv6: true,
+            balance: Some(BalanceRecord {
+                base_balance: 160,
+                recorded_year: 2026,
+                recorded_month: 3,
+                zero_reminded: false,
+            }),
+            registered_mac: Some("AA:BB:CC:DD:EE:FF".into()),
         };
         save(&path, &prefs).unwrap();
         assert!(load(&path).unwrap() == prefs);
@@ -422,5 +438,7 @@ mod tests {
         assert!(!decoded.password_cleared);
         assert!(!decoded.open_portal_on_login);
         assert!(!decoded.disable_ipv6);
+        assert_eq!(decoded.balance, None);
+        assert_eq!(decoded.registered_mac, None);
     }
 }

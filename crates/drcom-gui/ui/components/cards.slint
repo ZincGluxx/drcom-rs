@@ -168,3 +168,92 @@ export component FailureBanner inherits Rectangle {
         }
     }
 }
+
+export component BalancePill inherits Rectangle {
+    in property <string> balance-display;
+    in property <int> balance-status: 0; // 0=none, 1=ok, 2=zero, 3=arrears
+    in property <bool> on-online-surface: false;
+
+    horizontal-stretch: 0;
+    vertical-stretch: 0;
+    height: 20px;
+    border-radius: 10px;
+    border-width: 1px;
+    background: {
+        if root.balance-status == 3 {
+            Theme.danger-soft
+        } else if root.balance-status == 2 {
+            Theme.warning-soft
+        } else if root.balance-status == 1 {
+            root.on-online-surface ? Theme.surface-background : Theme.online-soft
+        } else {
+            Theme.control-background
+        }
+    };
+    border-color: {
+        if root.balance-status == 3 {
+            Theme.danger-border
+        } else if root.balance-status == 2 {
+            Theme.warning-border
+        } else {
+            Theme.surface-border
+        }
+    };
+
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+
+        Text {
+            text: root.balance-display;
+            font-size: 10.5px;
+            font-weight: 600;
+            vertical-alignment: center;
+            color: {
+                if root.balance-status == 3 {
+                    Theme.danger-text
+                } else if root.balance-status == 2 {
+                    Theme.warning-text
+                } else if root.balance-status == 1 {
+                    Theme.online-text
+                } else {
+                    Theme.muted-text
+                }
+            };
+        }
+    }
+}
+
+export component MacMismatchBanner inherits Rectangle {
+    in property <string> message;
+
+    vertical-stretch: 0;
+    background: Theme.warning-soft;
+    border-color: Theme.warning-border;
+    border-width: 1px;
+    border-radius: 10px;
+
+    HorizontalLayout {
+        padding-top: 6px;
+        padding-bottom: 6px;
+        padding-left: 9px;
+        padding-right: 9px;
+        spacing: 6px;
+
+        Text {
+            text: "⚠";
+            color: Theme.warning-text;
+            font-size: 11px;
+            font-weight: 700;
+            vertical-alignment: top;
+        }
+
+        Text {
+            horizontal-stretch: 1;
+            text: root.message;
+            color: Theme.warning-text;
+            font-size: 11px;
+            wrap: word-wrap;
+        }
+    }
+}

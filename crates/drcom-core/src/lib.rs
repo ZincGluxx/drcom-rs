@@ -52,6 +52,7 @@ pub mod protocol;
 pub mod reference_login;
 pub mod retry;
 pub mod route;
+pub mod self_service;
 pub mod session;
 /// Validated static IPv4 edits (netsh), executed only after a frontend asks.
 pub mod static_ipv4;

@@ -1,5 +1,11 @@
 DrCom Campus / drcom-rs — native Rust + Slint release
 
+New in v1.4.0:
+- Campus self-service portal import (info.php HTML file or clipboard) to prefill
+  account username and static IPv4 settings in one click.
+- Local monthly balance estimation (20 CNY/month, Feb & Jul exempt) with zero-balance
+  and arrears payment reminders, plus active-adapter MAC mismatch warning.
+
 GUI bundles include drcom-campus (GUI), drcom-cli and drcom-daemon.
 Standalone CLI archives (drcom-cli-*) include drcom-cli and drcom-daemon only.
 The daemon is not installed as a privileged/system service and is not auto-started.
@@ -26,8 +32,8 @@ Required GUI/tray runtime: GTK3, Ayatana AppIndicator, X11/Wayland, xkbcommon,
 libxdo and D-Bus. A session Secret Service provider (GNOME Keyring or compatible)
 is recommended for credential storage; no provider means secure persistence may
 be unavailable (never plaintext fallback). GNOME needs an AppIndicator extension
-for a visible tray. Optional diagnostics use curl/ping/iproute2; NetworkManager
-and wl-clipboard/xclip are optional integrations.
+for a visible tray. Optional diagnostics use curl/ping/iproute2; NetworkManager, wl-clipboard/xclip,
+and zenity/kdialog (for file import dialogs) are optional integrations.
 Portable install is user-only (~/.local); .deb and .rpm install to /usr without
 enabling a daemon or autostart. No installer removes account data.
 

@@ -103,6 +103,11 @@ export component AppWindow inherits Window {
     in-out property <bool> arrears-dialog-visible: false;
     in-out property <string> arrears-message: "";
     in-out property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
+    in-out property <bool> balance-available: false;
+    in-out property <string> balance-display: "";
+    in-out property <string> balance-note: "";
+    in-out property <int> balance-status: 0;
+    in-out property <string> mac-mismatch-warning: "";
 
     callback connect-requested(string, string, bool);
     callback disconnect-requested();
@@ -117,6 +122,9 @@ export component AppWindow inherits Window {
     callback clear-password-requested();
     // Dismisses the backend-owned static-IP editor so the next state push cannot reopen it.
     callback close-network-editor-requested();
+    callback open-self-service-requested();
+    callback import-clipboard-requested();
+    callback import-file-requested();
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
     callback disable-ipv6-toggled(bool);
@@ -197,6 +205,11 @@ export component AppWindow inherits Window {
                     adapter-name: root.adapter-name;
                     ipv4-address: root.ipv4-address;
                     adapter-available: root.adapter-available;
+                    balance-available: root.balance-available;
+                    balance-display: root.balance-display;
+                    balance-note: root.balance-note;
+                    balance-status: root.balance-status;
+                    mac-mismatch-warning: root.mac-mismatch-warning;
                     last-failure: root.last-failure;
                     last-failure-source: root.last-failure-source;
                     last-failure-stage: root.last-failure-stage;
@@ -233,6 +246,11 @@ export component AppWindow inherits Window {
                     ipv6: root.ipv6;
                     disable-ipv6: root.disable-ipv6;
                     campus-page-status: root.campus-page-status;
+                    balance-available: root.balance-available;
+                    balance-display: root.balance-display;
+                    balance-note: root.balance-note;
+                    balance-status: root.balance-status;
+                    mac-mismatch-warning: root.mac-mismatch-warning;
                     probe-busy: root.probe-busy;
                     campus-result: root.campus-result;
                     ipv4-result: root.ipv4-result;
@@ -282,10 +300,14 @@ export component AppWindow inherits Window {
                     edit-gateway <=> root.edit-gateway;
                     edit-dns <=> root.edit-dns;
                     network-message: root.network-message;
+                    mac-mismatch-warning: root.mac-mismatch-warning;
 
                     close-network-editor-requested() => { root.close-network-editor-requested(); }
                     system-network-requested() => { root.system-network-requested(); }
                     apply-network-requested(ip, mask, gw, dns) => { root.apply-network-requested(ip, mask, gw, dns); }
+                    open-self-service-requested() => { root.open-self-service-requested(); }
+                    import-clipboard-requested() => { root.import-clipboard-requested(); }
+                    import-file-requested() => { root.import-file-requested(); }
                 }
 
                 // Absorb unused viewport height so cards stay at their natural compact size.
@@ -303,6 +325,8 @@ export component AppWindow inherits Window {
         height: 100%;
         arrears-message: root.arrears-message;
         arrears-pay-url: root.arrears-pay-url;
+        balance-status: root.balance-status;
+        failure-arrears: root.failure-arrears;
 
         dismiss-requested() => {
             root.arrears-dialog-visible = false;

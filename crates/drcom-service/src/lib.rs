@@ -56,8 +56,9 @@ mod service;
 mod text;
 
 pub use api::{
-    API_VERSION, AdapterView, Command, CommandOutcome, ConnectionPhase, ConnectionView,
-    FailureView, FormSeed, NetworkEditorView, Notification, PAY_URL, POST_LOGIN_URL_PREFIX,
-    ProbeKind, ProbeView, ServiceOptions, SettingsView, Snapshot, post_login_url,
+    API_VERSION, AdapterView, BalanceView, Command, CommandOutcome, ConnectionPhase,
+    ConnectionView, FailureView, FormSeed, NetworkEditorView, Notification, PAY_URL,
+    POST_LOGIN_URL_PREFIX, ProbeKind, ProbeView, SELF_SERVICE_INFO_URL, ServiceOptions,
+    SettingsView, Snapshot, post_login_url,
 };
 pub use service::{Service, Sink};

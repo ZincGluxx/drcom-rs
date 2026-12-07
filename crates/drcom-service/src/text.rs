@@ -14,9 +14,10 @@ use drcom_core::config::ClientConfig;
 use drcom_core::login_response::LoginFailure;
 use drcom_core::page_status::CampusPage;
 use drcom_core::preferences::Preferences;
+use drcom_core::self_service::{self, BalanceRecord, BalanceReminder};
 use drcom_core::session::{SessionConfig, SessionError};
 
-use crate::api::{AdapterView, FailureView, NetworkEditorView, ProbeView};
+use crate::api::{AdapterView, BalanceView, FailureView, NetworkEditorView, ProbeView};
 
 /// Delay between automatic reconnect attempts.
 ///
@@ -336,6 +337,7 @@ pub(crate) fn adapter_view(found: &AdapterInfo) -> AdapterView {
         gateway: adapter_addresses(&found.details.gateways),
         dns: adapter_addresses(&found.details.dns),
         ipv6: ipv6_display(&found.details.ipv6),
+        mac_mismatch_warning: String::new(),
     }
 }
 
@@ -349,6 +351,69 @@ pub(crate) fn unavailable_adapter_view() -> AdapterView {
         gateway: "--".to_string(),
         dns: "--".to_string(),
         ipv6: "--".to_string(),
+        mac_mismatch_warning: String::new(),
+    }
+}
+
+pub(crate) fn mac_mismatch_warning(registered_mac: Option<&str>, adapter: &AdapterView) -> String {
+    let Some(reg) = registered_mac else {
+        return String::new();
+    };
+    let reg = reg.trim();
+    if !adapter.available || reg.is_empty() || reg == "--" {
+        return String::new();
+    }
+    if self_service::mac_matches(reg, &adapter.mac) {
+        String::new()
+    } else {
+        format!(
+            "当前网卡 MAC（{}）与自助平台登记 MAC（{reg}）不一致，请检查随机 MAC 或切换物理网卡",
+            adapter.mac
+        )
+    }
+}
+
+pub(crate) fn balance_view(
+    record: Option<&BalanceRecord>,
+    current_year: u16,
+    current_month: u8,
+) -> BalanceView {
+    let Some(rec) = record else {
+        return BalanceView::default();
+    };
+    let est = self_service::estimated_balance(rec, current_year, current_month);
+    let (status, display) = if est <= -20 {
+        (3, format!("预计欠费 {} 元", -est))
+    } else if est <= 0 {
+        (2, format!("预计余额 {est} 元"))
+    } else {
+        (1, format!("预计余额 {est} 元"))
+    };
+    let note = format!(
+        "记录于 {:04}-{:02}（{} 元），按每月 20 元估算（2 月/7 月免扣）",
+        rec.recorded_year, rec.recorded_month, rec.base_balance
+    );
+    BalanceView {
+        available: true,
+        estimated_yuan: est,
+        display,
+        note,
+        status,
+    }
+}
+
+pub(crate) fn balance_reminder_message(
+    reminder: BalanceReminder,
+    estimated_yuan: i32,
+) -> Option<String> {
+    match reminder {
+        BalanceReminder::None => None,
+        BalanceReminder::ZeroOnce => Some(format!(
+            "当前校园网账户预计余额为 {estimated_yuan} 元（2 月、7 月免扣费），请及时前往自助服务平台充值。"
+        )),
+        BalanceReminder::EveryLoginArrears => Some(format!(
+            "当前校园网账户预计已欠费（约 {estimated_yuan} 元），请前往自助服务平台缴费。"
+        )),
     }
 }
 
@@ -425,6 +490,8 @@ pub(crate) fn cleared_password_preferences(
     minimize_to_tray: bool,
     open_portal_on_login: bool,
     disable_ipv6: bool,
+    balance: Option<BalanceRecord>,
+    registered_mac: Option<String>,
 ) -> Preferences {
     Preferences {
         username,
@@ -435,6 +502,8 @@ pub(crate) fn cleared_password_preferences(
         minimize_to_tray,
         open_portal_on_login,
         disable_ipv6,
+        balance,
+        registered_mac,
     }
 }
 
@@ -503,7 +572,22 @@ mod tests {
 
     #[test]
     fn clearing_password_disables_saved_login_and_overrides_ini_backfill() {
-        let prefs = cleared_password_preferences("test-user".into(), true, false, true, true);
+        let balance = Some(BalanceRecord {
+            base_balance: 100,
+            recorded_year: 2026,
+            recorded_month: 3,
+            zero_reminded: false,
+        });
+        let registered_mac = Some("AA:BB:CC:DD:EE:FF".to_string());
+        let prefs = cleared_password_preferences(
+            "test-user".into(),
+            true,
+            false,
+            true,
+            true,
+            balance.clone(),
+            registered_mac.clone(),
+        );
         assert_eq!(prefs.username, "test-user");
         assert!(prefs.password.is_empty());
         assert!(!prefs.auto_login);
@@ -512,6 +596,8 @@ mod tests {
         assert!(!prefs.minimize_to_tray);
         assert!(prefs.open_portal_on_login);
         assert!(prefs.disable_ipv6);
+        assert_eq!(prefs.balance, balance);
+        assert_eq!(prefs.registered_mac, registered_mac);
         assert_eq!(saved_password_for_form(&prefs).as_deref(), Some(""));
 
         // A legacy preference file without a username leaves the drcom.ini

@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton, InputField } from "../components/controls.slint";
-import { Card } from "../components/cards.slint";
+import { Card, MacMismatchBanner } from "../components/cards.slint";
 
 export component NetworkEditorView inherits VerticalLayout {
     in-out property <bool> network-editor-visible;
@@ -11,13 +11,17 @@ export component NetworkEditorView inherits VerticalLayout {
     in-out property <string> edit-gateway;
     in-out property <string> edit-dns;
     in property <string> network-message;
+    in property <string> mac-mismatch-warning: "";
 
     callback close-network-editor-requested();
     callback system-network-requested();
     callback apply-network-requested(string, string, string, string);
+    callback open-self-service-requested();
+    callback import-clipboard-requested();
+    callback import-file-requested();
 
     vertical-stretch: 0;
-    spacing: 8px;
+    spacing: 6px;
 
     HorizontalLayout {
         height: 28px;
@@ -53,6 +57,51 @@ export component NetworkEditorView inherits VerticalLayout {
             vertical-alignment: center;
             overflow: elide;
         }
+    }
+
+    HorizontalLayout {
+        height: 26px;
+        spacing: 6px;
+
+        ActionButton {
+            horizontal-stretch: 1;
+            height: 26px;
+            kind: "secondary";
+            font-size: 11px;
+            text: "打开平台";
+            enabled: !root.network-busy;
+            clicked => {
+                root.open-self-service-requested();
+            }
+        }
+
+        ActionButton {
+            horizontal-stretch: 1;
+            height: 26px;
+            kind: "secondary";
+            font-size: 11px;
+            text: "剪贴板导入";
+            enabled: !root.network-busy;
+            clicked => {
+                root.import-clipboard-requested();
+            }
+        }
+
+        ActionButton {
+            horizontal-stretch: 1;
+            height: 26px;
+            kind: "secondary";
+            font-size: 11px;
+            text: "导入文件";
+            enabled: !root.network-busy;
+            clicked => {
+                root.import-file-requested();
+            }
+        }
+    }
+
+    if root.mac-mismatch-warning != "" : MacMismatchBanner {
+        message: root.mac-mismatch-warning;
     }
 
     Card {

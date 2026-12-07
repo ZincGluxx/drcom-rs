@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton, InputField } from "../components/controls.slint";
-import { Card, FailureBanner } from "../components/cards.slint";
+import { BalancePill, Card, FailureBanner, MacMismatchBanner } from "../components/cards.slint";
 
 export component ConnectView inherits VerticalLayout {
     in property <string> connection-state;
@@ -12,6 +12,11 @@ export component ConnectView inherits VerticalLayout {
     in property <string> adapter-name;
     in property <string> ipv4-address;
     in property <bool> adapter-available: true;
+    in property <bool> balance-available: false;
+    in property <string> balance-display: "";
+    in property <string> balance-note: "";
+    in property <int> balance-status: 0;
+    in property <string> mac-mismatch-warning: "";
 
     in property <string> last-failure;
     in property <string> last-failure-source: "--";
@@ -89,7 +94,35 @@ export component ConnectView inherits VerticalLayout {
                     }
                 }
             }
+
+            if root.balance-available : HorizontalLayout {
+                spacing: 6px;
+
+                BalancePill {
+                    balance-display: root.balance-display;
+                    balance-status: root.balance-status;
+                    on-online-surface: root.online;
+                }
+
+                if root.balance-note != "" : Text {
+                    horizontal-stretch: 1;
+                    text: root.balance-note;
+                    color: Theme.muted-text;
+                    font-size: 10px;
+                    vertical-alignment: center;
+                    overflow: elide;
+                }
+
+                if root.balance-note == "" : Rectangle {
+                    horizontal-stretch: 1;
+                    background: transparent;
+                }
+            }
         }
+    }
+
+    if root.mac-mismatch-warning != "" : MacMismatchBanner {
+        message: root.mac-mismatch-warning;
     }
 
     // Conditional Compact Failure Banner

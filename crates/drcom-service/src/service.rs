@@ -28,6 +28,7 @@ use drcom_core::event_log;
 use drcom_core::ipv6_control;
 use drcom_core::page_status::{self, CampusPage};
 use drcom_core::preferences::{self, Preferences};
+use drcom_core::self_service::{self, BalanceRecord, BalanceReminder};
 use drcom_core::session::{LoginSession, SessionConfig, SessionError, SessionEvent, SessionPhase};
 use drcom_core::static_ipv4;
 use drcom_core::transport::{DEFAULT_LOCAL_PORT, DEFAULT_SERVER_PORT};
@@ -82,6 +83,16 @@ struct Shared {
     disable_ipv6: bool,
     /// True while an elevated IPv6 toggle command is running in the background.
     ipv6_busy: bool,
+    /// Imported campus self-service balance record.
+    balance: Option<BalanceRecord>,
+    /// Imported campus self-service registered MAC address.
+    registered_mac: Option<String>,
+    /// Last calendar `(year, month)` checked for balance rollover.
+    last_checked_ym: (u16, u8),
+    /// Prevents duplicate `Notification::ArrearsAlert` modals when a login
+    /// attempt already triggered a local balance arrears warning and the server
+    /// subsequently rejects the same click.
+    arrears_alerted_this_login: bool,
     /// Trimmed account name for the active session, used to build the
     /// post-login notice URL without exposing credentials in snapshots.
     active_username: String,
@@ -120,6 +131,10 @@ impl Default for Shared {
             open_portal_on_login: false,
             disable_ipv6: false,
             ipv6_busy: false,
+            balance: None,
+            registered_mac: None,
+            last_checked_ym: (0, 0),
+            arrears_alerted_this_login: false,
             active_username: String::new(),
             portal_opened_for_session: false,
             quitting: false,
@@ -335,6 +350,10 @@ impl Service {
             Command::SetDisableIpv6 { enabled } => {
                 CommandOutcome::Snapshot(self.set_disable_ipv6(enabled))
             }
+            Command::ImportSelfService {
+                raw_text,
+                open_editor,
+            } => CommandOutcome::Snapshot(self.import_self_service(raw_text, open_editor)),
             Command::DiagnosticsText => CommandOutcome::Text(self.diagnostics_report()),
             Command::Shutdown => CommandOutcome::Snapshot(self.shutdown()),
         }
@@ -347,11 +366,34 @@ impl Service {
         let mut check_auto_adapter = false;
         let mut need_waiting_status = false;
         let mut publish = false;
+        let mut balance_alert = None;
+        let mut prefs_to_save = None;
 
         {
             let mut shared = self.state();
             if shared.quitting {
                 return;
+            }
+            let cur_ym = event_log::local_year_month();
+            if cur_ym != shared.last_checked_ym {
+                shared.last_checked_ym = cur_ym;
+                if shared.balance.is_some() {
+                    publish = true;
+                }
+            }
+            if let Some(ref mut record) = shared.balance {
+                let (est, reminder) =
+                    self_service::evaluate_reminder(record, cur_ym.0, cur_ym.1, false);
+                if reminder == BalanceReminder::ZeroOnce {
+                    record.zero_reminded = true;
+                    let updated = record.clone();
+                    let prefs = shared.remembered.get_or_insert_with(Preferences::default);
+                    prefs.balance = Some(updated);
+                    prefs_to_save = Some(prefs.clone());
+                    balance_alert = text::balance_reminder_message(reminder, est)
+                        .map(|message| (message, PAY_URL.to_string()));
+                    publish = true;
+                }
             }
             // The hide-after-login delay runs off this one-second timer rather than
             // a second timer of its own.
@@ -388,12 +430,19 @@ impl Service {
             }
         }
 
+        if let Some(prefs) = prefs_to_save {
+            let _ = persist_preferences(&prefs);
+        }
+
         if let Some(note) = hide_note {
             if publish {
                 // Keep the final duration in the snapshot that announces the hide.
                 self.publish();
             }
             self.emit(Notification::HideToTray { note });
+            if let Some((message, pay_url)) = balance_alert {
+                self.emit(Notification::ArrearsAlert { message, pay_url });
+            }
             return;
         }
 
@@ -407,6 +456,12 @@ impl Service {
                     }
                 });
                 if let Some(prefs) = auto_start {
+                    if publish {
+                        self.publish();
+                    }
+                    if let Some((message, pay_url)) = balance_alert {
+                        self.emit(Notification::ArrearsAlert { message, pay_url });
+                    }
                     self.login(prefs.username, prefs.password, prefs.auto_reconnect);
                     return;
                 }
@@ -434,6 +489,9 @@ impl Service {
         if publish {
             self.publish();
         }
+        if let Some((message, pay_url)) = balance_alert {
+            self.emit(Notification::ArrearsAlert { message, pay_url });
+        }
     }
 }
 
@@ -458,6 +516,9 @@ impl Service {
                     shared.minimize_to_tray = prefs.minimize_to_tray;
                     shared.open_portal_on_login = prefs.open_portal_on_login;
                     shared.disable_ipv6 = prefs.disable_ipv6;
+                    shared.balance = prefs.balance.clone();
+                    shared.registered_mac = prefs.registered_mac.clone();
+                    shared.last_checked_ym = event_log::local_year_month();
                     shared.config_status = if prefs.username.is_empty() {
                         None
                     } else {
@@ -486,8 +547,11 @@ impl Service {
                         shared.minimize_to_tray = prefs.minimize_to_tray;
                         shared.open_portal_on_login = prefs.open_portal_on_login;
                         shared.disable_ipv6 = prefs.disable_ipv6;
+                        shared.balance = prefs.balance.clone();
+                        shared.registered_mac = prefs.registered_mac.clone();
                         shared.remembered = Some(prefs);
                     }
+                    shared.last_checked_ym = event_log::local_year_month();
                     shared.config_status = Some(format!(
                         "凭据未读取：{error}；可手动登录，解锁密钥环后重新保存"
                     ));
@@ -572,6 +636,10 @@ impl Service {
         self.with_state(|shared| match selected {
             Some(found) => {
                 shared.adapter_view = adapter_view(&found);
+                shared.adapter_view.mac_mismatch_warning = text::mac_mismatch_warning(
+                    shared.registered_mac.as_deref(),
+                    &shared.adapter_view,
+                );
                 shared.status_detail =
                     note.unwrap_or_else(|| "网络已就绪，填写账号密码后即可连接".to_string());
             }
@@ -610,6 +678,43 @@ impl Service {
                 return self.publish_snapshot();
             }
             StartState::Ready => {}
+        }
+        let (login_balance_alert, prefs_to_save) = self.with_state(|shared| {
+            shared.arrears_alerted_this_login = false;
+            if username.trim().is_empty() || password.is_empty() {
+                return (None, None);
+            }
+            let cur_ym = event_log::local_year_month();
+            let Some(ref mut record) = shared.balance else {
+                return (None, None);
+            };
+            let (est, reminder) = self_service::evaluate_reminder(record, cur_ym.0, cur_ym.1, true);
+            match reminder {
+                BalanceReminder::None => (None, None),
+                BalanceReminder::ZeroOnce => {
+                    record.zero_reminded = true;
+                    shared.arrears_alerted_this_login = true;
+                    let updated = record.clone();
+                    let prefs = shared.remembered.get_or_insert_with(Preferences::default);
+                    prefs.balance = Some(updated);
+                    let save = prefs.clone();
+                    let alert = text::balance_reminder_message(reminder, est)
+                        .map(|message| (message, PAY_URL.to_string()));
+                    (alert, Some(save))
+                }
+                BalanceReminder::EveryLoginArrears => {
+                    shared.arrears_alerted_this_login = true;
+                    let alert = text::balance_reminder_message(reminder, est)
+                        .map(|message| (message, PAY_URL.to_string()));
+                    (alert, None)
+                }
+            }
+        });
+        if let Some(prefs) = prefs_to_save {
+            let _ = persist_preferences(&prefs);
+        }
+        if let Some((message, pay_url)) = login_balance_alert {
+            self.emit(Notification::ArrearsAlert { message, pay_url });
         }
         let adapters = adapter::candidates_for(self.inner.settings.first_server_or_env());
         let physical_statuses = if adapters.is_empty() {
@@ -691,6 +796,8 @@ impl Service {
         let active_username = trimmed_username.to_string();
         let initial_snapshot = self.with_state(|shared| {
             shared.adapter_view = adapter_view(&found);
+            shared.adapter_view.mac_mismatch_warning =
+                text::mac_mismatch_warning(shared.registered_mac.as_deref(), &shared.adapter_view);
             shared.stop = Some(Arc::clone(&stop));
             shared.reconnect_allowed = Arc::clone(&reconnect_allowed);
             shared.connected_since = None;
@@ -809,7 +916,13 @@ impl Service {
     fn on_event(&self, event: SessionEvent) {
         match event {
             SessionEvent::AdapterSelected(found) => {
-                self.with_state(|shared| shared.adapter_view = adapter_view(&found));
+                self.with_state(|shared| {
+                    shared.adapter_view = adapter_view(&found);
+                    shared.adapter_view.mac_mismatch_warning = text::mac_mismatch_warning(
+                        shared.registered_mac.as_deref(),
+                        &shared.adapter_view,
+                    );
+                });
                 self.publish();
             }
             SessionEvent::Phase(phase) => match phase {
@@ -927,7 +1040,8 @@ impl Service {
         }
         event_log::record(&format!("会话结束：{detail}"));
 
-        let exit_ready = self.with_state(|shared| {
+        let (exit_ready, already_alerted) = self.with_state(|shared| {
+            let already_alerted = shared.arrears_alerted_this_login;
             shared.stop = None;
             shared.connected_since = None;
             shared.hide_at = None;
@@ -943,7 +1057,7 @@ impl Service {
             shared.tooltip = detail.clone();
             shared.connection_state = "未连接".to_string();
             shared.status_detail = detail;
-            if shared.quitting
+            let exit_ready = if shared.quitting
                 && !shared.exit_ready_sent
                 && !shared.editor.busy
                 && !shared.ipv6_busy
@@ -952,10 +1066,11 @@ impl Service {
                 true
             } else {
                 false
-            }
+            };
+            (exit_ready, already_alerted)
         });
         self.publish();
-        if let Some((message, pay_url)) = arrears_alert {
+        if !already_alerted && let Some((message, pay_url)) = arrears_alert {
             self.emit(Notification::ArrearsAlert { message, pay_url });
         }
         if exit_ready {
@@ -1178,6 +1293,20 @@ impl Service {
         disable_ipv6: bool,
     ) -> Snapshot {
         let password_cleared = password.is_empty();
+        let (existing_balance, existing_mac) = self.with_state(|shared| {
+            (
+                shared
+                    .balance
+                    .clone()
+                    .or_else(|| shared.remembered.as_ref().and_then(|p| p.balance.clone())),
+                shared.registered_mac.clone().or_else(|| {
+                    shared
+                        .remembered
+                        .as_ref()
+                        .and_then(|p| p.registered_mac.clone())
+                }),
+            )
+        });
         let prefs = Preferences {
             username: username.trim().to_string(),
             password,
@@ -1187,6 +1316,8 @@ impl Service {
             minimize_to_tray,
             open_portal_on_login,
             disable_ipv6,
+            balance: existing_balance,
+            registered_mac: existing_mac,
         };
         let mut saved = false;
         let result = (|| -> Result<(), String> {
@@ -1253,12 +1384,28 @@ impl Service {
         open_portal_on_login: bool,
         disable_ipv6: bool,
     ) -> Snapshot {
+        let (existing_balance, existing_mac) = self.with_state(|shared| {
+            (
+                shared
+                    .balance
+                    .clone()
+                    .or_else(|| shared.remembered.as_ref().and_then(|p| p.balance.clone())),
+                shared.registered_mac.clone().or_else(|| {
+                    shared
+                        .remembered
+                        .as_ref()
+                        .and_then(|p| p.registered_mac.clone())
+                }),
+            )
+        });
         let prefs = text::cleared_password_preferences(
             username.trim().to_string(),
             auto_reconnect,
             minimize_to_tray,
             open_portal_on_login,
             disable_ipv6,
+            existing_balance,
+            existing_mac,
         );
         let saved = if test_preferences_override().is_some() {
             true
@@ -1453,12 +1600,133 @@ impl Service {
     fn persist_disable_ipv6(&self, enabled: bool) -> Result<(), String> {
         let mut prefs = self.with_state(|shared| shared.remembered.clone().unwrap_or_default());
         prefs.disable_ipv6 = enabled;
-        if test_preferences_override().is_none() {
-            let path = preferences::path().map_err(|e| e.to_string())?;
-            preferences::save(&path, &prefs).map_err(|e| e.to_string())?;
-        }
+        persist_preferences(&prefs)?;
         self.with_state(|shared| shared.remembered = Some(prefs));
         Ok(())
+    }
+
+    fn import_self_service(&self, raw_text: String, open_editor: bool) -> Snapshot {
+        let parsed = match self_service::parse(&raw_text) {
+            Ok(info) => info,
+            Err(error) => {
+                self.with_state(|shared| {
+                    shared.status_detail = error.clone();
+                    shared.editor.message = error;
+                });
+                return self.publish_snapshot();
+            }
+        };
+
+        let cur_ym = event_log::local_year_month();
+        let route_adapter = text::select_route_adapter(&self.inner.settings);
+
+        let (prefs_to_save, fill_username, balance_alert, imported_summary) =
+            self.with_state(|shared| {
+                if let Some(mac) = &parsed.mac {
+                    shared.registered_mac = Some(mac.clone());
+                }
+                if let Some(base_balance) = parsed.balance {
+                    shared.balance = Some(BalanceRecord {
+                        base_balance,
+                        recorded_year: cur_ym.0,
+                        recorded_month: cur_ym.1,
+                        zero_reminded: false,
+                    });
+                }
+                shared.last_checked_ym = cur_ym;
+
+                if let Some(found) = &route_adapter {
+                    shared.adapter_view = adapter_view(found);
+                    if shared.edit_adapter.is_none() && !shared.editor.busy {
+                        shared.edit_adapter = Some(found.clone());
+                        shared.editor.adapter_name = found.friendly_name.clone();
+                    }
+                }
+                shared.adapter_view.mac_mismatch_warning = text::mac_mismatch_warning(
+                    shared.registered_mac.as_deref(),
+                    &shared.adapter_view,
+                );
+
+                if !shared.editor.busy {
+                    if let Some(ip) = &parsed.ipv4 {
+                        shared.editor.ip = ip.clone();
+                    }
+                    if let Some(mask) = &parsed.mask {
+                        shared.editor.mask = mask.clone();
+                    }
+                    if let Some(gateway) = &parsed.gateway {
+                        shared.editor.gateway = gateway.clone();
+                    }
+                    if let Some(dns) = &parsed.primary_dns {
+                        shared.editor.dns = dns.clone();
+                    }
+                    if open_editor {
+                        shared.editor.visible = true;
+                    }
+                }
+
+                let mut reminder_alert = None;
+                if let Some(ref mut record) = shared.balance {
+                    let (est, reminder) =
+                        self_service::evaluate_reminder(record, cur_ym.0, cur_ym.1, true);
+                    if reminder == BalanceReminder::ZeroOnce {
+                        record.zero_reminded = true;
+                    }
+                    reminder_alert = text::balance_reminder_message(reminder, est)
+                        .map(|message| (message, PAY_URL.to_string()));
+                }
+
+                let prefs = shared.remembered.get_or_insert_with(Preferences::default);
+                prefs.balance = shared.balance.clone();
+                prefs.registered_mac = shared.registered_mac.clone();
+                let save_prefs = prefs.clone();
+
+                let mac_note = if !shared.adapter_view.mac_mismatch_warning.is_empty() {
+                    shared.adapter_view.mac_mismatch_warning.clone()
+                } else if parsed.mac.is_some() && shared.adapter_view.available {
+                    "MAC 与当前物理网卡一致".to_string()
+                } else {
+                    String::new()
+                };
+
+                let mut summary_parts = vec!["已导入自助服务平台信息".to_string()];
+                if !mac_note.is_empty() {
+                    summary_parts.push(mac_note);
+                }
+                let summary = summary_parts.join("；");
+                if !shared.editor.busy {
+                    shared.editor.message = if parsed.ipv4.is_some()
+                        || parsed.mask.is_some()
+                        || parsed.gateway.is_some()
+                        || parsed.primary_dns.is_some()
+                    {
+                        format!("{summary}；请确认静态 IP 后点击保存应用")
+                    } else {
+                        summary.clone()
+                    };
+                }
+                shared.status_detail = summary.clone();
+
+                (save_prefs, parsed.username.clone(), reminder_alert, summary)
+            });
+
+        if let Err(err) = persist_preferences(&prefs_to_save) {
+            event_log::record(&format!("导入自助服务信息后保存配置失败：{err}"));
+            self.with_state(|shared| {
+                shared.status_detail = format!("{imported_summary}（配置未持久化：{err}）");
+            });
+        } else {
+            event_log::record(&imported_summary);
+        }
+
+        let snapshot = self.publish_snapshot();
+        if let Some(username) = fill_username {
+            self.emit(Notification::FillUsername { username });
+        }
+        if let Some((message, pay_url)) = balance_alert {
+            self.emit(Notification::ArrearsAlert { message, pay_url });
+        }
+        snapshot
     }
 
     fn shutdown(&self) -> Snapshot {
@@ -1789,6 +2057,10 @@ fn set_session_failure_in_state(
 /// The current snapshot, built from the shared state and the immutable settings.
 fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
     let prefs = shared.remembered.clone().unwrap_or_default();
+    let (cur_y, cur_m) = event_log::local_year_month();
+    let mut adapter = shared.adapter_view.clone();
+    adapter.mac_mismatch_warning =
+        text::mac_mismatch_warning(shared.registered_mac.as_deref(), &adapter);
     let phase = match shared.connection_state.as_str() {
         "已连接" => ConnectionPhase::Connected,
         "连接中" => ConnectionPhase::Connecting,
@@ -1826,13 +2098,22 @@ fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
             start_with_windows: shared.autostart,
             config_status: shared.config_status.clone(),
         },
-        adapter: shared.adapter_view.clone(),
+        adapter,
         failure: shared.failure.clone(),
         probe: shared.probe.clone(),
         network_editor: shared.editor.clone(),
         campus_page: shared.campus_page_status.clone(),
         tooltip: shared.tooltip.clone(),
+        balance: text::balance_view(shared.balance.as_ref(), cur_y, cur_m),
     }
+}
+
+fn persist_preferences(prefs: &Preferences) -> Result<(), String> {
+    if test_preferences_override().is_some() {
+        return Ok(());
+    }
+    let path = preferences::path().map_err(|e| e.to_string())?;
+    preferences::save(&path, prefs).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -2576,5 +2857,243 @@ mod tests {
         if ipv6_control::is_supported() {
             assert_eq!(snap.connection.detail, "请先下线后再切换 IPv6 状态");
         }
+    }
+
+    #[test]
+    fn import_self_service_fills_editor_emits_username_and_survives_settings_saves() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        received.lock().unwrap().clear();
+
+        let sample = "电子信箱\ttestuser@mails.jlu.edu.cn\n\
+                      网卡物理地址\tAA:BB:CC:DD:EE:FF\n\
+                      帐户余额\t160\n\
+                      IP地址\t10.0.0.9\n\
+                      网关地址\t10.0.0.1\n\
+                      子网掩码\t255.255.255.0\n\
+                      首选DNS\t10.10.10.10\n\
+                      备用DNS\t202.98.18.3\n";
+        let snap = match service.execute(Command::ImportSelfService {
+            raw_text: sample.to_string(),
+            open_editor: true,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
+        };
+        assert!(snap.network_editor.visible);
+        assert_eq!(snap.network_editor.ip, "10.0.0.9");
+        assert_eq!(snap.network_editor.mask, "255.255.255.0");
+        assert_eq!(snap.network_editor.gateway, "10.0.0.1");
+        assert_eq!(snap.network_editor.dns, "10.10.10.10");
+        assert!(snap.balance.available);
+        assert_eq!(snap.balance.estimated_yuan, 160);
+        assert_eq!(snap.balance.status, 1);
+
+        let notifications = received.lock().unwrap().clone();
+        assert!(notifications.iter().any(|n| matches!(
+            n,
+            Notification::FillUsername { username } if username == "testuser"
+        )));
+        assert!(
+            !notifications
+                .iter()
+                .any(|n| matches!(n, Notification::ArrearsAlert { .. }))
+        );
+
+        // SaveSettings and ClearSavedPassword must preserve balance & registered_mac.
+        let saved = match service.execute(Command::SaveSettings {
+            username: "testuser".into(),
+            password: "secret".into(),
+            auto_login: false,
+            auto_reconnect: true,
+            autostart: false,
+            minimize_to_tray: true,
+            open_portal_on_login: false,
+            disable_ipv6: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("SaveSettings must return snapshot"),
+        };
+        assert!(saved.balance.available);
+        assert_eq!(saved.balance.estimated_yuan, 160);
+
+        let cleared = match service.execute(Command::ClearSavedPassword {
+            username: "testuser".into(),
+            auto_reconnect: false,
+            minimize_to_tray: true,
+            open_portal_on_login: false,
+            disable_ipv6: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("ClearSavedPassword must return snapshot"),
+        };
+        assert!(cleared.balance.available);
+        assert_eq!(cleared.balance.estimated_yuan, 160);
+        assert_eq!(
+            service.with_state(|s| s.registered_mac.clone()).as_deref(),
+            Some("AA:BB:CC:DD:EE:FF")
+        );
+
+        // Invalid import updates error message without wiping existing balance.
+        let bad = match service.execute(Command::ImportSelfService {
+            raw_text: "not valid self-service text".into(),
+            open_editor: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
+        };
+        assert!(!bad.network_editor.message.is_empty());
+        assert_eq!(bad.connection.detail, bad.network_editor.message);
+        assert!(bad.balance.available);
+    }
+
+    #[test]
+    fn zero_balance_reminds_once_and_arrears_balance_reminds_every_login_without_duplicate() {
+        use drcom_core::login_response::LoginFailure;
+
+        let service = service_with_preferences(Some(default_prefs()), None);
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        received.lock().unwrap().clear();
+
+        // Importing 0 balance fires ZeroOnce immediately, then never repeats on tick.
+        let snap = match service.execute(Command::ImportSelfService {
+            raw_text: "帐户余额\t0".into(),
+            open_editor: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
+        };
+        assert_eq!(snap.balance.status, 2);
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1
+        );
+        received.lock().unwrap().clear();
+        service.tick();
+        assert!(
+            !received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| matches!(n, Notification::ArrearsAlert { .. }))
+        );
+
+        // Importing -20 balance fires EveryLoginArrears immediately and on every login click.
+        let snap = match service.execute(Command::ImportSelfService {
+            raw_text: "帐户余额\t-20".into(),
+            open_editor: false,
+        }) {
+            CommandOutcome::Snapshot(s) => s,
+            CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
+        };
+        assert_eq!(snap.balance.status, 3);
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1
+        );
+
+        // First login click triggers ArrearsAlert and suppresses duplicate server rejection modal.
+        received.lock().unwrap().clear();
+        service.execute(Command::Login {
+            username: "testuser".into(),
+            password: "secret".into(),
+            auto_reconnect: false,
+        });
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1
+        );
+        service.finish(
+            Err(SessionError::Rejected(LoginFailure {
+                code: 5,
+                ip: None,
+                mac: None,
+                message: None,
+            })),
+            Duration::from_millis(50),
+        );
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1,
+            "server rejection for the same login click must not pop a second modal"
+        );
+
+        // Second login click clears the flag and alerts again.
+        received.lock().unwrap().clear();
+        service.execute(Command::Login {
+            username: "testuser".into(),
+            password: "secret".into(),
+            auto_reconnect: false,
+        });
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn tick_emits_zero_once_when_unreminded_zero_balance_is_loaded() {
+        let (cur_y, cur_m) = event_log::local_year_month();
+        let prefs = Preferences {
+            balance: Some(BalanceRecord {
+                base_balance: 0,
+                recorded_year: cur_y,
+                recorded_month: cur_m,
+                zero_reminded: false,
+            }),
+            ..Default::default()
+        };
+        let service = service_with_preferences(Some(prefs), None);
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        received.lock().unwrap().clear();
+
+        service.tick();
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ArrearsAlert { .. }))
+                .count(),
+            1
+        );
+
+        received.lock().unwrap().clear();
+        service.tick();
+        assert!(
+            !received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| matches!(n, Notification::ArrearsAlert { .. }))
+        );
     }
 }

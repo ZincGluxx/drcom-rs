@@ -108,7 +108,7 @@ fn trimmed_message(bytes: &[u8]) -> &[u8] {
 }
 
 #[cfg(windows)]
-fn decode_simplified_chinese(bytes: &[u8]) -> String {
+pub(crate) fn decode_simplified_chinese(bytes: &[u8]) -> String {
     use windows_sys::Win32::Globalization::MultiByteToWideChar;
 
     /// Code page 936. Spelled out instead of using `CP_ACP` so the conversion
@@ -154,7 +154,7 @@ fn decode_simplified_chinese(bytes: &[u8]) -> String {
 }
 
 #[cfg(unix)]
-fn decode_simplified_chinese(bytes: &[u8]) -> String {
+pub(crate) fn decode_simplified_chinese(bytes: &[u8]) -> String {
     // Ported from origin/linux:src/login_response.rs (9735565). Decode the
     // wire's GBK even on non-Chinese hosts; malformed bytes are replacement
     // characters, not a platform-dependent locale or an unbounded conversion.
@@ -165,7 +165,7 @@ fn decode_simplified_chinese(bytes: &[u8]) -> String {
 }
 
 #[cfg(not(any(windows, unix)))]
-fn decode_simplified_chinese(bytes: &[u8]) -> String {
+pub(crate) fn decode_simplified_chinese(bytes: &[u8]) -> String {
     String::from_utf8_lossy(bytes).into_owned()
 }
 

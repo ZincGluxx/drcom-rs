@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use drcom_core::event_log;
 use drcom_service::{
-    Command, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL, ProbeKind, Service,
-    Snapshot,
+    Command, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL, ProbeKind,
+    SELF_SERVICE_INFO_URL, Service, Snapshot,
 };
 use slint::ComponentHandle;
 
@@ -54,6 +54,8 @@ pub struct Backend {
     /// Set when an urgent alert (such as arrears) needs a tray-hidden window
     /// to be opened and brought to the foreground.
     wake_requested: Arc<AtomicBool>,
+    /// Guards against spawning overlapping OS file-picker dialogs.
+    file_picker_open: Arc<AtomicBool>,
 }
 
 impl Clone for Backend {
@@ -66,6 +68,7 @@ impl Clone for Backend {
             pending_arrears: Arc::clone(&self.pending_arrears),
             release_requested: Arc::clone(&self.release_requested),
             wake_requested: Arc::clone(&self.wake_requested),
+            file_picker_open: Arc::clone(&self.file_picker_open),
         }
     }
 }
@@ -81,6 +84,7 @@ impl Backend {
             pending_arrears: Arc::new(Mutex::new(None)),
             release_requested: Arc::new(AtomicBool::new(false)),
             wake_requested: Arc::new(AtomicBool::new(false)),
+            file_picker_open: Arc::new(AtomicBool::new(false)),
         };
         backend.subscribe();
         backend
@@ -135,6 +139,11 @@ impl Backend {
                         let _ = window.show();
                     } else {
                         wake_requested.store(true, Ordering::Relaxed);
+                    }
+                }
+                Notification::FillUsername { username } => {
+                    if let Some(window) = upgrade(&ui) {
+                        apply_fill_username(&window, &username);
                     }
                 }
                 Notification::ExitReady => {
@@ -264,6 +273,13 @@ impl Backend {
         }
     }
 
+    fn set_import_feedback(&self, text: &str) {
+        if let Some(window) = self.ui() {
+            window.set_status_detail(text.into());
+            window.set_network_message(text.into());
+        }
+    }
+
     /// Wires the window callbacks to service commands. Every callback runs on the
     /// Slint thread, which is the thread `Service::execute` is called on, as in
     /// the old in-process glue.
@@ -310,6 +326,70 @@ impl Backend {
         let close_editor = self.clone();
         window.on_close_network_editor_requested(move || {
             close_editor.service.execute(Command::CloseNetworkEditor);
+        });
+
+        let open_self_service = self.clone();
+        window.on_open_self_service_requested(move || {
+            if let Err(error) = platform::open_url(SELF_SERVICE_INFO_URL) {
+                let message = format!("无法打开自助服务页面：{error}");
+                event_log::record(&message);
+                open_self_service.set_import_feedback(&message);
+            }
+        });
+
+        let import_clipboard = self.clone();
+        window.on_import_clipboard_requested(move || match platform::paste() {
+            Ok(raw_text) => {
+                import_clipboard
+                    .service
+                    .execute(Command::ImportSelfService {
+                        raw_text,
+                        open_editor: true,
+                    });
+            }
+            Err(error) => {
+                let message = format!("读取剪贴板失败：{error}");
+                event_log::record(&message);
+                import_clipboard.set_import_feedback(&message);
+            }
+        });
+
+        let import_file = self.clone();
+        window.on_import_file_requested(move || {
+            if import_file
+                .file_picker_open
+                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+                .is_err()
+            {
+                return;
+            }
+            let backend = import_file.clone();
+            std::thread::spawn(move || {
+                struct PickerGuard(Arc<AtomicBool>);
+                impl Drop for PickerGuard {
+                    fn drop(&mut self) {
+                        self.0.store(false, Ordering::Release);
+                    }
+                }
+                let _guard = PickerGuard(Arc::clone(&backend.file_picker_open));
+                let picked = platform::pick_self_service_file();
+                drop(_guard);
+                let _ = slint::invoke_from_event_loop(move || match picked {
+                    Ok(Some(bytes)) => {
+                        let raw_text = drcom_core::self_service::decode_bytes(&bytes);
+                        backend.service.execute(Command::ImportSelfService {
+                            raw_text,
+                            open_editor: true,
+                        });
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        let message = format!("读取文件失败：{error}");
+                        event_log::record(&message);
+                        backend.set_import_feedback(&message);
+                    }
+                });
+            });
         });
 
         let system = self.clone();
@@ -508,6 +588,12 @@ fn seed_form(window: &AppWindow, seed: &FormSeed) {
     }
 }
 
+fn apply_fill_username(window: &AppWindow, username: &str) {
+    set_str_if_changed(window.get_username(), username, |value| {
+        window.set_username(value);
+    });
+}
+
 fn apply_arrears_dialog(window: &AppWindow, message: &str, pay_url: &str) {
     set_str_if_changed(window.get_arrears_message(), message, |value| {
         window.set_arrears_message(value);
@@ -600,6 +686,27 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
     set_str_if_changed(window.get_ipv6(), &adapter.ipv6, |value| {
         window.set_ipv6(value);
     });
+    set_str_if_changed(
+        window.get_mac_mismatch_warning(),
+        &adapter.mac_mismatch_warning,
+        |value| window.set_mac_mismatch_warning(value),
+    );
+
+    let balance = &snapshot.balance;
+    set_bool_if_changed(window.get_balance_available(), balance.available, |value| {
+        window.set_balance_available(value)
+    });
+    set_str_if_changed(window.get_balance_display(), &balance.display, |value| {
+        window.set_balance_display(value);
+    });
+    set_str_if_changed(window.get_balance_note(), &balance.note, |value| {
+        window.set_balance_note(value);
+    });
+    set_i32_if_changed(
+        window.get_balance_status(),
+        i32::from(balance.status),
+        |value| window.set_balance_status(value),
+    );
 
     let failure = &snapshot.failure;
     set_str_if_changed(window.get_last_failure(), &failure.message, |value| {
@@ -945,5 +1052,47 @@ mod tests {
             "当前账号已欠费停机（错误码 5）。"
         );
         assert_eq!(window.get_arrears_pay_url().as_str(), PAY_URL);
+    }
+
+    #[test]
+    fn apply_snapshot_syncs_balance_and_mac_mismatch_warning() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().expect("headless Slint component");
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.balance.available = true;
+        snapshot.balance.estimated_yuan = 80;
+        snapshot.balance.display = "预计余额 80 元".to_string();
+        snapshot.balance.note = "记录于 2026-10（100 元），按每月 20 元估算".to_string();
+        snapshot.balance.status = 1;
+        snapshot.adapter.mac_mismatch_warning =
+            "当前网卡 MAC（AA:BB:CC:DD:EE:FF）与自助平台登记 MAC（11:22:33:44:55:66）不一致"
+                .to_string();
+
+        apply_snapshot(&window, &snapshot);
+
+        assert!(window.get_balance_available());
+        assert_eq!(window.get_balance_display().as_str(), "预计余额 80 元");
+        assert_eq!(
+            window.get_balance_note().as_str(),
+            "记录于 2026-10（100 元），按每月 20 元估算"
+        );
+        assert_eq!(window.get_balance_status(), 1);
+        assert_eq!(
+            window.get_mac_mismatch_warning().as_str(),
+            "当前网卡 MAC（AA:BB:CC:DD:EE:FF）与自助平台登记 MAC（11:22:33:44:55:66）不一致"
+        );
+    }
+
+    #[test]
+    fn fill_username_updates_username_without_touching_password() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().expect("headless Slint component");
+        window.set_username("old-user".into());
+        window.set_password("existing-secret".into());
+
+        apply_fill_username(&window, "synthetic-user");
+
+        assert_eq!(window.get_username().as_str(), "synthetic-user");
+        assert_eq!(window.get_password().as_str(), "existing-secret");
     }
 }

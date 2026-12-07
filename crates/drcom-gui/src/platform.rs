@@ -36,6 +36,191 @@ pub fn copy(text: &str) -> io::Result<()> {
     }
 }
 
+/// Read plain text from the system clipboard for importing self-service info.
+pub fn paste() -> io::Result<String> {
+    #[cfg(windows)]
+    {
+        clipboard_win::get_clipboard_string().map_err(io::Error::other)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        read_stdout(Command::new("/usr/bin/pbpaste"))
+    }
+    #[cfg(target_os = "linux")]
+    {
+        if std::env::var_os("WAYLAND_DISPLAY").is_some() {
+            let mut command = Command::new("wl-paste");
+            command.arg("--no-newline");
+            if let Ok(text) = read_stdout(command) {
+                return Ok(text);
+            }
+        }
+        let mut command = Command::new("xclip");
+        command.args(["-selection", "clipboard", "-o"]);
+        if let Ok(text) = read_stdout(command) {
+            return Ok(text);
+        }
+        let mut command = Command::new("xsel");
+        command.args(["--clipboard", "--output"]);
+        read_stdout(command).map_err(|_| {
+            io::Error::other(
+                "无法读取剪贴板：Wayland 请安装 wl-clipboard，X11 请安装 xclip 或 xsel；也可使用「导入文件」",
+            )
+        })
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "当前平台不支持读取剪贴板",
+        ))
+    }
+}
+
+#[cfg(unix)]
+fn read_stdout(mut command: Command) -> io::Result<String> {
+    use std::process::Stdio;
+    let output = command
+        .stdin(Stdio::null())
+        .stderr(Stdio::null())
+        .output()?;
+    if output.status.success() {
+        Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+    } else {
+        Err(io::Error::other("剪贴板工具执行失败"))
+    }
+}
+
+/// Prompt the user to choose a saved self-service HTML/text file and read its raw bytes.
+pub fn pick_self_service_file() -> io::Result<Option<Vec<u8>>> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        use std::process::Stdio;
+
+        const SCRIPT: &str = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; \
+            Add-Type -AssemblyName System.Windows.Forms; \
+            $d = New-Object System.Windows.Forms.OpenFileDialog; \
+            $d.Title = '选择校园网自助服务页面文件'; \
+            $d.Filter = 'HTML / 文本文件 (*.html;*.htm;*.php;*.txt)|*.html;*.htm;*.php;*.txt|所有文件 (*.*)|*.*'; \
+            if ($d.ShowDialog() -eq [System.Windows.Forms.DialogResult]::OK) { \
+                [Console]::Out.Write($d.FileName) \
+            }";
+
+        let output = Command::new("powershell.exe")
+            .args(["-NoProfile", "-STA", "-Command", SCRIPT])
+            .creation_flags(0x08000000)
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+            return Err(io::Error::other(if detail.is_empty() {
+                "打开文件选择框失败".to_string()
+            } else {
+                format!("打开文件选择框失败：{detail}")
+            }));
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() {
+            return Ok(None);
+        }
+        std::fs::read(path).map(Some)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        use std::process::Stdio;
+
+        let output = Command::new("/usr/bin/osascript")
+            .args([
+                "-e",
+                "POSIX path of (choose file with prompt \"选择校园网自助服务页面文件\")",
+            ])
+            .stdin(Stdio::null())
+            .output()?;
+        if !output.status.success() {
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            if stderr.contains("-128") || stderr.contains("User canceled") {
+                return Ok(None);
+            }
+            let detail = stderr.trim();
+            return Err(io::Error::other(if detail.is_empty() {
+                "打开文件选择框失败".to_string()
+            } else {
+                format!("打开文件选择框失败：{detail}")
+            }));
+        }
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() {
+            return Ok(None);
+        }
+        std::fs::read(path).map(Some)
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::process::Stdio;
+
+        match Command::new("zenity")
+            .args([
+                "--file-selection",
+                "--title=选择校园网自助服务页面文件",
+                "--file-filter=网页或文本文件 | *.html *.htm *.php *.txt",
+                "--file-filter=所有文件 | *",
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(output) => return read_picked_file_output(output),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+
+        match Command::new("kdialog")
+            .args([
+                "--title",
+                "选择校园网自助服务页面文件",
+                "--getopenfilename",
+                ".",
+                "*.html *.htm *.php *.txt|网页或文本文件",
+            ])
+            .stdin(Stdio::null())
+            .output()
+        {
+            Ok(output) => read_picked_file_output(output),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => Err(io::Error::other(
+                "未找到文件选择对话框工具（请安装 zenity 或 kdialog），或直接使用「剪贴板导入」",
+            )),
+            Err(error) => Err(error),
+        }
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "当前平台不支持选择文件",
+        ))
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn read_picked_file_output(output: std::process::Output) -> io::Result<Option<Vec<u8>>> {
+    if output.status.success() {
+        let path = String::from_utf8_lossy(&output.stdout).trim().to_string();
+        if path.is_empty() {
+            return Ok(None);
+        }
+        std::fs::read(path).map(Some)
+    } else if output.status.code() == Some(1) {
+        Ok(None)
+    } else {
+        let detail = String::from_utf8_lossy(&output.stderr).trim().to_string();
+        Err(io::Error::other(if detail.is_empty() {
+            "打开文件选择框失败".to_string()
+        } else {
+            format!("打开文件选择框失败：{detail}")
+        }))
+    }
+}
+
 #[cfg(unix)]
 fn pipe_text(mut command: Command, text: &str) -> io::Result<()> {
     use std::io::Write;
