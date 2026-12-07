@@ -1068,14 +1068,14 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drcom-cli"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "drcom-core",
 ]
 
 [[package]]
 name = "drcom-core"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "base64",
  "encoding_rs",
@@ -1089,7 +1089,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-daemon"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "drcom-ipc",
  "drcom-service",
@@ -1098,7 +1098,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-gui"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "clipboard-win",
  "drcom-core",
@@ -1113,7 +1113,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-ipc"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "drcom-service",
  "serde",
@@ -1122,7 +1122,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-service"
-version = "1.2.1"
+version = "1.3.0"
 dependencies = [
  "drcom-core",
  "serde",
