@@ -130,7 +130,13 @@ fn main() -> Result<(), slint::PlatformError> {
             // Something hid the window and the one-second timer has not picked
             // the request up yet: honour it now, or the window would be taken
             // away again right after being put on screen.
-            if backend.take_release_request() {
+            if backend.take_full_repaint() {
+                // A minimized window cannot be trusted to repaint completely:
+                // niri and Hyprland ignore the minimize request, and the
+                // software renderer then presents a stale, half-painted
+                // surface. Rebuild instead of unminimizing.
+                release();
+            } else if backend.take_release_request() {
                 release();
             } else if let Some(on_screen) = slot
                 .borrow()
@@ -165,12 +171,8 @@ fn main() -> Result<(), slint::PlatformError> {
                             .with_winit_window(|native| native.drag_window());
                     }
                 });
-                let weak = built.as_weak();
-                built.on_minimize_window_requested(move || {
-                    if let Some(window) = weak.upgrade() {
-                        window.window().set_minimized(true);
-                    }
-                });
+                let minimize_backend = Rc::clone(&backend);
+                built.on_minimize_window_requested(move || minimize_backend.minimize());
             }
 
             // Slint's default response to the close button is to hide the window.
@@ -252,6 +254,9 @@ fn main() -> Result<(), slint::PlatformError> {
         open();
         if start_hidden && let Some(window) = window.borrow().as_ref() {
             window.window().set_minimized(true);
+            // The first real open must build a fresh window rather than
+            // restoring this minimized surface.
+            backend.request_full_repaint();
         }
     }
     slint::run_event_loop_until_quit()

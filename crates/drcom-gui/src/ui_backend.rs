@@ -51,6 +51,11 @@ pub struct Backend {
     /// loop owns the component and therefore the release itself; a notification
     /// from a session thread can only record that the release is due.
     release_requested: Arc<AtomicBool>,
+    /// Set when a window was minimized (or started hidden): a minimized
+    /// software-rendered window can come back with stale pixels under
+    /// compositors that do not implement the minimize request, so reopening
+    /// must build a fresh component instead of unminimizing the old one.
+    repaint_requested: Arc<AtomicBool>,
     /// Set when an urgent alert (such as arrears) needs a tray-hidden window
     /// to be opened and brought to the foreground.
     wake_requested: Arc<AtomicBool>,
@@ -71,6 +76,7 @@ impl Clone for Backend {
             last_tooltip: Arc::clone(&self.last_tooltip),
             pending_arrears: Arc::clone(&self.pending_arrears),
             release_requested: Arc::clone(&self.release_requested),
+            repaint_requested: Arc::clone(&self.repaint_requested),
             wake_requested: Arc::clone(&self.wake_requested),
             file_picker_open: Arc::clone(&self.file_picker_open),
             webview_import_open: Arc::clone(&self.webview_import_open),
@@ -89,6 +95,7 @@ impl Backend {
             last_tooltip: Arc::new(Mutex::new(None)),
             pending_arrears: Arc::new(Mutex::new(None)),
             release_requested: Arc::new(AtomicBool::new(false)),
+            repaint_requested: Arc::new(AtomicBool::new(false)),
             wake_requested: Arc::new(AtomicBool::new(false)),
             file_picker_open: Arc::new(AtomicBool::new(false)),
             webview_import_open: Arc::new(AtomicBool::new(false)),
@@ -196,6 +203,19 @@ impl Backend {
         upgrade(&self.ui)
     }
 
+    /// Marks that the next open must build a fresh window. Called whenever the
+    /// window is minimized: Wayland compositors such as niri and Hyprland do
+    /// not implement minimization the way X11 does, and the software renderer's
+    /// damage tracking otherwise leaves a half-painted surface behind.
+    pub fn request_full_repaint(&self) {
+        self.repaint_requested.store(true, Ordering::Relaxed);
+    }
+
+    /// Takes the pending "rebuild the window on the next open" request.
+    pub fn take_full_repaint(&self) -> bool {
+        self.repaint_requested.swap(false, Ordering::Relaxed)
+    }
+
     /// Takes the pending "send the window to the tray" request, if any. Whoever
     /// takes it is responsible for hiding and releasing the component.
     pub fn take_release_request(&self) -> bool {
@@ -255,6 +275,24 @@ impl Backend {
             event_log::record("关闭窗口：按设置直接退出");
         }
         minimize
+    }
+
+    /// Handles the title bar's minimize button.
+    ///
+    /// Linux hides the window instead of asking the compositor to minimize it:
+    /// niri and Hyprland ignore `xdg_toplevel.set_minimized`, which left the
+    /// minimize and close buttons looking dead. With a tray the icon brings the
+    /// window back; without one, launching the program again rebuilds it.
+    pub fn minimize(&self) {
+        self.request_full_repaint();
+        if cfg!(target_os = "linux") {
+            event_log::record("最小化窗口：收到后台");
+            self.hide_to_tray("已最小化到后台");
+            return;
+        }
+        if let Some(window) = self.ui() {
+            window.window().set_minimized(true);
+        }
     }
 
     /// Asks the service to log out and shut down. The event loop is not quit here:
@@ -903,11 +941,15 @@ fn request_hide_to_tray(
     release_requested: &AtomicBool,
     note: &str,
 ) {
-    // Unix keeps a Dock/taskbar entry: Wayland cannot reliably hide/re-show a
-    // native window, GNOME may have no tray, and Finder reopening an existing
-    // macOS app does not spawn a duplicate executable for the socket guard.
-    // Keep the OS window restorable rather than touching winit's private delegate.
-    if cfg!(unix) || tray.upgrade().is_none() {
+    // Linux always hides: niri and Hyprland ignore the minimize request outright,
+    // which made the window's own close/minimize buttons look dead, and they have
+    // no taskbar entry to return to anyway. With a tray the icon brings the window
+    // back; without one, launching the program again rebuilds it (single instance).
+    // Windows hides only when a tray exists, since its taskbar entry is the normal
+    // way back. macOS always minimizes: Finder reopens the running app instead of
+    // spawning a duplicate for the socket guard, so the Dock entry is reliable.
+    let hide_into_tray = cfg!(target_os = "linux") || (cfg!(windows) && tray.upgrade().is_some());
+    if !hide_into_tray {
         if let Some(window) = upgrade(ui) {
             window.window().set_minimized(true);
         }

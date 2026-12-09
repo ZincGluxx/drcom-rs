@@ -4,7 +4,7 @@ DrCom Campus / drcom-rs v1.5.1 — Linux client-side title bar fix
 - **Linux: self-drawn (client-side) title bar**:
   - The Linux GUI no longer relies on the compositor for window decorations. It draws its own 34 px title bar with the app icon, title, live connection state, and minimize/close buttons.
   - Drag anywhere on the title bar to move the window. Works on both Wayland (`xdg_toplevel.move`) and X11, and fixes compositors that draw no server-side decoration (for example Hyprland), where the v1.5.0 window had no title bar and could only be moved with a compositor shortcut.
-  - The close button follows the existing **「关闭到托盘」** policy: with it on the window is tucked away, with it off the client logs out first and then exits. The minimize button sends the window to the taskbar/dock.
+  - The close button follows the existing **「关闭到托盘」** policy: with it on the window is hidden and its render target released, with it off the client logs out first and then exits. The minimize button does the same, because niri and Hyprland ignore the native minimize request and would otherwise leave both buttons looking dead. With a tray icon the window comes back from the tray; without one, launching the program again rebuilds it. A hidden or minimized window is always rebuilt on reopen, so the software renderer can no longer come back with a half-painted frame.
   - The old in-app header is merged into the title bar, so the window stays at the compact 360×410 used by v1.5.0 and the content area keeps its full height.
 - **Windows and macOS are unchanged**: both keep their native title bars and layouts; only the Linux window chrome differs.
 - Everything else is identical to v1.5.0 (WebView self-service import, connection handling, package layout).
