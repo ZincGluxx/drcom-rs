@@ -171,9 +171,12 @@ fn main() -> Result<(), slint::PlatformError> {
                             .with_winit_window(|native| native.drag_window());
                     }
                 });
-                let minimize_backend = Rc::clone(&backend);
-                built.on_minimize_window_requested(move || minimize_backend.minimize());
             }
+            // Registered on every platform so the callback (and `minimize`) is
+            // not dead code off Linux; the button itself only exists in the
+            // Linux title bar.
+            let minimize_backend = Rc::clone(&backend);
+            built.on_minimize_window_requested(move || minimize_backend.minimize());
 
             // Slint's default response to the close button is to hide the window.
             // That is only half of what "关闭到托盘" means, so the decision is taken
