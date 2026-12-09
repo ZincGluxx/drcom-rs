@@ -153,6 +153,25 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             };
             built.global::<Theme>().set_scheme_override(scheme_override);
+            built.set_custom_chrome(cfg!(target_os = "linux"));
+            #[cfg(target_os = "linux")]
+            {
+                use slint::winit_030::WinitWindowAccessor;
+                let weak = built.as_weak();
+                built.on_drag_window_requested(move || {
+                    if let Some(window) = weak.upgrade() {
+                        let _ = window
+                            .window()
+                            .with_winit_window(|native| native.drag_window());
+                    }
+                });
+                let weak = built.as_weak();
+                built.on_minimize_window_requested(move || {
+                    if let Some(window) = weak.upgrade() {
+                        window.window().set_minimized(true);
+                    }
+                });
+            }
 
             // Slint's default response to the close button is to hide the window.
             // That is only half of what "关闭到托盘" means, so the decision is taken
@@ -271,6 +290,15 @@ mod theme_tests {
             (other, one)
         };
         (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn custom_chrome_is_opt_in_and_can_be_enabled() {
+        i_slint_backend_testing::init_no_event_loop();
+        let app = AppWindow::new().expect("headless Slint component");
+        assert!(!app.get_custom_chrome());
+        app.set_custom_chrome(true);
+        assert!(app.get_custom_chrome());
     }
 
     #[test]

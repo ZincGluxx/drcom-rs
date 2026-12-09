@@ -37,6 +37,10 @@ export component AppWindow inherits Window {
     min-height: 410px;
     max-width: 360px;
     max-height: 410px;
+    in property <bool> custom-chrome: false;
+    no-frame: root.custom-chrome;
+    callback drag-window-requested();
+    callback minimize-window-requested();
     in-out property <string> ui-font-family;
     in-out property <bool> tray-available: true;
     default-font-family: ui-font-family;
@@ -133,11 +137,57 @@ export component AppWindow inherits Window {
     callback dismiss-arrears-dialog-requested();
 
     VerticalLayout {
-        padding-top: 8px;
+        padding-top: root.custom-chrome ? 0px : 8px;
         spacing: 6px;
 
+        if root.custom-chrome : HorizontalLayout {
+            height: 34px;
+            padding-left: 10px;
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                background: transparent;
+                TouchArea {
+                    pointer-event(event) => {
+                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
+                            root.drag-window-requested();
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    Image { width: 20px; height: 20px; source: @image-url("../assets/icon-32.png"); }
+                    Text {
+                        horizontal-stretch: 1;
+                        text: "DrCom 校园网助手";
+                        color: Theme.heading-text;
+                        vertical-alignment: center;
+                        font-size: 12px;
+                        overflow: elide;
+                    }
+                    StatusPill { connection-phase: root.connection-phase; text: root.connection-state; }
+                }
+            }
+            Rectangle {
+                width: 34px;
+                background: minimize-touch.has-hover ? Theme.control-hover : transparent;
+                accessible-role: button;
+                accessible-label: "最小化";
+                minimize-touch := TouchArea { clicked => { root.minimize-window-requested(); } }
+                Text { text: "−"; color: Theme.heading-text; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+            }
+            Rectangle {
+                width: 34px;
+                background: close-touch.has-hover ? Theme.danger-soft : transparent;
+                accessible-role: button;
+                accessible-label: "关闭";
+                close-touch := TouchArea { clicked => { root.close(); } }
+                Text { text: "×"; color: Theme.heading-text; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
+            }
+        }
+
         // Top Header
-        HorizontalLayout {
+        if !root.custom-chrome : HorizontalLayout {
             padding-left: 10px;
             padding-right: 10px;
             height: 26px;
