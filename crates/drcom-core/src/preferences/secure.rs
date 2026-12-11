@@ -182,28 +182,38 @@ fn native_store(path: &Path) -> io::Result<Box<dyn Store>> {
         "preferences:{}",
         URL_SAFE_NO_PAD.encode(absolute.as_os_str().as_encoded_bytes())
     );
-    // Construct the concrete builder, not Entry::new's default: keyring's
-    // no-feature default is an in-memory mock that would falsely report success.
+    use keyring_core::api::CredentialStoreApi;
+    // Construct on every attempt: a transient initialization failure must not
+    // poison all future accesses, nor change another component's global store.
     #[cfg(target_os = "macos")]
-    let builder = keyring::macos::default_credential_builder();
+    let store = apple_native_keyring_store::keychain::Store::new().map_err(keyring_error)?;
     #[cfg(target_os = "linux")]
-    let builder = keyring::secret_service::default_credential_builder();
-    let credential = builder
-        .build(None, "DrComCampusRust", &user)
-        .map_err(keyring_error)?;
-    Ok(Box::new(NativeStore(keyring::Entry::new_with_credential(
-        credential,
-    ))))
+    let store = zbus_secret_service_keyring_store::Store::new().map_err(keyring_error)?;
+    #[cfg(target_os = "macos")]
+    let entry = store.build("DrComCampusRust", &user, None);
+    // keyring 3.6.3 build(None) used target=default as a search attribute.
+    // Omitting it in keyring 4 would match (and overwrite/delete) other targets.
+    #[cfg(target_os = "linux")]
+    let entry = store.build("DrComCampusRust", &user, Some(&linux_modifiers()));
+    Ok(Box::new(NativeStore(entry.map_err(keyring_error)?)))
+}
+
+#[cfg(target_os = "linux")]
+fn linux_modifiers() -> std::collections::HashMap<&'static str, &'static str> {
+    std::collections::HashMap::from([("target", "default")])
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-struct NativeStore(keyring::Entry);
+struct NativeStore(keyring_core::Entry);
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
-fn keyring_error(error: keyring::Error) -> io::Error {
+fn keyring_error(error: keyring_core::Error) -> io::Error {
     // Do not format arbitrary backend errors: BadEncoding and Ambiguous may
     // contain credential bytes/objects. Give actionable, non-secret diagnostics.
-    let kind = if matches!(error, keyring::Error::NoStorageAccess(_)) {
+    let kind = if matches!(
+        error,
+        keyring_core::Error::NoStorageAccess(_) | keyring_core::Error::NoDefaultStore
+    ) {
         io::ErrorKind::PermissionDenied
     } else {
         io::ErrorKind::Other
@@ -220,7 +230,7 @@ impl Store for NativeStore {
     fn get(&self) -> io::Result<Option<String>> {
         match self.0.get_password() {
             Ok(value) => Ok(Some(value)),
-            Err(keyring::Error::NoEntry) => Ok(None),
+            Err(keyring_core::Error::NoEntry) => Ok(None),
             Err(error) => Err(keyring_error(error)),
         }
     }
@@ -229,7 +239,7 @@ impl Store for NativeStore {
     }
     fn delete(&self) -> io::Result<()> {
         match self.0.delete_credential() {
-            Ok(()) | Err(keyring::Error::NoEntry) => Ok(()),
+            Ok(()) | Err(keyring_core::Error::NoEntry) => Ok(()),
             Err(error) => Err(keyring_error(error)),
         }
     }
@@ -298,6 +308,21 @@ mod tests {
             ))
             .join("preferences.dat")
     }
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_uses_legacy_default_target_not_global_search() {
+        let modifiers = linux_modifiers();
+        assert_eq!(modifiers.len(), 1);
+        assert_eq!(modifiers.get("target"), Some(&"default"));
+    }
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn keyring_errors_do_not_expose_secret_bytes() {
+        let error = keyring_error(keyring_core::Error::BadEncoding(b"sensitive".to_vec()));
+        assert!(!error.to_string().contains("sensitive"));
+    }
+
     #[test]
     fn roundtrip_separates_password_and_preserves_defaults() {
         let path = temporary();

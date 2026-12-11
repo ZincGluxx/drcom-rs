@@ -113,9 +113,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // can only ask for the release on the next turn of the event loop.
     let release_window_later: Rc<dyn Fn()> = {
         let release = Rc::clone(&release_window);
+        let backend = Rc::clone(&backend);
         Rc::new(move || {
             let release = Rc::clone(&release);
-            slint::Timer::single_shot(Duration::ZERO, move || release());
+            let backend = Rc::clone(&backend);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                // A tray activation may already have consumed the request and
+                // rebuilt the window. Never release that replacement.
+                if backend.take_release_request() {
+                    release();
+                }
+            });
         })
     };
 
@@ -125,7 +133,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let slot = Rc::clone(&window);
         let release = Rc::clone(&release_window);
         let release_after_close = Rc::clone(&release_window_later);
-        let tray_unavailable = tray.is_none();
+        let release_to_tray = platform::can_release_to_tray(tray.is_some());
         Rc::new(move || {
             // Something hid the window and the one-second timer has not picked
             // the request up yet: honour it now, or the window would be taken
@@ -164,7 +172,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let release = Rc::clone(&release_after_close);
             built.window().on_close_requested(move || {
                 if closing.close_to_tray() {
-                    if cfg!(unix) || tray_unavailable {
+                    if !release_to_tray {
                         slint::CloseRequestResponse::KeepWindowShown
                     } else {
                         release();
@@ -227,9 +235,8 @@ fn main() -> Result<(), slint::PlatformError> {
         .any(|arg| matches!(arg.as_str(), "--tray" | "--silent" | "--background" | "-s"))
         || matches!(std::env::var("DRCOM_START_HIDDEN").as_deref(), Ok("1"))
         || std::env::var("DRCOM_SILENT").is_ok_and(|value| !value.is_empty() && value != "0");
-    // Unix retains a native Dock/taskbar window so activation does not depend on
-    // a new executable launch (Finder may send AppKit Reopen instead).
-    if !start_hidden || tray.is_none() || cfg!(unix) {
+    // Keep the same restorable entry for silent start as for close-to-background.
+    if !start_hidden || !platform::can_release_to_tray(tray.is_some()) {
         open();
         if start_hidden && let Some(window) = window.borrow().as_ref() {
             window.window().set_minimized(true);

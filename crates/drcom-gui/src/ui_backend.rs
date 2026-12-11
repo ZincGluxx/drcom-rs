@@ -169,7 +169,7 @@ impl Backend {
     pub fn bind(&self, window: &AppWindow) {
         self.publish(window);
         window.set_ui_font_family(platform::font_family().into());
-        window.set_tray_available(self.tray.upgrade().is_some());
+        window.set_tray_available(platform::can_release_to_tray(self.tray.upgrade().is_some()));
         window.set_self_service_busy(self.webview_import_open.load(Ordering::Acquire));
 
         // The form seed is the one source of a saved password, and it is applied
@@ -249,8 +249,13 @@ impl Backend {
         self.service
             .execute(Command::SetMinimizeToTray { enabled: minimize });
         if minimize {
-            event_log::record("关闭窗口：按设置最小化到托盘");
-            self.hide_to_tray("已最小化到托盘");
+            let note = if platform::can_release_to_tray(self.tray.upgrade().is_some()) {
+                "已最小化到托盘"
+            } else {
+                "已最小化到后台"
+            };
+            event_log::record(&format!("关闭窗口：{note}"));
+            self.hide_to_tray(note);
         } else {
             event_log::record("关闭窗口：按设置直接退出");
         }
@@ -311,6 +316,9 @@ impl Backend {
         window.on_disconnect_requested(move || {
             disconnect.service.execute(Command::Logout);
         });
+
+        let quit = self.clone();
+        window.on_quit_requested(move || quit.quit());
 
         let refresh = self.clone();
         window.on_refresh_requested(move || {
@@ -903,17 +911,13 @@ fn request_hide_to_tray(
     release_requested: &AtomicBool,
     note: &str,
 ) {
-    // Unix keeps a Dock/taskbar entry: Wayland cannot reliably hide/re-show a
-    // native window, GNOME may have no tray, and Finder reopening an existing
-    // macOS app does not spawn a duplicate executable for the socket guard.
-    // Keep the OS window restorable rather than touching winit's private delegate.
-    if cfg!(unix) || tray.upgrade().is_none() {
+    set_tray_tooltip_cached(tray, last_tooltip, note);
+    if !platform::can_release_to_tray(tray.upgrade().is_some()) {
         if let Some(window) = upgrade(ui) {
             window.window().set_minimized(true);
         }
         return;
     }
-    set_tray_tooltip_cached(tray, last_tooltip, note);
     // Hiding alone leaves a window whose renderer still believes its buffer holds
     // a full frame; `main.rs` releases the component on the next timer tick (or
     // immediately on the next open) so the next window starts from a fresh render
@@ -1170,7 +1174,7 @@ mod tests {
         backend.bind(&window);
         assert!(!window.get_self_service_busy());
 
-        backend.quit();
+        window.invoke_quit_requested();
         assert!(backend.webview_cancel.load(Ordering::Acquire));
     }
 }

@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
 import { Card } from "../components/cards.slint";
 
-export component ArrearsDialog inherits Rectangle {
+export component ArrearsDialog inherits FocusScope {
     in property <string> arrears-message;
     in property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
     in property <int> balance-status: 0;
@@ -13,10 +13,28 @@ export component ArrearsDialog inherits Rectangle {
     callback dismiss-requested();
     callback open-pay-url-requested();
 
-    background: #00000080;
+    Rectangle { background: #00000080; }
 
     TouchArea {
         // Block pointer events behind the modal backdrop.
+    }
+
+    // Focus the safe default, and keep both Tab directions in the overlay.
+    init => { close-button.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismiss-requested();
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            if close-button.has-focus {
+                pay-button.focus();
+            } else {
+                close-button.focus();
+            }
+            return accept;
+        }
+        return reject;
     }
 
     Card {
@@ -73,7 +91,7 @@ export component ArrearsDialog inherits Rectangle {
                 padding-top: 2px;
                 spacing: 8px;
 
-                ActionButton {
+                close-button := ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
                     kind: "secondary";
@@ -84,7 +102,7 @@ export component ArrearsDialog inherits Rectangle {
                     }
                 }
 
-                ActionButton {
+                pay-button := ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
                     kind: "primary";

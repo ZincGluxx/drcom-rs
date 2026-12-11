@@ -540,19 +540,25 @@ fn windows_portal_browsers() -> Vec<std::path::PathBuf> {
     }
     if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
         candidates.push(local.join(r"Google\Chrome\Application\chrome.exe"));
+        candidates.push(local.join(r"Chromium\Application\chrome.exe"));
+    }
+    for root in &roots {
+        candidates.push(root.join(r"Chromium\Application\chrome.exe"));
     }
     candidates
 }
 
 #[cfg(target_os = "macos")]
 fn macos_portal_browsers() -> Vec<std::path::PathBuf> {
-    let mut candidates = vec![
-        std::path::PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-        std::path::PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-    ];
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        candidates.push(home.join("Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
-        candidates.push(home.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+    use std::path::PathBuf;
+
+    let user_apps = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
+    let system_apps = PathBuf::from("/Applications");
+    let mut candidates = Vec::new();
+    for browser in ["Microsoft Edge", "Google Chrome", "Chromium"] {
+        for root in std::iter::once(&system_apps).chain(user_apps.as_ref()) {
+            candidates.push(root.join(format!("{browser}.app/Contents/MacOS/{browser}")));
+        }
     }
     candidates
 }
@@ -670,8 +676,23 @@ pub fn font_family() -> &'static str {
     }
 }
 
-/// Reused from the Linux branch. No watcher (e.g. stock GNOME) must not mean
-/// an inaccessible hidden window. The caller minimizes to the dock instead.
+/// A tray icon can present status even on platforms where the window must be
+/// kept alive for native activation. Only release the window when the tray is
+/// present and there is a reliable way to reopen it.
+pub fn can_release_to_tray(has_tray: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    let can_reopen = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
+        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
+        && !matches!(std::env::var("XDG_SESSION_TYPE").as_deref(), Ok("wayland"));
+    // Finder sends Reopen to a running application rather than starting a
+    // second process. Retain the native window so the Dock can restore it.
+    #[cfg(not(target_os = "linux"))]
+    let can_reopen = cfg!(windows);
+    has_tray && can_reopen
+}
+
+/// A watcher alone is not enough: a desktop must have an active host that
+/// will render the tray icon. If the check fails, keep the window restorable.
 pub fn tray_available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -679,31 +700,38 @@ pub fn tray_available() -> bool {
             .args([
                 "--user",
                 "--timeout=2",
-                "status",
+                "get-property",
                 "org.kde.StatusNotifierWatcher",
+                "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
             ])
             .output()
+            && output.status.success()
         {
-            return output.status.success();
+            return output.stdout.trim_ascii() == b"b true";
         }
-        if let Ok(output) = Command::new("gdbus")
+        Command::new("gdbus")
             .args([
                 "call",
                 "--session",
+                "--timeout",
+                "2",
                 "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.NameHasOwner",
                 "org.kde.StatusNotifierWatcher",
+                "--object-path",
+                "/StatusNotifierWatcher",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
             ])
             .output()
-        {
-            return output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("true");
-        }
+            .is_ok_and(|output| {
+                output.status.success() && output.stdout.trim_ascii() == b"(<true>,)"
+            })
     }
+    #[cfg(not(target_os = "linux"))]
     true
 }
 

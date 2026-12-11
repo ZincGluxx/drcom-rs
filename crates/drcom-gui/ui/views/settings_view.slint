@@ -24,6 +24,7 @@ export component SettingsView inherits VerticalLayout {
     callback clear-password-requested();
     callback network-settings-requested();
     callback system-network-requested();
+    callback quit-requested();
 
     vertical-stretch: 0;
     spacing: 7px;
@@ -170,6 +171,15 @@ export component SettingsView inherits VerticalLayout {
                     clicked => {
                         root.system-network-requested();
                     }
+                }
+
+                if !root.tray-available : ActionButton {
+                    horizontal-stretch: 1;
+                    height: 28px;
+                    kind: "secondary";
+                    font-size: 11.5px;
+                    text: "退出程序";
+                    clicked => { root.quit-requested(); }
                 }
             }
 

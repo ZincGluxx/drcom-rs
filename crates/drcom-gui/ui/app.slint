@@ -131,6 +131,12 @@ export component AppWindow inherits Window {
     callback disable-ipv6-toggled(bool);
     callback open-pay-url-requested();
     callback dismiss-arrears-dialog-requested();
+    callback quit-requested();
+
+    // The compact window shares one viewport. Never carry the scroll offset
+    // of a longer page into a different tab or into/out of the editor.
+    changed active-tab => { content.content-y = 0px; }
+    changed network-editor-visible => { content.content-y = 0px; }
 
     VerticalLayout {
         padding-top: 8px;
@@ -188,8 +194,10 @@ export component AppWindow inherits Window {
         }
 
         // Main Scrollable Content
-        ScrollView {
+        content := ScrollView {
             vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
 
             VerticalLayout {
                 padding-left: 10px;
@@ -290,6 +298,7 @@ export component AppWindow inherits Window {
                     disable-ipv6-toggled(v) => { root.disable-ipv6-toggled(v); }
                     save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     clear-password-requested() => { root.clear-password-requested(); }
+                    quit-requested() => { root.quit-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
                     system-network-requested() => { root.system-network-requested(); }
                 }

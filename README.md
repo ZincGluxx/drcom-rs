@@ -78,7 +78,16 @@ drcom-daemon --listen 127.0.0.1:47800 --no-auto-login
 需要 **Rust 1.98+**（edition 2024）与 **Python 3.11+**（打包脚本仅依赖标准库）；Linux 需安装 GTK3 / AppIndicator / D-Bus / X11 & Wayland 开发包（完整清单见 [packaging/BUILDING.md](packaging/BUILDING.md)）。
 
 ```bash
-# 编译 GUI、CLI 与 daemon 三个发布产物
+# 使用 --platform 一键编译（默认发布模式；支持 windows-x64 / macos-arm64 / macos-x64 / linux-x64 / linux-arm64 / host）
+python3 scripts/build.py --platform host
+
+# 编译并直接打包当前平台发行产物（输出到 dist/）
+python3 scripts/build.py --platform host --package
+
+# 对全部五个目标执行离线/锁定跨端类型检查（不可替代原生链接与真机运行）
+python3 scripts/build.py --platform all --check
+
+# 或直接使用原生 Cargo 命令
 cargo build --locked --release --workspace --bins
 
 # 运行格式、Lint 与全量测试
@@ -86,11 +95,11 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 
-# 使用脚本打包当前平台发行产物（输出到 dist/）
-python3 scripts/package.py package --target <target-triple> --bin-dir target/release
+# 单独打包已编译产物（支持 --platform 或 --target）
+python3 scripts/package.py package --platform windows-x64
 ```
 
-Windows 若需与 CI 一致内嵌静态 CRT，请在编译前设置 `RUSTFLAGS="-C target-feature=+crt-static"`。
+`scripts/build.py` 在编译 `windows-x64` 时默认注入与 CI 一致的 `RUSTFLAGS="-C target-feature=+crt-static"`（可通过 `--no-crt-static` 关闭）；跨系统原生链接仍需对应平台的工具链与系统库（或由 [原生 CI](.github/workflows/native.yml) 分发构建）。
 
 ## 📂 项目结构
 
@@ -101,7 +110,7 @@ drcom-rs/
 ├── drcom.ini.example          # 可选 INI 配置模板
 ├── install.sh                 # Linux 在线安装入口
 ├── packaging/                 # 桌面入口、本地安装脚本与构建说明
-├── scripts/package.py         # 全平台零外部依赖打包与校验工具
+├── scripts/                   # 全平台 --platform 编译（build.py）与打包校验（package.py）
 ├── docs/                      # 截图、平台差异、架构 / 前端 / IPC 文档
 └── crates/
     ├── drcom-core/            # Dr.COM 协议、会话、网卡、配置、凭据与网络探针

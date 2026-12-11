@@ -1179,8 +1179,9 @@ impl Service {
             self.set_status(reason);
             return self.publish_snapshot();
         }
-        let blocked = self
-            .with_state(|shared| shared.stop.is_some() || shared.quitting || shared.editor.busy);
+        let blocked = self.with_state(|shared| {
+            shared.stop.is_some() || shared.quitting || shared.editor.busy || shared.ipv6_busy
+        });
         if blocked {
             return self.snapshot();
         }
@@ -1235,7 +1236,7 @@ impl Service {
         };
         let (blocked, edit_adapter) = self.with_state(|shared| {
             (
-                shared.editor.busy || shared.stop.is_some() || shared.quitting,
+                shared.editor.busy || shared.ipv6_busy || shared.stop.is_some() || shared.quitting,
                 shared.edit_adapter.clone(),
             )
         });
@@ -1249,6 +1250,7 @@ impl Service {
         if !adapter::list().iter().any(|item| {
             item.interface_index == found.interface_index
                 && item.mac == found.mac
+                && item.stable_id == found.stable_id
                 && item.friendly_name == found.friendly_name
         }) {
             self.with_state(|shared| {
@@ -1256,14 +1258,31 @@ impl Service {
             });
             return self.publish_snapshot();
         }
-        self.with_state(|shared| {
+        let started = self.with_state(|shared| {
+            if shared.editor.busy
+                || shared.ipv6_busy
+                || shared.stop.is_some()
+                || shared.quitting
+                || shared.edit_adapter.as_ref().is_none_or(|current| {
+                    current.stable_id != found.stable_id
+                        || current.interface_index != found.interface_index
+                        || current.mac != found.mac
+                        || current.friendly_name != found.friendly_name
+                })
+            {
+                return false;
+            }
             shared.editor.busy = true;
             shared.editor.message = "等待管理员授权与应用结果…".to_string();
+            true
         });
+        if !started {
+            return self.snapshot();
+        }
         let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
-            let result = config.apply(&found.friendly_name);
+            let result = config.apply_to_adapter(&found);
             // Keep the busy flag raised until every visible field is final, so a
             // shutdown that races this thread can only observe "still applying".
             backend.refresh_adapter(None);
@@ -1534,18 +1553,30 @@ impl Service {
             return self.publish_snapshot();
         };
 
-        self.with_state(|shared| {
+        let started = self.with_state(|shared| {
+            if shared.quitting
+                || shared.ipv6_busy
+                || shared.editor.busy
+                || shared.stop.is_some()
+                || shared.disable_ipv6 == enabled
+            {
+                return false;
+            }
             shared.ipv6_busy = true;
             shared.status_detail = if enabled {
                 "正在禁用当前网卡 IPv6（等待系统授权）…".to_string()
             } else {
                 "正在恢复当前网卡 IPv6（等待系统授权）…".to_string()
             };
+            true
         });
+        if !started {
+            return self.snapshot();
+        }
         let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
-            let result = ipv6_control::apply(&found.friendly_name, enabled);
+            let result = ipv6_control::apply_to_adapter(&found, enabled);
             backend.refresh_adapter(None);
             match result {
                 Ok(()) => {

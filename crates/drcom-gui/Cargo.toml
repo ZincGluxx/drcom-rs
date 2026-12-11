@@ -13,7 +13,7 @@ name = "drcom-campus"
 path = "src/main.rs"
 
 [dependencies]
-slint = { version = "=1.17.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "system-tray"] }
+slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "system-tray"] }
 drcom-core = { path = "../drcom-core" }
 drcom-service = { path = "../drcom-service" }
 serde.workspace = true
@@ -29,7 +29,7 @@ base64.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
 
 [target.'cfg(windows)'.dependencies]
-clipboard-win = "5.4"
+clipboard-win = "5.5"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
@@ -38,13 +38,13 @@ libc = "0.2"
 # the desktop has no StatusNotifierWatcher. Explicit Linux backends are needed
 # because Slint's default features are disabled above.
 [target.'cfg(target_os = "linux")'.dependencies]
-slint = { version = "=1.17.1", default-features = false, features = ["backend-winit-x11", "backend-winit-wayland", "unstable-winit-030"] }
+slint = { version = "=1.19.1", default-features = false, features = ["backend-winit-x11", "backend-winit-wayland"] }
 
 [build-dependencies]
-slint-build = "=1.17.1"
+slint-build = "=1.19.1"
 
 [dev-dependencies]
 png = "0.18"
 # Thread-local headless backend: CI tests must run assertions rather than skip
 # on macOS (main-thread-only AppKit) or Linux runners without a display.
-i-slint-backend-testing = "=1.17.1"
+i-slint-backend-testing = "=1.19.1"

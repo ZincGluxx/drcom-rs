@@ -7,6 +7,8 @@ export component ActionButton inherits Rectangle {
     in property <length> font-size: 12px;
     in property <color> ghost-text-color: Theme.accent;
     callback clicked();
+    out property <bool> has-focus: focus-scope.has-focus;
+    forward-focus: focus-scope;
 
     height: 36px;
     border-radius: 9px;
@@ -33,7 +35,7 @@ export component ActionButton inherits Rectangle {
     border-width: root.kind == "secondary" || root.kind == "danger" ? 1px : (focus-scope.has-focus && root.enabled ? 1.5px : 0px);
     border-color: {
         if focus-scope.has-focus && root.enabled {
-            root.kind == "danger" ? Theme.danger-text : Theme.accent
+            root.kind == "primary" ? Theme.heading-text : (root.kind == "danger" ? Theme.danger-text : Theme.accent)
         } else if root.kind == "danger" {
             Theme.danger-border
         } else if root.kind == "secondary" {
@@ -186,10 +188,23 @@ export component InputField inherits VerticalLayout {
                     background: trailing-ta.pressed ? Theme.control-pressed : (trailing-ta.has-hover ? Theme.control-hover : transparent);
                     accessible-role: button;
                     accessible-label: root.trailing-text;
+                    border-width: trailing-focus.has-focus ? 1px : 0px;
+                    border-color: Theme.accent;
+
+                    trailing-focus := FocusScope {
+                        key-pressed(event) => {
+                            if event.text == Key.Return || event.text == " " {
+                                root.trailing-clicked();
+                                return accept;
+                            }
+                            return reject;
+                        }
+                    }
 
                     trailing-ta := TouchArea {
                         mouse-cursor: pointer;
                         clicked => {
+                            trailing-focus.focus();
                             root.trailing-clicked();
                         }
                     }
@@ -252,6 +267,8 @@ export component SwitchRow inherits Rectangle {
     min-height: root.subtitle != "" ? 42px : root.row-height;
     border-radius: 8px;
     background: row-ta.has-hover && root.enabled ? Theme.surface-subtle : transparent;
+    border-width: focus-scope.has-focus && root.enabled ? 1px : 0px;
+    border-color: Theme.accent;
     accessible-role: checkbox;
     accessible-label: root.title;
     accessible-checked: root.checked;
@@ -367,6 +384,21 @@ export component SegmentedTabs inherits Rectangle {
     height: 28px;
     border-radius: 8px;
     background: Theme.control-background;
+    forward-focus: tabs-focus;
+
+    // One Tab stop for the tab bar; Left/Right select the adjacent view.
+    tabs-focus := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.LeftArrow {
+                root.active-tab = Math.mod(root.active-tab + 2, 3);
+                return accept;
+            } else if event.text == Key.RightArrow {
+                root.active-tab = Math.mod(root.active-tab + 1, 3);
+                return accept;
+            }
+            return reject;
+        }
+    }
 
     HorizontalLayout {
         padding: 2px;
@@ -379,7 +411,9 @@ export component SegmentedTabs inherits Rectangle {
                 ? Theme.surface-background
                 : (tab-ta.has-hover ? Theme.control-hover : transparent);
             border-width: root.active-tab == idx ? 1px : 0px;
-            border-color: root.active-tab == idx ? Theme.surface-border : transparent;
+            border-color: root.active-tab == idx
+                ? (tabs-focus.has-focus ? Theme.accent : Theme.surface-border)
+                : transparent;
             accessible-role: tab;
             accessible-label: label;
 
@@ -389,6 +423,7 @@ export component SegmentedTabs inherits Rectangle {
                 mouse-cursor: pointer;
                 clicked => {
                     root.active-tab = idx;
+                    tabs-focus.focus();
                 }
             }
 

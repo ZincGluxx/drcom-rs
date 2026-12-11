@@ -4,12 +4,13 @@
 #[cfg(any(windows, test))]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::net::Ipv4Addr;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod network_manager;
 
-/// Whether this platform implements static IPv4 editing. Linux additionally
-/// requires nmcli at a trusted system location; macOS must hide/disable the UI.
-/// This does not claim permission to apply: UAC/polkit still authorizes changes.
+/// Whether this platform implements static IPv4 editing and has the required
+/// system utilities. This does not grant permission to change network settings.
 pub fn is_supported() -> bool {
     unsupported_reason().is_none()
 }
@@ -19,7 +20,9 @@ pub fn unsupported_reason() -> Option<&'static str> {
     return None;
     #[cfg(target_os = "linux")]
     return network_manager::unavailable_reason();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return macos::unavailable_reason();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Some("当前平台不支持应用内静态 IPv4 设置；请在系统网络设置中配置")
 }
 
@@ -117,7 +120,22 @@ exit 0"#,
         )
     }
 
+    /// Apply only in response to an explicit action, using the captured physical adapter.
+    pub fn apply_to_adapter(&self, adapter: &crate::adapter::AdapterInfo) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return macos::apply(
+            macos::AdapterSelector::BsdDevice(&adapter.stable_id),
+            macos::Operation::Ipv4(self),
+        );
+        #[cfg(not(target_os = "macos"))]
+        self.apply(&adapter.friendly_name)
+    }
+
+    /// Apply by name. Prefer `apply_to_adapter` when the physical adapter is available.
     pub fn apply(&self, adapter_name: &str) -> Result<(), String> {
+        if adapter_name.trim().is_empty() || adapter_name.chars().any(char::is_control) {
+            return Err("网卡名称无效，未修改任何 IPv4 设置".into());
+        }
         #[cfg(windows)]
         {
             match crate::system::run_elevated_powershell(&self.script(adapter_name))? {
@@ -133,9 +151,15 @@ exit 0"#,
         {
             network_manager::apply(self, adapter_name)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
         {
-            let _ = adapter_name;
+            macos::apply(
+                macos::AdapterSelector::HardwarePortOrBsdDevice(adapter_name),
+                macos::Operation::Ipv4(self),
+            )
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
             Err(unsupported_reason()
                 .unwrap_or("当前平台不支持静态 IPv4 设置")
                 .into())

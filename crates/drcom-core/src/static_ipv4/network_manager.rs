@@ -55,8 +55,17 @@ fn modify_arguments(config: &Configuration, uuid: &str) -> Vec<String> {
     ]
 }
 
-pub(crate) fn activate_arguments(uuid: &str) -> Vec<String> {
-    vec!["connection".into(), "up".into(), "uuid".into(), uuid.into()]
+pub(crate) fn activate_arguments(uuid: &str, adapter: &str) -> Vec<String> {
+    // Keep activation on the selected interface even if this profile could
+    // also be activated on another adapter.
+    vec![
+        "connection".into(),
+        "up".into(),
+        "uuid".into(),
+        uuid.into(),
+        "ifname".into(),
+        adapter.into(),
+    ]
 }
 
 fn terse_fields(line: &str) -> Option<(String, String)> {
@@ -172,7 +181,9 @@ pub(crate) fn run_pkexec_nmcli(
 
 #[cfg(target_os = "linux")]
 pub(crate) fn active_uuid_for_device(executable: &Path, adapter: &str) -> Result<String, String> {
-    if adapter.is_empty() || adapter.chars().any(char::is_control) {
+    if !crate::adapter::command::valid_interface_name(adapter)
+        || adapter.chars().any(char::is_control)
+    {
         return Err("网卡名称无效，未修改任何连接".into());
     }
     let listing = run_nmcli(
@@ -198,7 +209,7 @@ pub(super) fn apply(config: &Configuration, adapter: &str) -> Result<(), String>
     let uuid = active_uuid_for_device(&executable, adapter)?;
     run_nmcli(&executable, &modify_arguments(config, &uuid))
         .map_err(|error| format!("静态 IPv4 连接配置未完成：{error}"))?;
-    run_nmcli(&executable, &activate_arguments(&uuid)).map_err(|error| {
+    run_nmcli(&executable, &activate_arguments(&uuid, adapter)).map_err(|error| {
         format!(
             "IPv4 配置已保存，但连接重新激活失败（可能短暂断网）；请在系统网络设置中检查：{error}"
         )
@@ -232,8 +243,8 @@ mod tests {
             ]
         );
         assert_eq!(
-            activate_arguments(UUID),
-            vec!["connection", "up", "uuid", UUID]
+            activate_arguments(UUID, "eth0"),
+            vec!["connection", "up", "uuid", UUID, "ifname", "eth0"]
         );
         assert!(!valid_uuid("--help"));
         assert!(!valid_uuid("'; touch /tmp/x"));

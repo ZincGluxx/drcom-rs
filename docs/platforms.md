@@ -11,13 +11,15 @@
 
 | 能力 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| GUI / CLI / daemon | x64 | Apple Silicon / Intel | x64 |
+| GUI / CLI / daemon | x64 | Apple Silicon / Intel | x64 / ARM64 |
 | 物理网卡 | IP Helper / GUID | hardware ports + getifaddrs / BSD 名 | iproute2 + sysfs 设备 / 接口名 |
 | 认证出口绑定 | IP_UNICAST_IF | IP_BOUND_IF | SO_BINDTODEVICE |
 | 凭据 | DPAPI | 登录 Keychain | Secret Service |
 | 下次登录自启 | HKCU Run | 用户 LaunchAgent | XDG autostart |
-| 静态 IPv4 编辑 | netsh + UAC | 打开系统网络设置 | NetworkManager / polkit |
-| 关闭到后台 | 托盘释放窗口 | 最小化保留 Dock 原生窗口 | 最小化保留任务栏/Dock |
+| 应用内 IPv4 / DNS | netsh + UAC | networksetup + 系统管理员授权 | NetworkManager / polkit |
+| IPv6 切换 | 网卡绑定 | 当前网卡对应服务：关闭 / 自动 | 当前网卡对应连接：关闭 / 自动 |
+| 关闭到后台 | 有托盘时释放窗口 | 保留 Dock 可恢复的最小化窗口 | X11 有托盘宿主时释放窗口；Wayland 或无托盘时最小化 |
+| 正常退出 | 托盘或设置（无托盘时） | 菜单栏图标或设置 | 托盘或设置（后台模式） |
 | 剪贴板 | Win32 | pbcopy | wl-copy / xclip / xsel |
 
 协议帧沿用已验证的校园部署，不因操作系统变更擅改协议字段。新的 macOS/Linux 环境仍需在具有合法账号的校园网内验证认证、长时保活、断网恢复和睡眠唤醒。
@@ -41,9 +43,9 @@ CLI 示例：
 '/Applications/DrCom Campus.app/Contents/MacOS/drcom-daemon' --help
 ```
 
-应用内静态 IP 编辑不支持 macOS，网络设置按钮打开系统网络设置；这是显式能力差异，不是假成功。
+“网络 → 修改配置”使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。IPv6 恢复是恢复自动模式，不等同于还原系统中之前手动配置的 IPv6 地址。
 
-关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制都走明确恢复路径。退出时建议使用应用菜单栏图标里的“退出程序”，它会先发下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**，需原生实机验收，强制结束后服务器可能等待心跳超时。此版本不替换或修改 winit 的内部 AppKit delegate。
+关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制走明确恢复路径。请使用设置或菜单栏图标里的“退出程序”先走下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**。此版本不替换或修改 winit 的内部 AppKit delegate。
 
 ## Linux
 
@@ -54,8 +56,8 @@ CLI 示例：
 - 必需枚举工具：iproute2（`ip`）、sysfs；物理接口需要 backing device，不把 VPN / loopback / bridge 冒充校园物理网卡。
 - GUI：GTK3、Ayatana AppIndicator、X11/Wayland、xkbcommon、D-Bus、libxdo、字体。推荐安装 `fonts-noto-cjk` 以显示中文。
 - 保存密码：有登录会话 D-Bus 和已解锁的 Secret Service（如 GNOME Keyring；KWallet 需兼容 Secret Service）。不可用时保存明确失败，不写明文。
-- 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`。
-- GNOME 默认没有托盘宿主也能打开窗口；可选 AppIndicator 扩展显示托盘。关闭到后台保留 Dock 可恢复入口，不依赖不存在的托盘。
+- 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit 与 `pkexec`；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`；文件导入对话框：`zenity` 或 `kdialog`。
+- X11 检测到已注册的托盘宿主时，关闭或静默启动可按 Windows 行为释放窗口。Wayland 或宿主不可用时保留任务栏/Dock 窗口作为恢复入口；GNOME 可安装 AppIndicator 扩展以显示状态图标。后台模式可通过设置中的“退出程序”安全下线。
 
 解压后安装：
 
@@ -84,6 +86,8 @@ getcap /absolute/path/to/drcom-campus
 
 旧分支可能在 `$XDG_DATA_HOME/drcom-campus/preferences.dat`（默认 `~/.local/share/drcom-campus/preferences.dat`）保存明文密码。
 新实现可读取用户名/非敏感选项，但**不会自动使用或导入旧明文密码**，会提示重新输入并安全保存；新位置是 `$XDG_CONFIG_HOME/DrComCampusRust`（默认 `~/.config/DrComCampusRust`）。旧文件不会擅自删除，请在确认新设置已安全保存后自行移除旧明文文件。旧 `~/.config/drcom-campus/drcom.ini` 仍被搜索。
+
+密钥环依赖升级后，客户端继续按旧版创建的 `target=default`、服务名及账号标识查找凭据，不跨目标盲目匹配。极早期没有 `target` 属性的旧密钥环条目不会自动读取；若提示已保存密码不存在，请重新输入并安全保存。旧条目不会自动删除，可在核实新凭据可用后通过系统密钥环管理器自行处理。
 
 ## 配置、状态与诊断
 

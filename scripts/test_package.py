@@ -213,6 +213,9 @@ class PackageTests(unittest.TestCase):
             self.assertIn("libc6 (>= 2.34)", control)
             self.assertIn("libdbus-1-3", control)
             self.assertIn("gnome-keyring | keepassxc", control)
+            self.assertIn("fonts-noto-cjk, zenity | kdialog", control)
+            self.assertIn("network-manager, pkexec | policykit-1", control)
+            self.assertIn("wl-clipboard, xclip | xsel", control)
             self.assertIn("libcap2-bin", control)
             for binary in package.BINS:
                 self.assertTrue((stage / "deb/usr/bin" / binary).is_file())
@@ -249,6 +252,14 @@ class PackageTests(unittest.TestCase):
     def test_missing_binary_fails(self):
         with self.assertRaises(FileNotFoundError):
             package.stage_binaries(self.root / "stage", self.binaries, "x86_64-unknown-linux-gnu")
+
+    def test_platform_alias_resolution(self):
+        self.assertEqual(package.resolve_target(platform_name="windows-x64"), "x86_64-pc-windows-msvc")
+        self.assertEqual(package.resolve_target(platform_name="macos-arm64"), "aarch64-apple-darwin")
+        self.assertEqual(package.resolve_target(platform_name="macos-x64"), "x86_64-apple-darwin")
+        self.assertEqual(package.resolve_target(platform_name="linux-x64"), "x86_64-unknown-linux-gnu")
+        self.assertEqual(package.resolve_target(platform_name="linux-arm64"), "aarch64-unknown-linux-gnu")
+        self.assertEqual(package.resolve_target(target="x86_64-pc-windows-msvc"), "x86_64-pc-windows-msvc")
 
 
 if __name__ == "__main__":
