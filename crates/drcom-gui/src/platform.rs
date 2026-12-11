@@ -676,19 +676,72 @@ pub fn font_family() -> &'static str {
     }
 }
 
-/// A tray icon can present status even on platforms where the window must be
-/// kept alive for native activation. Only release the window when the tray is
-/// present and there is a reliable way to reopen it.
-pub fn can_release_to_tray(has_tray: bool) -> bool {
+/// Returns whether a tray icon is exposed to the user as the primary
+/// background restore/quit control.
+///
+/// macOS keeps the Settings inline quit button and "关闭到后台" copy even when
+/// a menu bar item exists, so users never lose an obvious quit action if the
+/// status item is hidden by notch/menu-bar clutter.
+pub fn has_tray_ui(has_tray: bool) -> bool {
+    has_tray_ui_for(cfg!(target_os = "macos"), has_tray)
+}
+
+fn has_tray_ui_for(is_macos: bool, has_tray: bool) -> bool {
+    has_tray && !is_macos
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_wayland_env(wayland_display: Option<&str>, xdg_session_type: Option<&str>) -> bool {
+    wayland_display.is_some_and(|display| !display.is_empty())
+        || xdg_session_type.is_some_and(|session| session.eq_ignore_ascii_case("wayland"))
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let xdg_session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    is_wayland_env(wayland_display.as_deref(), xdg_session_type.as_deref())
+}
+
+/// Returns whether hiding the window to the tray or background should hide and
+/// release the Slint component rather than calling `set_minimized(true)`.
+///
+/// - Windows releases when a tray icon exists so single-instance/tray reopen
+///   builds a fresh render target.
+/// - macOS keeps the native minimized Dock window because Finder sends AppKit
+///   Reopen instead of launching a second executable.
+/// - Linux releases whenever a tray icon exists (on both X11 and Wayland) or
+///   under Wayland, because compositors such as niri and Hyprland ignore
+///   `set_minimized(true)` outright; users can restore via tray or single-instance
+///   relaunch, and quit via tray or Settings' inline quit button.
+pub fn can_release_window(has_tray: bool) -> bool {
     #[cfg(target_os = "linux")]
-    let can_reopen = std::env::var_os("DISPLAY").is_some_and(|display| !display.is_empty())
-        && std::env::var_os("WAYLAND_DISPLAY").is_none_or(|display| display.is_empty())
-        && !matches!(std::env::var("XDG_SESSION_TYPE").as_deref(), Ok("wayland"));
-    // Finder sends Reopen to a running application rather than starting a
-    // second process. Retain the native window so the Dock can restore it.
+    let is_wayland = is_wayland_session();
     #[cfg(not(target_os = "linux"))]
-    let can_reopen = cfg!(windows);
-    has_tray && can_reopen
+    let is_wayland = false;
+    can_release_window_for(
+        cfg!(windows),
+        cfg!(target_os = "linux"),
+        has_tray,
+        is_wayland,
+    )
+}
+
+fn can_release_window_for(
+    is_windows: bool,
+    is_linux: bool,
+    has_tray: bool,
+    is_wayland: bool,
+) -> bool {
+    if is_linux {
+        has_tray || is_wayland
+    } else if is_windows {
+        has_tray
+    } else {
+        // Finder sends Reopen to a running application rather than starting a
+        // second process. Retain the native window so the Dock can restore it.
+        false
+    }
 }
 
 /// A watcher alone is not enough: a desktop must have an active host that
@@ -887,5 +940,40 @@ mod tests {
         assert_eq!(preserved, "{\"custom\":true}");
 
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn wayland_detection_recognizes_wayland_display_and_session_type() {
+        use super::is_wayland_env;
+
+        assert!(is_wayland_env(Some("wayland-0"), Some("x11")));
+        assert!(is_wayland_env(None, Some("wayland")));
+        assert!(is_wayland_env(Some(""), Some("Wayland")));
+        assert!(!is_wayland_env(Some(""), Some("x11")));
+        assert!(!is_wayland_env(None, None));
+    }
+
+    #[test]
+    fn release_window_policy_preserves_hide_on_wayland_and_tray_platforms() {
+        use super::{can_release_window_for, has_tray_ui_for};
+
+        // Linux: release whenever tray is present (X11 or Wayland) or on Wayland without tray.
+        assert!(can_release_window_for(false, true, true, false));
+        assert!(can_release_window_for(false, true, true, true));
+        assert!(can_release_window_for(false, true, false, true));
+        assert!(!can_release_window_for(false, true, false, false));
+
+        // Windows: release only when tray is present.
+        assert!(can_release_window_for(true, false, true, false));
+        assert!(!can_release_window_for(true, false, false, false));
+
+        // macOS: keep native minimized Dock window even with menu bar item.
+        assert!(!can_release_window_for(false, false, true, false));
+        assert!(!can_release_window_for(false, false, false, false));
+
+        // Tray UI label/inline-quit exposure: Windows/Linux follow tray presence; macOS keeps inline quit.
+        assert!(has_tray_ui_for(false, true));
+        assert!(!has_tray_ui_for(false, false));
+        assert!(!has_tray_ui_for(true, true));
     }
 }

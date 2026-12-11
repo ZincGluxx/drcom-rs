@@ -18,7 +18,7 @@
 | 下次登录自启 | HKCU Run | 用户 LaunchAgent | XDG autostart |
 | 应用内 IPv4 / DNS | netsh + UAC | networksetup + 系统管理员授权 | NetworkManager / polkit |
 | IPv6 切换 | 网卡绑定 | 当前网卡对应服务：关闭 / 自动 | 当前网卡对应连接：关闭 / 自动 |
-| 关闭到后台 | 有托盘时释放窗口 | 保留 Dock 可恢复的最小化窗口 | X11 有托盘宿主时释放窗口；Wayland 或无托盘时最小化 |
+| 关闭到后台 | 有托盘时释放窗口 | 保留 Dock 可恢复的最小化窗口 | 有托盘宿主或 Wayland 时隐藏并释放窗口；X11 无托盘时最小化 |
 | 正常退出 | 托盘或设置（无托盘时） | 菜单栏图标或设置 | 托盘或设置（后台模式） |
 | 剪贴板 | Win32 | pbcopy | wl-copy / xclip / xsel |
 
@@ -57,7 +57,7 @@ CLI 示例：
 - GUI：GTK3、Ayatana AppIndicator、X11/Wayland、xkbcommon、D-Bus、libxdo、字体。推荐安装 `fonts-noto-cjk` 以显示中文。
 - 保存密码：有登录会话 D-Bus 和已解锁的 Secret Service（如 GNOME Keyring；KWallet 需兼容 Secret Service）。不可用时保存明确失败，不写明文。
 - 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit 与 `pkexec`；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`；文件导入对话框：`zenity` 或 `kdialog`。
-- X11 检测到已注册的托盘宿主时，关闭或静默启动可按 Windows 行为释放窗口。Wayland 或宿主不可用时保留任务栏/Dock 窗口作为恢复入口；GNOME 可安装 AppIndicator 扩展以显示状态图标。后台模式可通过设置中的“退出程序”安全下线。
+- 检测到已注册的托盘宿主或处于 Wayland 会话时，关闭到后台、登录后自动隐藏与静默启动会隐藏并释放窗口（避免 niri、Hyprland 等合成器忽略最小化请求），可通过托盘图标或再次启动程序（单实例）唤回；仅在 X11 无托盘宿主时保留任务栏最小化窗口。GNOME 可安装 AppIndicator 扩展以显示状态图标；无托盘环境可通过设置中的“退出程序”安全下线。
 
 解压后安装：
 

@@ -10,7 +10,7 @@
 | 配置导入 | 同一 WebView、剪贴板、文件导入入口；接受 Edge / Chrome / Chromium | Linux 文件选择与剪贴板依赖桌面工具；不可用时可换另一种导入方式 |
 | 网络编辑 | 相同 IPv4 / 掩码 / 网关 / DNS 表单、校验、忙碌状态及应用结果 | Win32 UAC、macOS 原生授权、Linux NetworkManager/polkit；macOS 地址与 DNS 可能部分应用，不承诺回滚 |
 | IPv6 切换 | 仅离线时应用，等待授权；失败不保存开关为成功 | macOS/Linux 的恢复动作设回自动，不恢复手动设置；Linux 需 NetworkManager 和图形授权代理 |
-| 关闭、静默启动、退出 | 关闭到后台保留会话；再次启动可唤回；应用内退出先走下线流程 | Windows、带托盘宿主的 X11 释放窗口；macOS、Wayland 和无托盘环境保留最小化入口。不能保证 macOS 系统 Cmd-Q / Dock Quit 走下线 |
+| 关闭、静默启动、退出 | 关闭到后台保留会话；再次启动可唤回；应用内退出先走下线流程 | Windows 有托盘及 Linux（有托盘宿主或 Wayland）隐藏并释放窗口；macOS、Windows 无托盘和 Linux 无托盘 X11 保留最小化入口。不能保证 macOS 系统 Cmd-Q / Dock Quit 走下线 |
 | 自启与密码 | 设置中使用相同入口，不回退到明文密码 | DPAPI / Keychain / Secret Service，自启由各系统实现 |
 
 ## 本轮验证结果

@@ -133,7 +133,7 @@ fn main() -> Result<(), slint::PlatformError> {
         let slot = Rc::clone(&window);
         let release = Rc::clone(&release_window);
         let release_after_close = Rc::clone(&release_window_later);
-        let release_to_tray = platform::can_release_to_tray(tray.is_some());
+        let release_on_hide = platform::can_release_window(tray.is_some());
         Rc::new(move || {
             // Something hid the window and the one-second timer has not picked
             // the request up yet: honour it now, or the window would be taken
@@ -172,7 +172,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let release = Rc::clone(&release_after_close);
             built.window().on_close_requested(move || {
                 if closing.close_to_tray() {
-                    if !release_to_tray {
+                    if !release_on_hide {
                         slint::CloseRequestResponse::KeepWindowShown
                     } else {
                         release();
@@ -236,7 +236,7 @@ fn main() -> Result<(), slint::PlatformError> {
         || matches!(std::env::var("DRCOM_START_HIDDEN").as_deref(), Ok("1"))
         || std::env::var("DRCOM_SILENT").is_ok_and(|value| !value.is_empty() && value != "0");
     // Keep the same restorable entry for silent start as for close-to-background.
-    if !start_hidden || !platform::can_release_to_tray(tray.is_some()) {
+    if !start_hidden || !platform::can_release_window(tray.is_some()) {
         open();
         if start_hidden && let Some(window) = window.borrow().as_ref() {
             window.window().set_minimized(true);

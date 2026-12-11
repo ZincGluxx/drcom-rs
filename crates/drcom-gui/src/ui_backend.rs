@@ -169,7 +169,7 @@ impl Backend {
     pub fn bind(&self, window: &AppWindow) {
         self.publish(window);
         window.set_ui_font_family(platform::font_family().into());
-        window.set_tray_available(platform::can_release_to_tray(self.tray.upgrade().is_some()));
+        window.set_tray_available(platform::has_tray_ui(self.tray.upgrade().is_some()));
         window.set_self_service_busy(self.webview_import_open.load(Ordering::Acquire));
 
         // The form seed is the one source of a saved password, and it is applied
@@ -249,7 +249,7 @@ impl Backend {
         self.service
             .execute(Command::SetMinimizeToTray { enabled: minimize });
         if minimize {
-            let note = if platform::can_release_to_tray(self.tray.upgrade().is_some()) {
+            let note = if platform::has_tray_ui(self.tray.upgrade().is_some()) {
                 "已最小化到托盘"
             } else {
                 "已最小化到后台"
@@ -912,7 +912,7 @@ fn request_hide_to_tray(
     note: &str,
 ) {
     set_tray_tooltip_cached(tray, last_tooltip, note);
-    if !platform::can_release_to_tray(tray.upgrade().is_some()) {
+    if !platform::can_release_window(tray.upgrade().is_some()) {
         if let Some(window) = upgrade(ui) {
             window.window().set_minimized(true);
         }
