@@ -13,6 +13,13 @@ import package  # noqa: E402
 
 
 class BuildTests(unittest.TestCase):
+    def test_build_environment_excludes_signing_key(self):
+        env = build.build_env("aarch64-apple-darwin", False, False, {
+            "DRCOM_RELEASE_PUBLIC_KEY_B64": "public",
+            "DRCOM_RELEASE_PRIVATE_KEY_B64": "fixture",
+        })
+        self.assertEqual(env, {"DRCOM_RELEASE_PUBLIC_KEY_B64": "public"})
+
     def test_platform_aliases_and_triples(self):
         cases = {
             "windows-x64": "x86_64-pc-windows-msvc",

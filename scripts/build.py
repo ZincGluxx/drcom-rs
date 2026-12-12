@@ -69,6 +69,9 @@ def ensure_buildable_on_host(target: str, env: dict[str, str]) -> None:
 def build_env(target: str, check_only: bool, no_crt_static: bool, base_env: dict[str, str] | None = None) -> dict[str, str]:
     """Prepare environment variables, matching CI's +crt-static on Windows MSVC."""
     env = dict(os.environ if base_env is None else base_env)
+    # The signing job runs package.py sign-release separately. Build scripts,
+    # Cargo metadata and third-party build dependencies need only public keys.
+    env.pop("DRCOM_RELEASE_PRIVATE_KEY_B64", None)
     if not check_only and not no_crt_static and target == "x86_64-pc-windows-msvc" and not env.get("RUSTFLAGS"):
         env["RUSTFLAGS"] = "-C target-feature=+crt-static"
     return env

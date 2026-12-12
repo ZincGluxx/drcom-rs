@@ -13,3 +13,5 @@ path = "src/main.rs"
 
 [dependencies]
 drcom-core = { path = "../drcom-core" }
+drcom-update = { path = "../drcom-update" }
+serde_json.workspace = true

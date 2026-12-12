@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import argparse
+import base64
+from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -147,16 +149,25 @@ def write_text(path: Path, text: str) -> None:
     path.chmod(0o644)
 
 
-def stage_common(destination: Path, root: Path, release_version: str, target: str, revision: str) -> None:
+def stage_common(destination: Path, root: Path, release_version: str, target: str, revision: str,
+                 kind: str = "tar_gz") -> None:
     destination.mkdir(parents=True, exist_ok=True)
     for name in (*LEGAL, "drcom.ini.example"):
         copy(root / name, destination / name)
     write_text(destination / "BUILD-INFO.json", json.dumps({
         "version": release_version, "target": target, "revision": revision,
+        "kind": kind,
         "source": f"https://github.com/ZincGluxx/drcom-rs/tree/{revision or 'v' + release_version}",
-        "macos_signing": "ad-hoc; NOT notarized" if "apple" in target else None,
+        "macos_signing": macos_signing_status() if "apple" in target else None,
     }, indent=2) + "\n")
     copy(root / "packaging" / "RELEASE-NOTES.txt", destination / "RELEASE-NOTES.txt")
+
+
+def set_package_kind(directory: Path, kind: str) -> None:
+    info = directory / "BUILD-INFO.json"
+    details = json.loads(info.read_text(encoding="utf-8"))
+    details["kind"] = kind
+    write_text(info, json.dumps(details, indent=2) + "\n")
 
 
 def stage_binaries(destination: Path, binary_dir: Path, target: str,
@@ -171,7 +182,7 @@ def stage_binaries(destination: Path, binary_dir: Path, target: str,
 def cli_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: str,
               root: Path = ROOT) -> Path:
     cli_dir = stage / f"drcom-cli-{TARGETS[target]}-v{ver}"
-    stage_common(cli_dir, root, ver, target, revision)
+    stage_common(cli_dir, root, ver, target, revision, "cli")
     stage_binaries(cli_dir, binary_dir, target, bins=CLI_BINS)
     return cli_dir
 
@@ -214,10 +225,11 @@ def windows_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: 
                     revision: str, iscc: str | None, root: Path = ROOT) -> list[Path]:
     stem = f"drcom-campus-{TARGETS[target]}-v{ver}"
     portable = stage / stem
-    stage_common(portable, root, ver, target, revision)
+    stage_common(portable, root, ver, target, revision, "portable")
     stage_binaries(portable, binary_dir, target)
     zip_path = out / f"{stem}-portable.zip"
     zip_tree(portable, zip_path)
+    set_package_kind(portable, "setup")
     compiler = iscc or shutil.which("ISCC.exe") or shutil.which("iscc")
     if not compiler:
         candidate = Path(os.environ.get("ProgramFiles(x86)", r"C:\Program Files (x86)")) / "Inno Setup 6/ISCC.exe"
@@ -244,7 +256,7 @@ def macos_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: 
     app = stage / "DrCom Campus.app"
     contents = app / "Contents"
     stage_binaries(contents / "MacOS", binary_dir, target)
-    stage_common(contents / "Resources", root, ver, target, revision)
+    stage_common(contents / "Resources", root, ver, target, revision, "dmg")
     info = {
         "CFBundleName": "DrCom Campus", "CFBundleDisplayName": "DrCom 校园网助手",
         "CFBundleIdentifier": "io.github.zincgluxx.drcom-campus", "CFBundlePackageType": "APPL",
@@ -258,6 +270,30 @@ def macos_stage(stage: Path, binary_dir: Path, ver: str, target: str, revision: 
         plistlib.dump(info, stream)
     write_text(contents / "PkgInfo", "APPL????")
     return app
+
+
+def macos_signing_status() -> str:
+    if os.environ.get("DRCOM_MACOS_NOTARY_PROFILE"):
+        if not os.environ.get("DRCOM_MACOS_SIGN_IDENTITY"):
+            raise ValueError("Notarization requires DRCOM_MACOS_SIGN_IDENTITY")
+        return "Developer ID, notarized"
+    return "Developer ID, unnotarized" if os.environ.get("DRCOM_MACOS_SIGN_IDENTITY") else "ad-hoc, unnotarized"
+
+
+def macos_sign(path: Path) -> None:
+    identity = os.environ.get("DRCOM_MACOS_SIGN_IDENTITY")
+    options = ["--timestamp", "--options", "runtime"] if identity else []
+    run(["codesign", "--force", *options, "--sign", identity or "-", str(path)])
+
+
+def macos_notarize(path: Path, staple: Path | None = None) -> None:
+    # The profile is a reference to credentials in the operator's keychain.
+    # Errors stop packaging before any checksums or signed manifest are emitted.
+    profile = os.environ["DRCOM_MACOS_NOTARY_PROFILE"]
+    run(["xcrun", "notarytool", "submit", str(path), "--keychain-profile", profile, "--wait"])
+    if staple:
+        run(["xcrun", "stapler", "staple", str(staple)])
+        run(["xcrun", "stapler", "validate", str(staple)])
 
 
 def macos_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: str,
@@ -275,28 +311,40 @@ def macos_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: st
                  str(root / "crates/drcom-gui/assets/icon-128.png"), "--out",
                  str(iconset / f"icon_{size}x{size}{suffix}.png")], stdout=subprocess.DEVNULL)
     run(["iconutil", "-c", "icns", str(iconset), "-o", str(app / "Contents/Resources/AppIcon.icns")])
-    # No Developer ID, keychain import or secrets: explicitly ad-hoc, never notarized.
+    notarize = bool(os.environ.get("DRCOM_MACOS_NOTARY_PROFILE"))
     # Sign nested helper executables before the app's main executable. codesign
     # recognizes CFBundleExecutable's path as the containing app and validates
     # its nested code: Intel binaries start unsigned, unlike arm64 linker's
     # default ad-hoc signatures. Main-first therefore fails on unsigned helpers.
     for name in BINS:
         if name != "drcom-campus":
-            run(["codesign", "--force", "--sign", "-", str(app / "Contents/MacOS" / name)])
-    run(["codesign", "--force", "--sign", "-", str(app)])
+            macos_sign(app / "Contents/MacOS" / name)
+    macos_sign(app)
     run(["codesign", "--verify", "--deep", "--strict", str(app)])
+    if notarize:
+        bundle = stage / "application.zip"
+        run(["ditto", "-c", "-k", "--keepParent", str(app), str(bundle)])
+        macos_notarize(bundle, app)
     (volume / "Applications").symlink_to("/Applications", target_is_directory=True)
     dmg = out / f"{stem}.dmg"
     run(["hdiutil", "create", "-volname", "DrCom Campus", "-srcfolder", str(volume),
          "-format", "UDZO", "-ov", str(dmg)])
+    if os.environ.get("DRCOM_MACOS_SIGN_IDENTITY"):
+        macos_sign(dmg)
+    if notarize:
+        macos_notarize(dmg, dmg)
     run(["hdiutil", "verify", str(dmg)])
     app_archive = out / f"{stem}.app.tar.gz"
     # tar preserves executable modes, the app layout and the code signature.
     tar_tree(app, app_archive)
     cli_dir = cli_stage(stage, binary_dir, ver, target, revision, root)
     for name in CLI_BINS:
-        run(["codesign", "--force", "--sign", "-", str(cli_dir / name)])
+        macos_sign(cli_dir / name)
         run(["codesign", "--verify", "--strict", str(cli_dir / name)])
+    if notarize:
+        cli_zip = stage / "command-line.zip"
+        run(["ditto", "-c", "-k", "--keepParent", str(cli_dir), str(cli_zip)])
+        macos_notarize(cli_zip)
     cli_archive = out / f"{cli_dir.name}.tar.gz"
     tar_tree(cli_dir, cli_archive)
     return [app_archive, dmg, cli_archive]
@@ -331,6 +379,7 @@ def rpm_stage_spec(stage: Path, portable: Path, ver: str, rpm_arch: str, root: P
     copy(root / "crates/drcom-gui/assets/icon-128.png", sources / "drcom-campus.png")
     for name in (*LEGAL, "BUILD-INFO.json", "RELEASE-NOTES.txt", "drcom.ini.example"):
         copy(portable / name, sources / name)
+    set_package_kind(sources, "rpm")
     spec_path = rpm_topdir / "SPECS/drcom-campus.spec"
     write_text(spec_path, f"""%global debug_package %{{nil}}
 %global _build_id_links none
@@ -404,6 +453,7 @@ def linux_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: st
          debroot / "usr/share/icons/hicolor/128x128/apps/drcom-campus.png")
     for name in (*LEGAL, "BUILD-INFO.json", "RELEASE-NOTES.txt", "drcom.ini.example"):
         copy(portable / name, debroot / "usr/share/doc/drcom-campus" / name)
+    set_package_kind(debroot / "usr/share/doc/drcom-campus", "deb")
     copy(root / "LICENSE", debroot / "usr/share/doc/drcom-campus/copyright")
     # Derive linked-library versions on the actual build host, not a guessed libc minimum.
     # AppIndicator/Wayland/X11 are also loaded dynamically, so declare them explicitly.
@@ -444,31 +494,39 @@ Description: Dr.COM campus network client (Rust + Slint)
     return [tarball, deb, rpm_out, cli_archive]
 
 
-def expected_assets(ver: str) -> set[str]:
+def release_assets(ver: str) -> dict[str, tuple[str, str]]:
     deb_ver = ver.replace("-", "~", 1)
     rpm_ver = rpm_version(ver)
+    win = "x86_64-pc-windows-msvc"
     names = {
-        f"drcom-campus-windows-x86_64-v{ver}-portable.zip",
-        f"drcom-campus-windows-x86_64-v{ver}-setup.exe",
-        f"drcom-cli-windows-x86_64-v{ver}.zip",
+        f"drcom-campus-windows-x86_64-v{ver}-portable.zip": (win, "portable"),
+        f"drcom-campus-windows-x86_64-v{ver}-setup.exe": (win, "setup"),
+        f"drcom-cli-windows-x86_64-v{ver}.zip": (win, "cli"),
     }
     for arch in ("aarch64", "x86_64"):
-        names.update({
-            f"drcom-campus-macos-{arch}-v{ver}.app.tar.gz",
-            f"drcom-campus-macos-{arch}-v{ver}.dmg",
-            f"drcom-cli-macos-{arch}-v{ver}.tar.gz",
-            f"drcom-campus-linux-{arch}-v{ver}.tar.gz",
-            f"drcom-cli-linux-{arch}-v{ver}.tar.gz",
-            f"drcom-campus-{rpm_ver}-1.{arch}.rpm",
-        })
+        mac, linux = f"{arch}-apple-darwin", f"{arch}-unknown-linux-gnu"
         deb_arch = "arm64" if arch == "aarch64" else "amd64"
-        names.add(f"drcom-campus_{deb_ver}_{deb_arch}.deb")
+        names.update({
+            f"drcom-campus-macos-{arch}-v{ver}.app.tar.gz": (mac, "app_tar_gz"),
+            f"drcom-campus-macos-{arch}-v{ver}.dmg": (mac, "dmg"),
+            f"drcom-cli-macos-{arch}-v{ver}.tar.gz": (mac, "cli"),
+            f"drcom-campus-linux-{arch}-v{ver}.tar.gz": (linux, "tar_gz"),
+            f"drcom-cli-linux-{arch}-v{ver}.tar.gz": (linux, "cli"),
+            f"drcom-campus-{rpm_ver}-1.{arch}.rpm": (linux, "rpm"),
+            f"drcom-campus_{deb_ver}_{deb_arch}.deb": (linux, "deb"),
+        })
     return names
 
 
-def verify_release(out: Path, ver: str) -> None:
+def expected_assets(ver: str) -> set[str]:
+    return set(release_assets(ver))
+
+
+def verify_release(out: Path, ver: str, signed: bool = False) -> None:
     expected = expected_assets(ver)
     allowed = expected | {name + ".sha256" for name in expected} | {"SHA256SUMS"}
+    if signed:
+        allowed.add("update-v1.json")
     entries = list(out.iterdir())
     unsafe = [p.name for p in entries if not p.is_file() or p.is_symlink() or p.name not in allowed]
     actual = {p.name for p in entries if p.name in expected and p.is_file()}
@@ -476,16 +534,104 @@ def verify_release(out: Path, ver: str) -> None:
         raise ValueError(f"Release asset mismatch. Missing={expected - actual}; unexpected={unsafe}")
     for name in sorted(expected):
         path = out / name
-        if path.stat().st_size == 0:
-            raise ValueError(f"Empty release asset: {name}")
+        if not 0 < path.stat().st_size <= 512 * 1024 * 1024:
+            raise ValueError(f"Empty or oversized release asset: {name}")
         recorded = Path(str(path) + ".sha256").read_text(encoding="utf-8")
         if recorded != f"{checksum(path)}  {name}\n":
             raise ValueError(f"Checksum mismatch: {name}")
-    write_checksums([out / name for name in expected], out)
+    if signed:
+        if len(entries) != len(allowed):
+            raise ValueError("Signed release must contain exactly 36 files")
+        if (out / "SHA256SUMS").read_text() != "".join(
+                f"{checksum(out / n)}  {n}\n" for n in sorted(expected)):
+            raise ValueError("SHA256SUMS differs from signed assets")
+    else:
+        write_checksums([out / name for name in expected], out)
     print(f"Verified {len(expected)} assets across {len(TARGETS)} native targets.")
 
 
+def public_key() -> bytes:
+    encoded = os.environ.get("DRCOM_RELEASE_PUBLIC_KEY_B64", "")
+    key = base64.b64decode(encoded, validate=True)
+    if len(key) != 32 or not any(key):
+        raise ValueError("Missing or invalid DRCOM_RELEASE_PUBLIC_KEY_B64")
+    return bytes.fromhex("302a300506032b6570032100") + key  # Ed25519 SubjectPublicKeyInfo
+
+
+def check_pinned_key() -> None:
+    key = base64.b64encode(public_key()[-32:]).decode()
+    pins = [line for line in (ROOT / "install.sh").read_text().splitlines() if line.startswith("release_key_b64=")]
+    if pins != [f"release_key_b64='{key}'"]:
+        raise ValueError("Pin the public release key in install.sh before tagging a release")
+
+
+def release_payload(out: Path, ver: str, revision: str, published_at: str) -> dict:
+    if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(
+            r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", ver):
+        raise ValueError("A full Git revision and stable release version are required")
+    datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ")
+    return {
+        "repository": "ZincGluxx/drcom-rs", "channel": "stable", "version": ver,
+        "revision": revision, "published_at": published_at,
+        "release_notes": (ROOT / "packaging/RELEASE-NOTES.txt").read_text(encoding="utf-8"),
+        "assets": [
+            {"target": target, "kind": kind, "filename": name,
+             "size": (out / name).stat().st_size, "sha256": checksum(out / name)}
+            for name, (target, kind) in sorted(release_assets(ver).items())
+        ],
+    }
+
+
+def signed_manifest(out: Path, ver: str, revision: str, sign: bool) -> None:
+    secret = os.environ.pop("DRCOM_RELEASE_PRIVATE_KEY_B64", "") if sign else None
+    verify_release(out, ver, signed=not sign)
+    public = public_key()
+    path = out / "update-v1.json"
+    header = {"schema": 1, "key_id": "release-2026-01"}
+    with tempfile.TemporaryDirectory(prefix="release-") as temp:
+        root = Path(temp)
+        raw, signature, pub = root / "payload", root / "signature", root / "public.der"
+        pub.write_bytes(public)
+        if sign:
+            if not secret:
+                raise ValueError("Missing DRCOM_RELEASE_PRIVATE_KEY_B64")
+            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+            data = release_payload(out, ver, revision, when)
+            raw.write_bytes(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
+            # Use an owner-only temporary file. OpenSSL pkeyutl treats "-" as a literal key filename.
+            private = root / "signing.der"
+            with os.fdopen(os.open(private, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
+                stream.write(base64.b64decode(secret, validate=True))
+            try:
+                run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(private), "-keyform", "DER",
+                     "-in", str(raw), "-out", str(signature)])
+            finally:
+                private.unlink()
+        else:
+            if path.stat().st_size > 1024 * 1024:
+                raise ValueError("Signed release manifest exceeds the client limit")
+            envelope = json.loads(path.read_bytes())
+            if (set(envelope) != {"schema", "key_id", "payload", "signature"} or
+                    type(envelope["schema"]) is not int or any(envelope.get(k) != v for k, v in header.items())):
+                raise ValueError("Unrecognized release key or schema")
+            raw.write_bytes(base64.b64decode(envelope["payload"], validate=True))
+            signature.write_bytes(base64.b64decode(envelope["signature"], validate=True))
+        run(["openssl", "pkeyutl", "-verify", "-pubin", "-rawin", "-keyform", "DER",
+             "-inkey", str(pub), "-in", str(raw), "-sigfile", str(signature)])
+        if sign:
+            write_text(path, json.dumps(dict(header, payload=base64.b64encode(raw.read_bytes()).decode(),
+                                             signature=base64.b64encode(signature.read_bytes()).decode())) + "\n")
+        else:
+            data = json.loads(raw.read_bytes())
+            if data != release_payload(out, ver, revision, data["published_at"]):
+                raise ValueError("Signed release differs from staged packages")
+    if sign:
+        signed_manifest(out, ver, revision, sign=False)
+
+
 def main() -> None:
+    if sys.argv[1:2] != ["sign-release"]:
+        os.environ.pop("DRCOM_RELEASE_PRIVATE_KEY_B64", None)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     ver = commands.add_parser("version", help="Print workspace version; optionally verify v* tag")
@@ -505,12 +651,20 @@ def main() -> None:
     verify = commands.add_parser("verify-release", help="Verify exact five-target asset set and merge SHA256SUMS")
     verify.add_argument("--out", type=Path, required=True)
     verify.add_argument("--tag", required=True)
+    for command in ("sign-release", "verify-signed"):
+        signed = commands.add_parser(command)
+        signed.add_argument("--out", type=Path, required=True)
+        signed.add_argument("--tag", required=True)
+        signed.add_argument("--revision", required=True)
     args = parser.parse_args()
     release_version = version(tag=args.tag)
     if args.command == "version":
         print(release_version)
     elif args.command == "verify-release":
         verify_release(args.out.resolve(), release_version)
+    elif args.command in ("sign-release", "verify-signed"):
+        check_pinned_key()
+        signed_manifest(args.out.resolve(), release_version, args.revision, args.command == "sign-release")
     else:
         target = resolve_target(target=args.target, platform_name=args.platform)
         out = args.out.resolve()
