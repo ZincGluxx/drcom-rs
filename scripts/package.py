@@ -3,8 +3,6 @@
 from __future__ import annotations
 
 import argparse
-import base64
-from datetime import datetime, timezone
 import hashlib
 import json
 import os
@@ -288,7 +286,7 @@ def macos_sign(path: Path) -> None:
 
 def macos_notarize(path: Path, staple: Path | None = None) -> None:
     # The profile is a reference to credentials in the operator's keychain.
-    # Errors stop packaging before any checksums or signed manifest are emitted.
+    # Errors stop packaging before any checksums are emitted.
     profile = os.environ["DRCOM_MACOS_NOTARY_PROFILE"]
     run(["xcrun", "notarytool", "submit", str(path), "--keychain-profile", profile, "--wait"])
     if staple:
@@ -522,116 +520,37 @@ def expected_assets(ver: str) -> set[str]:
     return set(release_assets(ver))
 
 
-def verify_release(out: Path, ver: str, signed: bool = False) -> None:
+def verify_release(out: Path, ver: str) -> None:
     expected = expected_assets(ver)
     allowed = expected | {name + ".sha256" for name in expected} | {"SHA256SUMS"}
-    if signed:
-        allowed.add("update-v1.json")
     entries = list(out.iterdir())
     unsafe = [p.name for p in entries if not p.is_file() or p.is_symlink() or p.name not in allowed]
     actual = {p.name for p in entries if p.name in expected and p.is_file()}
     if actual != expected or unsafe:
         raise ValueError(f"Release asset mismatch. Missing={expected - actual}; unexpected={unsafe}")
+    lines = []
     for name in sorted(expected):
         path = out / name
         if not 0 < path.stat().st_size <= 512 * 1024 * 1024:
             raise ValueError(f"Empty or oversized release asset: {name}")
-        recorded = Path(str(path) + ".sha256").read_text(encoding="utf-8")
-        if recorded != f"{checksum(path)}  {name}\n":
+        sidecar = Path(str(path) + ".sha256")
+        if not sidecar.is_file() or sidecar.stat().st_size > 4096:
+            raise ValueError(f"Missing or oversized checksum: {name}")
+        line = f"{checksum(path)}  {name}\n"
+        if sidecar.read_text(encoding="utf-8") != line:
             raise ValueError(f"Checksum mismatch: {name}")
-    if signed:
-        if len(entries) != len(allowed):
-            raise ValueError("Signed release must contain exactly 36 files")
-        if (out / "SHA256SUMS").read_text() != "".join(
-                f"{checksum(out / n)}  {n}\n" for n in sorted(expected)):
-            raise ValueError("SHA256SUMS differs from signed assets")
+        lines.append(line)
+    sums = out / "SHA256SUMS"
+    content = "".join(lines)
+    if sums.exists():
+        if sums.read_text(encoding="utf-8") != content:
+            raise ValueError("SHA256SUMS differs from verified assets")
     else:
-        write_checksums([out / name for name in expected], out)
+        write_text(sums, content)
     print(f"Verified {len(expected)} assets across {len(TARGETS)} native targets.")
 
 
-def public_key() -> bytes:
-    encoded = os.environ.get("DRCOM_RELEASE_PUBLIC_KEY_B64", "")
-    key = base64.b64decode(encoded, validate=True)
-    if len(key) != 32 or not any(key):
-        raise ValueError("Missing or invalid DRCOM_RELEASE_PUBLIC_KEY_B64")
-    return bytes.fromhex("302a300506032b6570032100") + key  # Ed25519 SubjectPublicKeyInfo
-
-
-def check_pinned_key() -> None:
-    key = base64.b64encode(public_key()[-32:]).decode()
-    pins = [line for line in (ROOT / "install.sh").read_text().splitlines() if line.startswith("release_key_b64=")]
-    if pins != [f"release_key_b64='{key}'"]:
-        raise ValueError("Pin the public release key in install.sh before tagging a release")
-
-
-def release_payload(out: Path, ver: str, revision: str, published_at: str) -> dict:
-    if not re.fullmatch(r"[0-9a-f]{40}", revision) or not re.fullmatch(
-            r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", ver):
-        raise ValueError("A full Git revision and stable release version are required")
-    datetime.strptime(published_at, "%Y-%m-%dT%H:%M:%SZ")
-    return {
-        "repository": "ZincGluxx/drcom-rs", "channel": "stable", "version": ver,
-        "revision": revision, "published_at": published_at,
-        "release_notes": (ROOT / "packaging/RELEASE-NOTES.txt").read_text(encoding="utf-8"),
-        "assets": [
-            {"target": target, "kind": kind, "filename": name,
-             "size": (out / name).stat().st_size, "sha256": checksum(out / name)}
-            for name, (target, kind) in sorted(release_assets(ver).items())
-        ],
-    }
-
-
-def signed_manifest(out: Path, ver: str, revision: str, sign: bool) -> None:
-    secret = os.environ.pop("DRCOM_RELEASE_PRIVATE_KEY_B64", "") if sign else None
-    verify_release(out, ver, signed=not sign)
-    public = public_key()
-    path = out / "update-v1.json"
-    header = {"schema": 1, "key_id": "release-2026-01"}
-    with tempfile.TemporaryDirectory(prefix="release-") as temp:
-        root = Path(temp)
-        raw, signature, pub = root / "payload", root / "signature", root / "public.der"
-        pub.write_bytes(public)
-        if sign:
-            if not secret:
-                raise ValueError("Missing DRCOM_RELEASE_PRIVATE_KEY_B64")
-            when = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
-            data = release_payload(out, ver, revision, when)
-            raw.write_bytes(json.dumps(data, ensure_ascii=False, separators=(",", ":")).encode())
-            # Use an owner-only temporary file. OpenSSL pkeyutl treats "-" as a literal key filename.
-            private = root / "signing.der"
-            with os.fdopen(os.open(private, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "wb") as stream:
-                stream.write(base64.b64decode(secret, validate=True))
-            try:
-                run(["openssl", "pkeyutl", "-sign", "-rawin", "-inkey", str(private), "-keyform", "DER",
-                     "-in", str(raw), "-out", str(signature)])
-            finally:
-                private.unlink()
-        else:
-            if path.stat().st_size > 1024 * 1024:
-                raise ValueError("Signed release manifest exceeds the client limit")
-            envelope = json.loads(path.read_bytes())
-            if (set(envelope) != {"schema", "key_id", "payload", "signature"} or
-                    type(envelope["schema"]) is not int or any(envelope.get(k) != v for k, v in header.items())):
-                raise ValueError("Unrecognized release key or schema")
-            raw.write_bytes(base64.b64decode(envelope["payload"], validate=True))
-            signature.write_bytes(base64.b64decode(envelope["signature"], validate=True))
-        run(["openssl", "pkeyutl", "-verify", "-pubin", "-rawin", "-keyform", "DER",
-             "-inkey", str(pub), "-in", str(raw), "-sigfile", str(signature)])
-        if sign:
-            write_text(path, json.dumps(dict(header, payload=base64.b64encode(raw.read_bytes()).decode(),
-                                             signature=base64.b64encode(signature.read_bytes()).decode())) + "\n")
-        else:
-            data = json.loads(raw.read_bytes())
-            if data != release_payload(out, ver, revision, data["published_at"]):
-                raise ValueError("Signed release differs from staged packages")
-    if sign:
-        signed_manifest(out, ver, revision, sign=False)
-
-
 def main() -> None:
-    if sys.argv[1:2] != ["sign-release"]:
-        os.environ.pop("DRCOM_RELEASE_PRIVATE_KEY_B64", None)
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
     ver = commands.add_parser("version", help="Print workspace version; optionally verify v* tag")
@@ -651,20 +570,12 @@ def main() -> None:
     verify = commands.add_parser("verify-release", help="Verify exact five-target asset set and merge SHA256SUMS")
     verify.add_argument("--out", type=Path, required=True)
     verify.add_argument("--tag", required=True)
-    for command in ("sign-release", "verify-signed"):
-        signed = commands.add_parser(command)
-        signed.add_argument("--out", type=Path, required=True)
-        signed.add_argument("--tag", required=True)
-        signed.add_argument("--revision", required=True)
     args = parser.parse_args()
     release_version = version(tag=args.tag)
     if args.command == "version":
         print(release_version)
     elif args.command == "verify-release":
         verify_release(args.out.resolve(), release_version)
-    elif args.command in ("sign-release", "verify-signed"):
-        check_pinned_key()
-        signed_manifest(args.out.resolve(), release_version, args.revision, args.command == "sign-release")
     else:
         target = resolve_target(target=args.target, platform_name=args.platform)
         out = args.out.resolve()

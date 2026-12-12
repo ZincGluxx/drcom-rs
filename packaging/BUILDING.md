@@ -90,16 +90,8 @@ Rust is pinned to 1.98.0 with rustfmt/Clippy.
 
 - Ordinary branch pushes run formatting and portable Python tests. Pull requests run the five-target matrix with read-only permissions.
 - Pushes to `main` and manual dispatch also build all five package sets. These artifacts expire in 14 days. Manual dispatch only produces artifacts, even on a tag.
-- Only a stable `v<workspace.package.version>` tag push can enter the protected `release` signing environment. The workflow checks the tag and pinned public key before building. It verifies every primary asset and sidecar, creates `SHA256SUMS` and signs the raw UTF-8 payload in `update-v1.json` with Ed25519.
-- A separate publishing job rechecks the 36 files, signature, Git revision, version, release notes, targets and hashes. This job alone has write access. An existing release blocks publication.
-
-### Key provisioning
-
-Use OpenSSL 3 for release signing and verification. Configure the repository variable `DRCOM_RELEASE_PUBLIC_KEY_B64` with the base64-encoded raw 32-byte Ed25519 public key. Pin the same value in the `release_key_b64` assignment in the root `install.sh`. Leave the placeholder empty on development branches until a release key has been provisioned. Without a pinned key the updater and signed installation fail closed.
-
-Configure `DRCOM_RELEASE_PRIVATE_KEY_B64` only as a secret of the protected `release` environment. It holds a base64-encoded PKCS#8 DER private key. Restrict deployment to trusted version tags and require review. Keep this secret out of build environments, artifacts and logs. The signing step alone receives it. Tests generate temporary keys locally.
-
-The current signing key ID is `release-2026-01`. To prepare for rotation, optionally pre-embed the next raw public key as `DRCOM_RELEASE_NEXT_PUBLIC_KEY_B64` in a build signed with the current key. Before switching signing keys to `release-2027-01`, coordinate the key ID, public key pin in `install.sh` and protected signing job. No runtime config can replace a pinned public key.
+- A stable `v<workspace.package.version>` tag push must match the workspace version. Once all five native jobs succeed, the release job verifies all 17 primary assets and their individual checksums, generates `SHA256SUMS`, then publishes the 35 files and `packaging/RELEASE-NOTES.txt` as the release description. This job alone has write access. An existing release blocks publication.
+- The desktop and CLI check GitHub Releases directly. No separate update service or publisher keys need to be provisioned. Release integrity depends on the security of the GitHub project, its build pipeline and HTTPS.
 
 ### Optional macOS release credentials
 
@@ -113,11 +105,13 @@ The 17 primary assets cover all five targets.
 - macOS arm64 and x64 each receive an `.app.tar.gz`, DMG and standalone CLI TAR.GZ.
 - Linux x64 and arm64 each receive a portable TAR.GZ, DEB (`amd64` or `arm64`), RPM (`x86_64` or `aarch64`) and standalone CLI TAR.GZ.
 
-Each asset gets a `.sha256` sidecar. The aggregate `SHA256SUMS` and signed `update-v1.json` complete the 36-file release. All archives, app bundles and installers include LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, `drcom.ini.example`, `BUILD-INFO.json` and `RELEASE-NOTES.txt`.
+Each asset gets a `.sha256` sidecar. The aggregate `SHA256SUMS` completes the 35-file release. All archives, app bundles and installers include LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, `drcom.ini.example`, `BUILD-INFO.json` and `RELEASE-NOTES.txt`.
 
 ## Linux installation
 
-The root `install.sh` detects x86_64 or aarch64 and fetches the corresponding `drcom-campus-linux-<ARCH>-v<VERSION>.tar.gz`. It uses GitHub first. An explicit `--mirror` adds a fallback HTTPS origin without credentials, paths or tokens. Use `--no-mirror` to disable it. Use `DRCOM_INSTALL_BASE_URL` and an explicit `--version` to test a private HTTPS directory. The downloader needs Bash, curl, tar, SHA256, Python 3 and OpenSSL 3. It checks the signed release manifest, size and SHA256 before extracting. Explicit versions older than 1.6.0 retain legacy SHA256-only verification with a warning. The latest release always requires a signature.
+The root `install.sh` detects x86_64 or aarch64. With no version argument, it resolves GitHub's `releases/latest` link and checks the project and stable version in the resulting URL. You may specify `--version vX.Y.Z` for an earlier release.
+
+The downloader needs Bash 4+, curl, tar, and sha256sum or shasum. It requires the matching GitHub `.sha256` sidecar for every version and downloads the archive from GitHub first. An explicit `--mirror` adds a fallback HTTPS origin without credentials, paths or tokens. Use `--no-mirror` to disable it. With an explicit version, `DRCOM_INSTALL_BASE_URL` may instead supply a fallback HTTPS directory for the archive. Both fallbacks use the checksum fetched from GitHub. If GitHub's release metadata or checksum is unavailable, installation stops.
 
 After extraction `packaging/install.sh` installs GUI, CLI and daemon at user level. Only `--autostart` enables startup. Existing startup settings survive a normal upgrade. `--uninstall` removes programs and launchers and retains account data. No daemon service is enabled.
 
@@ -132,8 +126,6 @@ shellcheck install.sh packaging/install.sh scripts/package-linux.sh
 python3 scripts/test_install.py
 # Check the 17 packages and 17 individual checksums and merge SHA256SUMS
 python scripts/package.py verify-release --out release-assets --tag v1.6.0
-# Verify all 36 signed release files against the checked-out revision
-python scripts/package.py verify-signed --out release-assets --tag v1.6.0 --revision "$(git rev-parse HEAD)"
 ```
 
 Portable tests cover package layouts, supported targets, binary architecture checks and tampering. Native macOS DMG/codesign and Linux dpkg/rpmbuild checks run on their corresponding GitHub runners. A credentialed Mac is needed to verify Developer ID signing and notarization.

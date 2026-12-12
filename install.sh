@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Linux release downloader; installs GUI + CLI + daemon via package installer.
-# Inspect this script locally. v1.6+ requires Ed25519, size and SHA256 verification.
+# Inspect this script locally. Release versions and checksums come only from GitHub.
 set -euo pipefail
-repo='ZincGluxx/drcom-rs'
+releases='https://github.com/ZincGluxx/drcom-rs/releases'
 version=latest
 base_url="${DRCOM_INSTALL_BASE_URL:-}"
 mirror=''
@@ -15,15 +15,14 @@ usage() {
       '                       [--no-mirror] [--autostart|--no-autostart]' \
       '                       [--bin-dir PATH] [--no-modify-path] [--uninstall]' \
       'Default: latest non-prerelease on GitHub. No third-party mirror is used by default.' \
-      'DRCOM_INSTALL_BASE_URL can point to an asset directory (requires --version).' \
-      'Stable v1.6+ requires Python 3 and OpenSSL 3 to verify the Ed25519 signature.' \
-      'Explicit older versions rely on SHA256 alone. Account data is retained.'
+      'DRCOM_INSTALL_BASE_URL can provide a fallback archive directory with --version.' \
+      'An official GitHub SHA256 checksum is required. Account data is retained.'
 }
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --version) [ "$#" -ge 2 ] || fail '--version needs a value'; version="${2#v}"; shift 2 ;;
         --mirror) [ "$#" -ge 2 ] || fail '--mirror needs a prefix'; mirror="${2%/}"; shift 2 ;;
-        --no-mirror) mirror=''; shift ;;
+        --no-mirror) mirror=''; base_url=''; shift ;;
         --bin-dir) [ "$#" -ge 2 ] || fail '--bin-dir needs a path'; bin_dir="$2"; args+=("$1" "$2"); shift 2 ;;
         --autostart|--no-autostart|--no-modify-path) args+=("$1"); shift ;;
         --uninstall) uninstall=1; shift ;;
@@ -62,10 +61,6 @@ elif command -v shasum >/dev/null 2>&1; then
 else
     fail 'Install sha256sum (coreutils) or shasum; refusing an unchecked download'
 fi
-# This is the raw Ed25519 public key (base64). Release CI checks it against
-# the key compiled into the desktop and CLI binaries. Never trust a download
-# or a runtime environment variable as the source of this key.
-release_key_b64=''
 if [ -n "$base_url" ]; then
     [ "$version" != latest ] || fail 'Custom asset directories require --version'
     [[ "$base_url" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?(/[a-zA-Z0-9._/-]+)?$ ]] || fail 'Invalid HTTPS directory'
@@ -74,103 +69,46 @@ fi
 if [ -n "$mirror" ]; then
     [[ "$mirror" =~ ^https://[a-zA-Z0-9.-]+(:[0-9]+)?$ ]] || fail 'Mirror must be an HTTPS origin without credentials'
 fi
-legacy=0
-if [ "$version" != latest ]; then
-    [[ "$version" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] || fail 'Expected a stable version or latest'
-    if (( BASH_REMATCH[1] == 0 || (BASH_REMATCH[1] == 1 && BASH_REMATCH[2] < 6) )); then
-        legacy=1
-        printf 'Warning: explicit legacy version, no signed manifest. Verifying SHA256 only.\n' >&2
-    fi
+fetch() {
+    curl -q -fLsS --proto '=https' --proto-redir '=https' --max-redirs 6 \
+      --connect-timeout 5 --speed-limit 1 --speed-time 30 "$@"
+}
+if [ "$version" = latest ]; then
+    effective="$(fetch --max-time 15 --head -o /dev/null -w '%{url_effective}' "$releases/latest")" \
+      || fail 'Cannot resolve the latest GitHub release'
+    case "$effective" in
+        "$releases/tag/v"*) version="${effective#"$releases/tag/v"}" ;;
+        *) fail 'Unexpected GitHub release location' ;;
+    esac
 fi
+[[ "$version" =~ ^(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})$ ]] || fail 'Expected a stable version or latest'
 temp="$(mktemp -d "${TMPDIR:-/tmp}/drcom-install.XXXXXXXX")"
 if [ -z "$temp" ] || [ ! -d "$temp" ]; then
     fail 'Cannot create temporary directory'
 fi
 trap 'rm -rf -- "$temp"' EXIT
-fetch() {
-    local url="$1" output="$2" limit="$3"
-    if [ -n "$base_url" ]; then url="${base_url%/}/${url##*/}"
-    elif [ -n "$prefix" ]; then url="$prefix/$url"
-    fi
-    curl -q -fLsS --proto '=https' --proto-redir '=https' --max-redirs 6 \
-      --connect-timeout 5 --max-time 300 --speed-limit 1 --speed-time 30 --max-filesize "$limit" --output "$output" "$url"
-}
-verify_manifest() {
-    python3 -I - "$temp" "$release_key_b64" "$repo" "$version" "$asset_arch" <<'PY'
-import base64, datetime, json, pathlib, re, subprocess, sys
-
-directory, encoded, repo, version, arch = sys.argv[1:]
-root = pathlib.Path(directory)
-raw = (root / "manifest").read_bytes()
-if len(raw) > 1024 * 1024:
-    sys.exit("Manifest too large")
-meta = json.loads(raw)
-if type(meta["schema"]) is not int or meta["schema"] != 1 or meta["key_id"] != "release-2026-01":
-    sys.exit("Unknown schema or key")
-key = base64.b64decode(encoded, validate=True)
-if len(key) != 32 or not any(key):
-    sys.exit("Release key unavailable")
-(root / "key").write_bytes(bytes.fromhex("302a300506032b6570032100") + key)
-payload = base64.b64decode(meta["payload"], validate=True)
-(root / "payload").write_bytes(payload)
-(root / "signature").write_bytes(base64.b64decode(meta["signature"], validate=True))
-subprocess.run(["openssl", "pkeyutl", "-verify", "-rawin", "-pubin", "-keyform", "DER",
-                "-inkey", str(root/"key"), "-in", str(root/"payload"),
-                "-sigfile", str(root/"signature")], check=True, stdout=subprocess.DEVNULL)
-data = json.loads(payload)
-datetime.datetime.strptime(data["published_at"], "%Y-%m-%dT%H:%M:%SZ")
-v = data["version"]
-if (data["repository"] != repo or data["channel"] != "stable" or
-        not re.fullmatch(r"[a-f0-9]{40}", data["revision"]) or
-        not re.fullmatch(r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)", v) or
-        tuple(map(int, v.split("."))) < (1, 6, 0) or version not in ("latest", v)):
-    sys.exit("Wrong repository, version or release channel")
-if len(data["assets"]) != 17 or len({a["filename"] for a in data["assets"]}) != 17:
-    sys.exit("Invalid release asset set")
-asset, = [a for a in data["assets"] if a["target"] == arch + "-unknown-linux-gnu" and a["kind"] == "tar_gz"]
-if (asset["filename"] != f"drcom-campus-linux-{arch}-v{v}.tar.gz" or
-        not re.fullmatch("[a-f0-9]{64}", asset["sha256"]) or
-        type(asset["size"]) is not int or not 0 < asset["size"] <= 512 * 1024 * 1024):
-    sys.exit("Invalid release asset")
-print(v, asset["sha256"], asset["size"])
-PY
-}
-sources=('')
-if [ -n "$mirror" ]; then sources+=("$mirror"); fi
-if [ "$legacy" = 0 ]; then
-    [ -n "$release_key_b64" ] || fail 'This development script has no pinned public key. Use the official signed release script.'
-    for tool in python3 openssl; do command -v "$tool" >/dev/null || fail "Missing tool: $tool"; done
-    manifest="https://github.com/$repo/releases/download/v$version/update-v1.json"
-    if [ "$version" = latest ]; then manifest="https://github.com/$repo/releases/latest/download/update-v1.json"; fi
-    verified=0
-    for prefix in "${sources[@]}"; do
-        if fetch "$manifest" "$temp/manifest" 1048576 && verify_manifest >"$temp/selected"; then
-            read -r version expected size <"$temp/selected"
-            verified=1
-            break
-        fi
-    done
-    [ "$verified" = 1 ] || fail 'Cannot authenticate the signed release manifest'
-fi
 stem="drcom-campus-linux-$asset_arch-v$version"
 asset="$stem.tar.gz"
-url="https://github.com/$repo/releases/download/v$version/$asset"
+url="$releases/download/v$version/$asset"
+# Never ask a fallback to vouch for the archive it serves.
+fetch --max-time 15 --max-filesize 4096 --output "$temp/checksum" "$url.sha256" \
+  || fail 'Cannot retrieve the official GitHub SHA256 checksum'
+[ "$(wc -c <"$temp/checksum")" -le 4096 ] || fail 'Oversized checksum file'
+mapfile -t checksums <"$temp/checksum"
+[ "${#checksums[@]}" -eq 1 ] || fail 'Expected a single GitHub checksum'
+read -r expected filename <<<"${checksums[0]}"
+[[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]] || fail 'Invalid SHA256 digest'
+[ "$filename" = "$asset" ] || fail 'Unexpected filename in GitHub checksum'
+sources=("$url")
+if [ -n "$mirror" ]; then sources+=("$mirror/$url"); fi
+if [ -n "$base_url" ]; then sources+=("${base_url%/}/$asset"); fi
 printf 'Downloading DrCom Campus v%s (Linux %s)\n' "$version" "$asset_arch"
 verified=0
-for prefix in "${sources[@]}"; do
-    if [ "$legacy" = 1 ]; then
-        fetch "$url.sha256" "$temp/checksum" 4096 || continue
-        read -r expected filename <"$temp/checksum" || continue
-        if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ || "$filename" != "$asset" ]]; then
-            continue
-        fi
-        size=536870912
-    fi
-    fetch "$url" "$temp/$asset" "$size" || continue
-    if [ "$legacy" = 0 ] && [ "$(wc -c <"$temp/$asset")" -ne "$size" ]; then continue; fi
+for source in "${sources[@]}"; do
+    fetch --max-time 300 --max-filesize 536870912 --output "$temp/$asset" "$source" || continue
     if [ "$hash_command" = sha256sum ]; then actual="$(sha256sum "$temp/$asset")"
     else actual="$(shasum -a 256 "$temp/$asset")"; fi
-    if [ "${actual%% *}" = "$expected" ]; then verified=1; break; fi
+    if [ "${actual%% *}" = "${expected,,}" ]; then verified=1; break; fi
 done
 [ "$verified" = 1 ] || fail 'Download or SHA256 verification failed'
 printf 'SHA256 verified.\n'
