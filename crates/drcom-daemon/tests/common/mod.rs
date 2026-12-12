@@ -33,6 +33,7 @@ impl Daemon {
     pub fn spawn(args: &[&str]) -> Self {
         let mut child = Command::new(env!("CARGO_BIN_EXE_drcom-daemon"))
             .args(args)
+            .env("DRCOM_DAEMON_ISOLATED", "1")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped())

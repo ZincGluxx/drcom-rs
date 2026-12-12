@@ -15,6 +15,7 @@ path = "src/main.rs"
 [dependencies]
 slint = { version = "=1.19.1", default-features = false, features = ["compat-1-2", "std", "backend-winit", "renderer-software", "system-tray"] }
 drcom-core = { path = "../drcom-core" }
+drcom-update = { path = "../drcom-update" }
 drcom-service = { path = "../drcom-service" }
 serde.workspace = true
 serde_json.workspace = true

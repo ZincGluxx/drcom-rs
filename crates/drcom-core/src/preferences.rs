@@ -200,7 +200,7 @@ impl MetadataUpdate {
                 prefs.clear_profile_metadata();
             }
             prefs.profile_owner = Some(owner.into());
-            if self.imported_at.is_some() {
+            if self.imported_at.is_some() && self.balance.is_some() {
                 prefs.imported_at = self.imported_at;
             }
             if self.balance.is_some() {
