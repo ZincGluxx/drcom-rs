@@ -83,7 +83,9 @@ if [ "$version" != latest ]; then
     fi
 fi
 temp="$(mktemp -d "${TMPDIR:-/tmp}/drcom-install.XXXXXXXX")"
-[ -n "$temp" ] && [ -d "$temp" ] || fail 'Cannot create temporary directory'
+if [ -z "$temp" ] || [ ! -d "$temp" ]; then
+    fail 'Cannot create temporary directory'
+fi
 trap 'rm -rf -- "$temp"' EXIT
 fetch() {
     local url="$1" output="$2" limit="$3"
@@ -159,7 +161,9 @@ for prefix in "${sources[@]}"; do
     if [ "$legacy" = 1 ]; then
         fetch "$url.sha256" "$temp/checksum" 4096 || continue
         read -r expected filename <"$temp/checksum" || continue
-        [[ "$expected" =~ ^[0-9a-fA-F]{64}$ ]] && [ "$filename" = "$asset" ] || continue
+        if [[ ! "$expected" =~ ^[0-9a-fA-F]{64}$ || "$filename" != "$asset" ]]; then
+            continue
+        fi
         size=536870912
     fi
     fetch "$url" "$temp/$asset" "$size" || continue
