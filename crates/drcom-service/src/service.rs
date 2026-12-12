@@ -27,7 +27,7 @@ use drcom_core::connectivity::{self, Family, ProbeReport, ProbeState};
 use drcom_core::event_log;
 use drcom_core::ipv6_control;
 use drcom_core::page_status::{self, CampusPage};
-use drcom_core::preferences::{self, Preferences};
+use drcom_core::preferences::{self, MetadataUpdate, Preferences};
 use drcom_core::self_service::{self, BalanceRecord, BalanceReminder};
 use drcom_core::session::{LoginSession, SessionConfig, SessionError, SessionEvent, SessionPhase};
 use drcom_core::static_ipv4;
@@ -64,6 +64,7 @@ const SLEEP_STEP: Duration = Duration::from_millis(100);
 /// the GUI glue held, minus the window/tray handoff fields (which are now
 /// notifications) and plus the views the window used to own as Slint properties.
 struct Shared {
+    /// Reserved under the state lock before preflight, through session teardown.
     stop: Option<Arc<AtomicBool>>,
     reconnect_allowed: Arc<AtomicBool>,
     connected_since: Option<Instant>,
@@ -103,9 +104,12 @@ struct Shared {
     /// network-editor threads cannot emit it twice.
     exit_ready_sent: bool,
     edit_adapter: Option<adapter::AdapterInfo>,
+    // Imported or unsaved form values must not become the system DNS baseline.
+    original_dns: String,
     config_status: Option<String>,
     autostart: Option<bool>,
     remembered: Option<Preferences>,
+    credentials_unavailable: bool,
     connection_state: String,
     status_detail: String,
     online_duration: String,
@@ -140,9 +144,11 @@ impl Default for Shared {
             quitting: false,
             exit_ready_sent: false,
             edit_adapter: None,
+            original_dns: String::new(),
             config_status: None,
             autostart: None,
             remembered: None,
+            credentials_unavailable: false,
             connection_state: "未连接".to_string(),
             status_detail: String::new(),
             online_duration: "--".to_string(),
@@ -153,6 +159,72 @@ impl Default for Shared {
             probe: initial_probe(),
             editor: initial_network_editor(),
         }
+    }
+}
+
+impl Shared {
+    fn cancel_auto_login(&mut self) {
+        if self.pending_auto.take().is_some() && self.connection_state == "等待网络" {
+            self.connection_state = "未连接".into();
+            self.status_detail = "已取消自动登录".into();
+        }
+    }
+
+    fn select_editor_adapter(&mut self, found: adapter::AdapterInfo) {
+        self.original_dns = found
+            .details
+            .dns
+            .iter()
+            .find(|ip| ip.is_ipv4())
+            .map(ToString::to_string)
+            .unwrap_or_default();
+        self.editor = NetworkEditorView {
+            visible: true,
+            adapter_name: found.friendly_name.clone(),
+            ip: found.ipv4.to_string(),
+            mask: found
+                .details
+                .subnet_mask
+                .map(|ip| ip.to_string())
+                .unwrap_or_default(),
+            gateway: found
+                .details
+                .gateways
+                .iter()
+                .find(|ip| ip.is_ipv4())
+                .map(ToString::to_string)
+                .unwrap_or_default(),
+            dns: self.original_dns.clone(),
+            message: "应用时会请求管理员权限，并可能短暂中断此网卡的连接。".into(),
+            busy: false,
+        };
+        self.cancel_auto_login();
+        self.edit_adapter = Some(found);
+    }
+
+    fn network_busy(&self) -> bool {
+        self.editor.busy || self.ipv6_busy
+    }
+
+    fn can_start(&self) -> bool {
+        !self.quitting && self.stop.is_none() && !self.network_busy()
+    }
+
+    fn reserve_login(&mut self) -> Option<Arc<AtomicBool>> {
+        if !self.can_start() {
+            return None;
+        }
+        let stop = Arc::new(AtomicBool::new(false));
+        self.stop = Some(Arc::clone(&stop));
+        Some(stop)
+    }
+
+    fn reserve_auto_login(&mut self) -> Option<(Preferences, Arc<AtomicBool>)> {
+        if self.page_probe_pending || self.pending_auto.is_none() {
+            return None;
+        }
+        let stop = self.reserve_login()?;
+        self.pending_auto.take().map(|(prefs, _)| (prefs, stop))
     }
 }
 
@@ -178,6 +250,20 @@ fn reconcile_page_probe_state(shared: &mut Shared, page: CampusPage) -> PageProb
 /// Callback invoked with every notification. There may be more than one (for
 /// example a daemon broadcasting to several IPC clients).
 pub type Sink = Arc<dyn Fn(Notification) + Send + Sync>;
+
+/// Immediate result for an in-process frontend. This is never serialized or
+/// replayed on state pushes, and contains no credentials.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CommandFeedback {
+    /// Other commands report their state through the usual snapshots.
+    None,
+    SettingsSaved,
+    PasswordCleared,
+    SelfServiceImported,
+    /// A command failed or completed only partially. The message belongs to
+    /// this operation, even if a background task changes the current status.
+    Error(String),
+}
 
 struct Inner {
     options: ServiceOptions,
@@ -248,6 +334,12 @@ impl Service {
         build_snapshot(&self.state(), &self.inner.settings)
     }
 
+    /// Account used by this session, independent of the remembered login form.
+    /// In-process only, so an unsaved account never enters an IPC snapshot.
+    pub fn active_username(&self) -> String {
+        self.state().active_username.clone()
+    }
+
     /// Initial login-form values for in-process frontends (includes the saved
     /// password, so it is not part of [`Snapshot`] and never crosses IPC).
     ///
@@ -256,7 +348,8 @@ impl Service {
     /// the user remembered there.
     pub fn form_seed(&self) -> FormSeed {
         let shared = self.state();
-        let prefs = shared.remembered.clone().unwrap_or_default();
+        let defaults = Preferences::default();
+        let prefs = shared.remembered.as_ref().unwrap_or(&defaults);
         let mut seed = FormSeed {
             username: if self.inner.settings.account.is_empty() {
                 String::new()
@@ -276,7 +369,7 @@ impl Service {
         if !prefs.username.is_empty() {
             seed.username = prefs.username.clone();
         }
-        if let Some(password) = saved_password_for_form(&prefs) {
+        if let Some(password) = saved_password_for_form(prefs) {
             seed.password = Some(password);
         }
         seed
@@ -286,7 +379,14 @@ impl Service {
     /// file write; long work is moved to background threads and reported through
     /// notifications.
     pub fn execute(&self, command: Command) -> CommandOutcome {
-        match command {
+        self.execute_with_feedback(command).0
+    }
+
+    /// Runs the command once and returns its usual outcome plus a typed result
+    /// for saving, clearing credentials or importing account information.
+    pub fn execute_with_feedback(&self, command: Command) -> (CommandOutcome, CommandFeedback) {
+        let completed = |(snapshot, feedback)| (CommandOutcome::Snapshot(snapshot), feedback);
+        let outcome = match command {
             Command::Login {
                 username,
                 password,
@@ -300,7 +400,13 @@ impl Service {
             Command::Probe { kind } => CommandOutcome::Snapshot(self.probe(kind)),
             Command::OpenNetworkEditor => CommandOutcome::Snapshot(self.open_network_editor()),
             Command::CloseNetworkEditor => {
-                self.with_state(|shared| shared.editor.visible = false);
+                self.with_state(|shared| {
+                    if !shared.editor.busy {
+                        shared.editor = initial_network_editor();
+                        shared.edit_adapter = None;
+                        shared.original_dns.clear();
+                    }
+                });
                 CommandOutcome::Snapshot(self.publish_snapshot())
             }
             Command::ApplyNetwork {
@@ -318,29 +424,33 @@ impl Service {
                 minimize_to_tray,
                 open_portal_on_login,
                 disable_ipv6,
-            } => CommandOutcome::Snapshot(self.save_settings(
-                username,
-                password,
-                auto_login,
-                auto_reconnect,
-                autostart,
-                minimize_to_tray,
-                open_portal_on_login,
-                disable_ipv6,
-            )),
+            } => {
+                return completed(self.save_settings(
+                    username,
+                    password,
+                    auto_login,
+                    auto_reconnect,
+                    autostart,
+                    minimize_to_tray,
+                    open_portal_on_login,
+                    disable_ipv6,
+                ));
+            }
             Command::ClearSavedPassword {
                 username,
                 auto_reconnect,
                 minimize_to_tray,
                 open_portal_on_login,
                 disable_ipv6,
-            } => CommandOutcome::Snapshot(self.clear_saved_password(
-                username,
-                auto_reconnect,
-                minimize_to_tray,
-                open_portal_on_login,
-                disable_ipv6,
-            )),
+            } => {
+                return completed(self.clear_saved_password(
+                    username,
+                    auto_reconnect,
+                    minimize_to_tray,
+                    open_portal_on_login,
+                    disable_ipv6,
+                ));
+            }
             Command::SetMinimizeToTray { enabled } => {
                 CommandOutcome::Snapshot(self.set_minimize_to_tray(enabled))
             }
@@ -353,10 +463,11 @@ impl Service {
             Command::ImportSelfService {
                 raw_text,
                 open_editor,
-            } => CommandOutcome::Snapshot(self.import_self_service(raw_text, open_editor)),
+            } => return completed(self.import_self_service(raw_text, open_editor)),
             Command::DiagnosticsText => CommandOutcome::Text(self.diagnostics_report()),
             Command::Shutdown => CommandOutcome::Snapshot(self.shutdown()),
-        }
+        };
+        (outcome, CommandFeedback::None)
     }
 
     /// Periodic housekeeping: online duration, auto-hide-after-login, pending
@@ -367,7 +478,7 @@ impl Service {
         let mut need_waiting_status = false;
         let mut publish = false;
         let mut balance_alert = None;
-        let mut prefs_to_save = None;
+        let mut balance_to_save = None;
 
         {
             let mut shared = self.state();
@@ -388,8 +499,8 @@ impl Service {
                     record.zero_reminded = true;
                     let updated = record.clone();
                     let prefs = shared.remembered.get_or_insert_with(Preferences::default);
-                    prefs.balance = Some(updated);
-                    prefs_to_save = Some(prefs.clone());
+                    prefs.balance = Some(updated.clone());
+                    balance_to_save = Some(updated);
                     balance_alert = text::balance_reminder_message(reminder, est)
                         .map(|message| (message, PAY_URL.to_string()));
                     publish = true;
@@ -401,8 +512,8 @@ impl Service {
                 && Instant::now() >= due
             {
                 shared.hide_at = None;
-                hide_note = Some("登录成功，已在托盘运行".to_string());
-                shared.tooltip = "登录成功，已在托盘运行".to_string();
+                shared.tooltip = "登录成功，已在后台运行".to_string();
+                hide_note = Some(shared.tooltip.clone());
                 publish = true;
             }
             if let Some(start) = shared.connected_since {
@@ -423,15 +534,18 @@ impl Service {
                     shared.connection_state = "未连接".to_string();
                     shared.status_detail = "自动登录等待网卡超时，请连接网络后手动连接".to_string();
                     publish = true;
-                } else {
+                } else if shared.can_start() {
                     check_auto_adapter = true;
                     need_waiting_status = shared.connection_state != "等待网络";
                 }
             }
         }
 
-        if let Some(prefs) = prefs_to_save {
-            let _ = persist_preferences(&prefs);
+        if let Some(balance) = balance_to_save {
+            let _ = persist_metadata(MetadataUpdate {
+                balance: Some(balance),
+                ..Default::default()
+            });
         }
 
         if let Some(note) = hide_note {
@@ -448,27 +562,19 @@ impl Service {
 
         if check_auto_adapter {
             if !adapter::list().is_empty() {
-                let auto_start = self.with_state(|shared| {
-                    if !shared.quitting && shared.stop.is_none() && !shared.page_probe_pending {
-                        shared.pending_auto.take().map(|(prefs, _)| prefs)
-                    } else {
-                        None
-                    }
-                });
-                if let Some(prefs) = auto_start {
+                if let Some((prefs, stop)) = self.with_state(Shared::reserve_auto_login) {
                     if publish {
                         self.publish();
                     }
                     if let Some((message, pay_url)) = balance_alert {
                         self.emit(Notification::ArrearsAlert { message, pay_url });
                     }
-                    self.login(prefs.username, prefs.password, prefs.auto_reconnect);
+                    self.login_reserved(prefs.username, prefs.password, prefs.auto_reconnect, stop);
                     return;
                 }
             } else if need_waiting_status {
                 let updated = self.with_state(|shared| {
-                    if !shared.quitting
-                        && shared.stop.is_none()
+                    if shared.can_start()
                         && !shared.page_probe_pending
                         && shared.pending_auto.is_some()
                         && shared.connection_state != "等待网络"
@@ -543,6 +649,7 @@ impl Service {
                 self.with_state(|shared| {
                     // A locked/missing keyring must not erase UI preferences or
                     // trigger auto-login with an empty/stale password.
+                    shared.credentials_unavailable = true;
                     if let Some(prefs) = non_sensitive {
                         shared.minimize_to_tray = prefs.minimize_to_tray;
                         shared.open_portal_on_login = prefs.open_portal_on_login;
@@ -656,30 +763,34 @@ impl Service {
     /// frontend can render; a successful call returns after the reconnect-loop
     /// thread has been spawned.
     fn login(&self, username: String, password: String, auto_reconnect: bool) -> Snapshot {
-        enum StartState {
-            Quitting,
-            AlreadyRunning,
-            Ready,
-        }
-        let state = self.with_state(|shared| {
-            if shared.quitting {
-                StartState::Quitting
-            } else if shared.stop.is_some() {
-                StartState::AlreadyRunning
-            } else {
+        let stop = self.with_state(|shared| {
+            let stop = shared.reserve_login();
+            if stop.is_some() {
                 shared.pending_auto = None;
-                StartState::Ready
+            } else if !shared.quitting {
+                shared.status_detail = if shared.network_busy() {
+                    "正在应用网络设置，请稍后再连接"
+                } else {
+                    "连接已在进行中"
+                }
+                .into();
             }
+            stop
         });
-        match state {
-            StartState::Quitting => return self.snapshot(),
-            StartState::AlreadyRunning => {
-                self.set_status("连接已在进行中");
-                return self.publish_snapshot();
-            }
-            StartState::Ready => {}
-        }
-        let (login_balance_alert, prefs_to_save) = self.with_state(|shared| {
+        let Some(stop) = stop else {
+            return self.publish_snapshot();
+        };
+        self.login_reserved(username, password, auto_reconnect, stop)
+    }
+
+    fn login_reserved(
+        &self,
+        username: String,
+        password: String,
+        auto_reconnect: bool,
+        stop: Arc<AtomicBool>,
+    ) -> Snapshot {
+        let (login_balance_alert, balance_to_save) = self.with_state(|shared| {
             shared.arrears_alerted_this_login = false;
             if username.trim().is_empty() || password.is_empty() {
                 return (None, None);
@@ -696,11 +807,10 @@ impl Service {
                     shared.arrears_alerted_this_login = true;
                     let updated = record.clone();
                     let prefs = shared.remembered.get_or_insert_with(Preferences::default);
-                    prefs.balance = Some(updated);
-                    let save = prefs.clone();
+                    prefs.balance = Some(updated.clone());
                     let alert = text::balance_reminder_message(reminder, est)
                         .map(|message| (message, PAY_URL.to_string()));
-                    (alert, Some(save))
+                    (alert, Some(updated))
                 }
                 BalanceReminder::EveryLoginArrears => {
                     shared.arrears_alerted_this_login = true;
@@ -710,8 +820,11 @@ impl Service {
                 }
             }
         });
-        if let Some(prefs) = prefs_to_save {
-            let _ = persist_preferences(&prefs);
+        if let Some(balance) = balance_to_save {
+            let _ = persist_metadata(MetadataUpdate {
+                balance: Some(balance),
+                ..Default::default()
+            });
         }
         if let Some((message, pay_url)) = login_balance_alert {
             self.emit(Notification::ArrearsAlert { message, pay_url });
@@ -741,6 +854,12 @@ impl Service {
                     ));
                 }
                 self.with_state(|shared| {
+                    shared.stop = None;
+                    if stop.load(Ordering::Relaxed) {
+                        shared.connection_state = "未连接".into();
+                        shared.status_detail = "已取消连接".into();
+                        return;
+                    }
                     set_diagnosis_failure_in_state(
                         shared,
                         issue.source,
@@ -751,7 +870,9 @@ impl Service {
                     shared.connection_state = "未连接".to_string();
                     shared.status_detail = issue.status_detail;
                 });
-                return self.publish_snapshot();
+                let snapshot = self.publish_snapshot();
+                self.maybe_emit_exit_ready();
+                return snapshot;
             }
         };
 
@@ -791,14 +912,18 @@ impl Service {
                 .join(", ")
         ));
 
-        let stop = Arc::new(AtomicBool::new(false));
         let reconnect_allowed = Arc::new(AtomicBool::new(auto_reconnect));
         let active_username = trimmed_username.to_string();
         let initial_snapshot = self.with_state(|shared| {
+            if shared.quitting || shared.network_busy() || stop.load(Ordering::Relaxed) {
+                shared.stop = None;
+                shared.connection_state = "未连接".into();
+                shared.status_detail = "已取消连接".into();
+                return None;
+            }
             shared.adapter_view = adapter_view(&found);
             shared.adapter_view.mac_mismatch_warning =
                 text::mac_mismatch_warning(shared.registered_mac.as_deref(), &shared.adapter_view);
-            shared.stop = Some(Arc::clone(&stop));
             shared.reconnect_allowed = Arc::clone(&reconnect_allowed);
             shared.connected_since = None;
             shared.pending_auto = None;
@@ -807,8 +932,13 @@ impl Service {
             shared.failure.arrears = false;
             shared.connection_state = "连接中".to_string();
             shared.status_detail = "正在联系校园网服务器…".to_string();
-            build_snapshot(shared, &self.inner.settings)
+            Some(build_snapshot(shared, &self.inner.settings))
         });
+        let Some(initial_snapshot) = initial_snapshot else {
+            let snapshot = self.publish_snapshot();
+            self.maybe_emit_exit_ready();
+            return snapshot;
+        };
         self.broadcast(Notification::State {
             snapshot: initial_snapshot.clone(),
         });
@@ -1043,6 +1173,7 @@ impl Service {
         let (exit_ready, already_alerted) = self.with_state(|shared| {
             let already_alerted = shared.arrears_alerted_this_login;
             shared.stop = None;
+            shared.active_username.clear();
             shared.connected_since = None;
             shared.hide_at = None;
             shared.portal_opened_for_session = false;
@@ -1079,24 +1210,19 @@ impl Service {
     }
 
     fn logout(&self) -> Snapshot {
-        let had_pending = self.with_state(|shared| shared.pending_auto.take().is_some());
-        if had_pending {
-            self.set_connection("未连接", "已取消自动登录");
-            return self.publish_snapshot();
-        }
-        let stop = self.with_state(|shared| {
+        self.with_state(|shared| {
             shared.reconnect_allowed.store(false, Ordering::Relaxed);
-            shared.stop.clone()
-        });
-        match stop {
-            Some(stop) => {
+            if let Some(stop) = &shared.stop {
                 stop.store(true, Ordering::Relaxed);
-                self.set_connection("断开中", "正在下线…");
+                shared.connection_state = "断开中".into();
+                shared.status_detail = "正在下线…".into();
+            } else if shared.pending_auto.take().is_some() {
+                shared.connection_state = "未连接".into();
+                shared.status_detail = "已取消自动登录".into();
+            } else {
+                shared.status_detail = "当前没有进行中的连接".into();
             }
-            None => {
-                self.set_status("当前没有进行中的连接");
-            }
-        }
+        });
         self.publish_snapshot()
     }
 
@@ -1179,72 +1305,48 @@ impl Service {
             self.set_status(reason);
             return self.publish_snapshot();
         }
-        let blocked = self.with_state(|shared| {
-            shared.stop.is_some() || shared.quitting || shared.editor.busy || shared.ipv6_busy
-        });
-        if blocked {
+        if !self.with_state(|shared| shared.can_start()) {
             return self.snapshot();
         }
         let Some(found) = text::select_route_adapter(&self.inner.settings) else {
             self.set_status("未找到可配置的物理网卡");
             return self.publish_snapshot();
         };
-        let mask = found
-            .details
-            .subnet_mask
-            .map(|ip| ip.to_string())
-            .unwrap_or_default();
-        let gateway = found
-            .details
-            .gateways
-            .iter()
-            .find(|ip| ip.is_ipv4())
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let dns = found
-            .details
-            .dns
-            .iter()
-            .find(|ip| ip.is_ipv4())
-            .map(ToString::to_string)
-            .unwrap_or_default();
-        let editor = NetworkEditorView {
-            visible: true,
-            adapter_name: found.friendly_name.clone(),
-            ip: found.ipv4.to_string(),
-            mask,
-            gateway,
-            dns,
-            message: "应用时会请求管理员权限，并可能短暂中断此网卡的连接。".to_string(),
-            busy: false,
-        };
         self.with_state(|shared| {
-            shared.pending_auto = None;
-            shared.edit_adapter = Some(found);
-            shared.editor = editor;
+            // Adapter enumeration releases the state lock. A concurrent apply
+            // must never have its busy flag reset by a late editor open.
+            if !shared.can_start() {
+                return;
+            }
+            shared.select_editor_adapter(found);
         });
         self.publish_snapshot()
     }
 
     fn apply_network(&self, ip: &str, mask: &str, gateway: &str, dns: &str) -> Snapshot {
-        let config = match static_ipv4::Configuration::parse(ip, mask, gateway, dns) {
-            Ok(config) => config,
-            Err(error) => {
-                self.with_state(|shared| shared.editor.message = error);
-                return self.publish_snapshot();
-            }
-        };
-        let (blocked, edit_adapter) = self.with_state(|shared| {
+        let (blocked, edit_adapter, original_dns) = self.with_state(|shared| {
             (
-                shared.editor.busy || shared.ipv6_busy || shared.stop.is_some() || shared.quitting,
+                !shared.can_start(),
                 shared.edit_adapter.clone(),
+                shared.original_dns.clone(),
             )
         });
         if blocked {
             return self.snapshot();
         }
+        let config =
+            match static_ipv4::Configuration::parse_edit(ip, mask, gateway, dns, &original_dns) {
+                Ok(config) => config,
+                Err(error) => {
+                    self.with_state(|shared| shared.editor.message = error);
+                    return self.publish_snapshot();
+                }
+            };
         let Some(found) = edit_adapter else {
-            return self.snapshot();
+            self.with_state(|shared| {
+                shared.editor.message = "请连接物理网卡后重新打开网络设置".into()
+            });
+            return self.publish_snapshot();
         };
         // Confirm that the selected physical adapter still exists before elevation.
         if !adapter::list().iter().any(|item| {
@@ -1259,10 +1361,8 @@ impl Service {
             return self.publish_snapshot();
         }
         let started = self.with_state(|shared| {
-            if shared.editor.busy
-                || shared.ipv6_busy
-                || shared.stop.is_some()
-                || shared.quitting
+            if !shared.can_start()
+                || shared.original_dns != original_dns
                 || shared.edit_adapter.as_ref().is_none_or(|current| {
                     current.stable_id != found.stable_id
                         || current.interface_index != found.interface_index
@@ -1273,6 +1373,10 @@ impl Service {
                 return false;
             }
             shared.editor.busy = true;
+            shared.editor.ip = ip.trim().into();
+            shared.editor.mask = mask.trim().into();
+            shared.editor.gateway = gateway.trim().into();
+            shared.editor.dns = dns.trim().into();
             shared.editor.message = "等待管理员授权与应用结果…".to_string();
             true
         });
@@ -1289,7 +1393,12 @@ impl Service {
             backend.with_state(|shared| {
                 shared.editor.busy = false;
                 shared.editor.message = match result {
-                    Ok(()) => "IPv4 设置已应用，可返回主界面连接".to_string(),
+                    Ok(()) => {
+                        if !shared.editor.dns.is_empty() {
+                            shared.original_dns.clone_from(&shared.editor.dns);
+                        }
+                        "IPv4 设置已应用，可返回主界面连接".to_string()
+                    }
                     Err(error) => error,
                 };
             });
@@ -1310,8 +1419,24 @@ impl Service {
         minimize_to_tray: bool,
         open_portal_on_login: bool,
         disable_ipv6: bool,
-    ) -> Snapshot {
+    ) -> (Snapshot, CommandFeedback) {
         let password_cleared = password.is_empty();
+        if let Some(message) = self.with_state(|shared| {
+            let message = if shared.ipv6_busy {
+                "请等待 IPv6 设置完成后再保存"
+            } else if shared.credentials_unavailable && password_cleared {
+                "原凭据未读取，请输入密码后保存或明确选择清除密码"
+            } else {
+                return None;
+            };
+            shared.config_status = Some(message.into());
+            Some(message)
+        }) {
+            return (
+                self.publish_snapshot(),
+                CommandFeedback::Error(message.into()),
+            );
+        }
         let (existing_balance, existing_mac) = self.with_state(|shared| {
             (
                 shared
@@ -1377,10 +1502,14 @@ impl Service {
                 shared.hide_at = None;
             }
             shared.config_status = Some(config_status);
-            if let Some(enabled) = autostart_now {
-                shared.autostart = Some(enabled);
-            }
             if saved {
+                // A failed readback must not overwrite the checkbox with the
+                // old startup state after an otherwise successful save.
+                shared.autostart = autostart_now;
+                shared.credentials_unavailable = false;
+                // A pending startup attempt contains a copy of the previous
+                // account and password. New settings apply on the next launch.
+                shared.cancel_auto_login();
                 shared.disable_ipv6 = disable_ipv6;
                 // Mirrors what is now on disk, so the next snapshot does not keep
                 // showing the previously saved account.
@@ -1392,7 +1521,11 @@ impl Service {
         self.broadcast(Notification::State {
             snapshot: snapshot.clone(),
         });
-        snapshot
+        let feedback = match result {
+            Ok(()) => CommandFeedback::SettingsSaved,
+            Err(message) => CommandFeedback::Error(message),
+        };
+        (snapshot, feedback)
     }
 
     fn clear_saved_password(
@@ -1402,8 +1535,8 @@ impl Service {
         minimize_to_tray: bool,
         open_portal_on_login: bool,
         disable_ipv6: bool,
-    ) -> Snapshot {
-        let (existing_balance, existing_mac) = self.with_state(|shared| {
+    ) -> (Snapshot, CommandFeedback) {
+        let (existing_balance, existing_mac, disable_ipv6) = self.with_state(|shared| {
             (
                 shared
                     .balance
@@ -1415,6 +1548,11 @@ impl Service {
                         .as_ref()
                         .and_then(|p| p.registered_mac.clone())
                 }),
+                if shared.ipv6_busy {
+                    shared.disable_ipv6
+                } else {
+                    disable_ipv6
+                },
             )
         });
         let prefs = text::cleared_password_preferences(
@@ -1426,50 +1564,54 @@ impl Service {
             existing_balance,
             existing_mac,
         );
-        let saved = if test_preferences_override().is_some() {
-            true
+        let result = if test_preferences_override().is_some() {
+            Ok(())
         } else {
-            preferences::path()
-                .and_then(|path| preferences::save(&path, &prefs))
-                .is_ok()
+            preferences::path().and_then(|path| preferences::save(&path, &prefs))
         };
+        self.finish_password_clear(prefs, result)
+    }
+
+    fn finish_password_clear(
+        &self,
+        prefs: Preferences,
+        result: std::io::Result<()>,
+    ) -> (Snapshot, CommandFeedback) {
         let ini_has_password = !self.inner.settings.password.is_empty();
-        let snapshot = self.with_state(|shared| {
-            shared.pending_auto = None;
+        let (snapshot, feedback) = self.with_state(|shared| {
+            // Even a failed deletion must stop further automatic use of this
+            // session's credentials. Only a successful write changes the seed.
+            shared.cancel_auto_login();
             shared.reconnect_allowed.store(false, Ordering::Relaxed);
-            shared.minimize_to_tray = minimize_to_tray;
-            shared.open_portal_on_login = open_portal_on_login;
-            shared.disable_ipv6 = disable_ipv6;
-            // Reports the cleared persisted preference (auto-login off, password
-            // empty) without modelling the form-clearing that used to live in the
-            // window.
-            shared.remembered = Some(prefs);
-            shared.config_status = Some(
-                if saved {
-                    "已清除此程序保存的密码"
-                } else {
-                    "密码已从界面清除，但清除状态未能保存"
-                }
-                .to_string(),
-            );
             if shared.connection_state == "重连中" {
                 shared.failure.retry = "已取消重连；不会再使用本次会话凭据".to_string();
             }
-            shared.status_detail = if ini_has_password {
-                if saved {
-                    "此程序保存的密码已清除；drcom.ini 中仍有你配置的密码，本程序不会自动回填或修改它"
-                } else {
-                    "界面密码已清空，但清除状态未保存；drcom.ini 仍由你管理，当前不会自动重连"
+            let feedback = match result {
+                Ok(()) => {
+                    shared.credentials_unavailable = false;
+                    shared.minimize_to_tray = prefs.minimize_to_tray;
+                    shared.open_portal_on_login = prefs.open_portal_on_login;
+                    shared.disable_ipv6 = prefs.disable_ipv6;
+                    shared.remembered = Some(prefs);
+                    shared.config_status = Some("已清除此程序保存的密码".into());
+                    shared.status_detail = if ini_has_password {
+                        "此程序保存的密码已清除；drcom.ini 中仍有你配置的密码，本程序不会自动回填或修改它"
+                    } else {
+                        "已清除保存的密码；当前 UDP 保活继续运行，连接中断后不会用旧密码重连"
+                    }
+                    .to_string();
+                    CommandFeedback::PasswordCleared
                 }
-            } else if saved {
-                "已清除保存的密码；当前 UDP 保活继续运行，连接中断后不会用旧密码重连"
-            } else {
-                "界面密码已清空；当前 UDP 保活继续运行，连接中断后不会自动重连"
-            }
-            .to_string();
-            build_snapshot(shared, &self.inner.settings)
+                Err(error) => {
+                    shared.config_status = Some("清除密码未完成，请重试".into());
+                    let message = format!("清除密码未完成：{error}");
+                    shared.status_detail = format!("{message}。本次已取消自动登录和重连");
+                    CommandFeedback::Error(message)
+                }
+            };
+            (build_snapshot(shared, &self.inner.settings), feedback)
         });
-        event_log::record(if saved {
+        event_log::record(if feedback == CommandFeedback::PasswordCleared {
             "用户清除已保存密码；取消待自动登录并停用后续凭据重连"
         } else {
             "用户请求清除已保存密码；保存清除状态失败，取消待自动登录并停用后续凭据重连"
@@ -1477,7 +1619,7 @@ impl Service {
         self.broadcast(Notification::State {
             snapshot: snapshot.clone(),
         });
-        snapshot
+        (snapshot, feedback)
     }
 
     /// Applies the (unsaved) "关闭到托盘" checkbox immediately; saving is the
@@ -1529,7 +1671,7 @@ impl Service {
             Ready,
         }
         let gate = self.with_state(|shared| {
-            if shared.quitting || shared.ipv6_busy || shared.editor.busy {
+            if shared.quitting || shared.network_busy() {
                 StartIpv6::Blocked
             } else if shared.stop.is_some() {
                 StartIpv6::SessionActive
@@ -1554,12 +1696,7 @@ impl Service {
         };
 
         let started = self.with_state(|shared| {
-            if shared.quitting
-                || shared.ipv6_busy
-                || shared.editor.busy
-                || shared.stop.is_some()
-                || shared.disable_ipv6 == enabled
-            {
+            if !shared.can_start() || shared.disable_ipv6 == enabled {
                 return false;
             }
             shared.ipv6_busy = true;
@@ -1629,126 +1766,139 @@ impl Service {
     }
 
     fn persist_disable_ipv6(&self, enabled: bool) -> Result<(), String> {
-        let mut prefs = self.with_state(|shared| shared.remembered.clone().unwrap_or_default());
-        prefs.disable_ipv6 = enabled;
-        persist_preferences(&prefs)?;
-        self.with_state(|shared| shared.remembered = Some(prefs));
+        persist_metadata(MetadataUpdate {
+            disable_ipv6: Some(enabled),
+            ..Default::default()
+        })?;
+        self.with_state(|shared| {
+            shared
+                .remembered
+                .get_or_insert_with(Preferences::default)
+                .disable_ipv6 = enabled
+        });
         Ok(())
     }
 
-    fn import_self_service(&self, raw_text: String, open_editor: bool) -> Snapshot {
+    fn import_self_service(
+        &self,
+        raw_text: String,
+        open_editor: bool,
+    ) -> (Snapshot, CommandFeedback) {
         let parsed = match self_service::parse(&raw_text) {
             Ok(info) => info,
             Err(error) => {
                 self.with_state(|shared| {
                     shared.status_detail = error.clone();
-                    shared.editor.message = error;
+                    shared.editor.message = error.clone();
                 });
-                return self.publish_snapshot();
+                return (self.publish_snapshot(), CommandFeedback::Error(error));
             }
         };
 
         let cur_ym = event_log::local_year_month();
         let route_adapter = text::select_route_adapter(&self.inner.settings);
 
-        let (prefs_to_save, fill_username, balance_alert, imported_summary) =
-            self.with_state(|shared| {
-                if let Some(mac) = &parsed.mac {
-                    shared.registered_mac = Some(mac.clone());
-                }
-                if let Some(base_balance) = parsed.balance {
-                    shared.balance = Some(BalanceRecord {
-                        base_balance,
-                        recorded_year: cur_ym.0,
-                        recorded_month: cur_ym.1,
-                        zero_reminded: false,
-                    });
-                }
-                shared.last_checked_ym = cur_ym;
+        let (update, fill_username, balance_alert, imported_summary) = self.with_state(|shared| {
+            if let Some(mac) = &parsed.mac {
+                shared.registered_mac = Some(mac.clone());
+            }
+            if let Some(base_balance) = parsed.balance {
+                shared.balance = Some(BalanceRecord {
+                    base_balance,
+                    recorded_year: cur_ym.0,
+                    recorded_month: cur_ym.1,
+                    zero_reminded: false,
+                });
+            }
+            shared.last_checked_ym = cur_ym;
 
-                if let Some(found) = &route_adapter {
-                    shared.adapter_view = adapter_view(found);
-                    if shared.edit_adapter.is_none() && !shared.editor.busy {
-                        shared.edit_adapter = Some(found.clone());
-                        shared.editor.adapter_name = found.friendly_name.clone();
-                    }
+            if let Some(found) = &route_adapter {
+                shared.adapter_view = adapter_view(found);
+                if open_editor && shared.edit_adapter.is_none() && shared.can_start() {
+                    shared.select_editor_adapter(found.clone());
                 }
-                shared.adapter_view.mac_mismatch_warning = text::mac_mismatch_warning(
-                    shared.registered_mac.as_deref(),
-                    &shared.adapter_view,
-                );
+            }
+            shared.adapter_view.mac_mismatch_warning =
+                text::mac_mismatch_warning(shared.registered_mac.as_deref(), &shared.adapter_view);
 
-                if !shared.editor.busy {
-                    if let Some(ip) = &parsed.ipv4 {
-                        shared.editor.ip = ip.clone();
-                    }
-                    if let Some(mask) = &parsed.mask {
-                        shared.editor.mask = mask.clone();
-                    }
-                    if let Some(gateway) = &parsed.gateway {
-                        shared.editor.gateway = gateway.clone();
-                    }
-                    if let Some(dns) = &parsed.primary_dns {
-                        shared.editor.dns = dns.clone();
-                    }
-                    if open_editor {
-                        shared.editor.visible = true;
-                    }
+            if shared.can_start() {
+                if let Some(ip) = &parsed.ipv4 {
+                    shared.editor.ip = ip.clone();
                 }
-
-                let mut reminder_alert = None;
-                if let Some(ref mut record) = shared.balance {
-                    let (est, reminder) =
-                        self_service::evaluate_reminder(record, cur_ym.0, cur_ym.1, true);
-                    if reminder == BalanceReminder::ZeroOnce {
-                        record.zero_reminded = true;
-                    }
-                    reminder_alert = text::balance_reminder_message(reminder, est)
-                        .map(|message| (message, PAY_URL.to_string()));
+                if let Some(mask) = &parsed.mask {
+                    shared.editor.mask = mask.clone();
                 }
+                if let Some(gateway) = &parsed.gateway {
+                    shared.editor.gateway = gateway.clone();
+                }
+                if let Some(dns) = &parsed.primary_dns {
+                    shared.editor.dns = dns.clone();
+                }
+                if open_editor {
+                    shared.cancel_auto_login();
+                    shared.editor.visible = true;
+                }
+            }
 
-                let prefs = shared.remembered.get_or_insert_with(Preferences::default);
-                prefs.balance = shared.balance.clone();
-                prefs.registered_mac = shared.registered_mac.clone();
-                let save_prefs = prefs.clone();
+            let mut reminder_alert = None;
+            if let Some(ref mut record) = shared.balance {
+                let (est, reminder) =
+                    self_service::evaluate_reminder(record, cur_ym.0, cur_ym.1, true);
+                if reminder == BalanceReminder::ZeroOnce {
+                    record.zero_reminded = true;
+                }
+                reminder_alert = text::balance_reminder_message(reminder, est)
+                    .map(|message| (message, PAY_URL.to_string()));
+            }
 
-                let mac_note = if !shared.adapter_view.mac_mismatch_warning.is_empty() {
-                    shared.adapter_view.mac_mismatch_warning.clone()
-                } else if parsed.mac.is_some() && shared.adapter_view.available {
-                    "MAC 与当前物理网卡一致".to_string()
+            let prefs = shared.remembered.get_or_insert_with(Preferences::default);
+            prefs.balance = shared.balance.clone();
+            prefs.registered_mac = shared.registered_mac.clone();
+            let update = MetadataUpdate {
+                balance: prefs.balance.clone(),
+                registered_mac: parsed.mac.clone(),
+                ..Default::default()
+            };
+
+            let mac_note = if !shared.adapter_view.mac_mismatch_warning.is_empty() {
+                shared.adapter_view.mac_mismatch_warning.clone()
+            } else if parsed.mac.is_some() && shared.adapter_view.available {
+                "MAC 与当前物理网卡一致".to_string()
+            } else {
+                String::new()
+            };
+
+            let mut summary_parts = vec!["已导入自助服务平台信息".to_string()];
+            if !mac_note.is_empty() {
+                summary_parts.push(mac_note);
+            }
+            let summary = summary_parts.join("；");
+            if !shared.editor.busy {
+                shared.editor.message = if parsed.ipv4.is_some()
+                    || parsed.mask.is_some()
+                    || parsed.gateway.is_some()
+                    || parsed.primary_dns.is_some()
+                {
+                    format!("{summary}；请确认静态 IP 后点击「应用 IPv4 设置」")
                 } else {
-                    String::new()
+                    summary.clone()
                 };
+            }
+            shared.status_detail = summary.clone();
 
-                let mut summary_parts = vec!["已导入自助服务平台信息".to_string()];
-                if !mac_note.is_empty() {
-                    summary_parts.push(mac_note);
-                }
-                let summary = summary_parts.join("；");
-                if !shared.editor.busy {
-                    shared.editor.message = if parsed.ipv4.is_some()
-                        || parsed.mask.is_some()
-                        || parsed.gateway.is_some()
-                        || parsed.primary_dns.is_some()
-                    {
-                        format!("{summary}；请确认静态 IP 后点击保存应用")
-                    } else {
-                        summary.clone()
-                    };
-                }
-                shared.status_detail = summary.clone();
+            (update, parsed.username.clone(), reminder_alert, summary)
+        });
 
-                (save_prefs, parsed.username.clone(), reminder_alert, summary)
-            });
-
-        if let Err(err) = persist_preferences(&prefs_to_save) {
+        let feedback = if let Err(err) = persist_metadata(update) {
             event_log::record(&format!("导入自助服务信息后保存配置失败：{err}"));
             self.with_state(|shared| {
                 shared.status_detail = format!("{imported_summary}（配置未持久化：{err}）");
             });
+            CommandFeedback::Error(format!("已导入，但配置保存失败：{err}"))
         } else {
             event_log::record(&imported_summary);
-        }
+            CommandFeedback::SelfServiceImported
+        };
 
         let snapshot = self.publish_snapshot();
         if let Some(username) = fill_username {
@@ -1757,7 +1907,7 @@ impl Service {
         if let Some((message, pay_url)) = balance_alert {
             self.emit(Notification::ArrearsAlert { message, pay_url });
         }
-        snapshot
+        (snapshot, feedback)
     }
 
     fn shutdown(&self) -> Snapshot {
@@ -2087,7 +2237,9 @@ fn set_session_failure_in_state(
 
 /// The current snapshot, built from the shared state and the immutable settings.
 fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
-    let prefs = shared.remembered.clone().unwrap_or_default();
+    // Snapshots are sent every second. Don't duplicate the saved password.
+    let defaults = Preferences::default();
+    let prefs = shared.remembered.as_ref().unwrap_or(&defaults);
     let (cur_y, cur_m) = event_log::local_year_month();
     let mut adapter = shared.adapter_view.clone();
     adapter.mac_mismatch_warning =
@@ -2139,12 +2291,12 @@ fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
     }
 }
 
-fn persist_preferences(prefs: &Preferences) -> Result<(), String> {
+fn persist_metadata(update: MetadataUpdate) -> Result<(), String> {
     if test_preferences_override().is_some() {
         return Ok(());
     }
     let path = preferences::path().map_err(|e| e.to_string())?;
-    preferences::save(&path, prefs).map_err(|e| e.to_string())
+    preferences::update_metadata(&path, update).map_err(|e| e.to_string())
 }
 
 // ---------------------------------------------------------------------------
@@ -2430,6 +2582,196 @@ mod tests {
     }
 
     #[test]
+    fn unavailable_credentials_require_explicit_clear_or_new_password() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        service.with_state(|shared| shared.credentials_unavailable = true);
+        let (snapshot, feedback) = service.save_settings(
+            "student".into(),
+            String::new(),
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert!(matches!(feedback, CommandFeedback::Error(_)));
+        assert!(
+            snapshot
+                .settings
+                .config_status
+                .unwrap()
+                .contains("原凭据未读取")
+        );
+        assert!(
+            !service
+                .state()
+                .remembered
+                .as_ref()
+                .unwrap()
+                .password_cleared
+        );
+        let (_, feedback) =
+            service.clear_saved_password("student".into(), true, true, false, false);
+        assert_eq!(feedback, CommandFeedback::PasswordCleared);
+        let shared = service.state();
+        assert!(shared.remembered.as_ref().unwrap().password_cleared);
+        assert!(!shared.credentials_unavailable);
+    }
+
+    #[test]
+    fn failed_password_deletion_keeps_the_previous_seed_and_stops_automatic_retries() {
+        let prefs = Preferences {
+            username: "previous".into(),
+            password: "test-value".into(),
+            auto_login: true,
+            ..default_prefs()
+        };
+        let service = service_with_preferences(Some(prefs.clone()), None);
+        service.with_state(|shared| {
+            shared.pending_auto = Some((prefs, Instant::now() + Duration::from_secs(90)));
+            shared.reconnect_allowed.store(true, Ordering::Relaxed);
+        });
+        let (snapshot, feedback) = service.finish_password_clear(
+            Preferences {
+                password_cleared: true,
+                ..default_prefs()
+            },
+            Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "locked",
+            )),
+        );
+        assert!(matches!(feedback, CommandFeedback::Error(message) if message.contains("locked")));
+        assert_eq!(snapshot.settings.username, "previous");
+        assert!(snapshot.settings.auto_login);
+        assert_eq!(service.form_seed().password.as_deref(), Some("test-value"));
+        let shared = service.state();
+        assert!(shared.pending_auto.is_none());
+        assert!(!shared.reconnect_allowed.load(Ordering::Relaxed));
+    }
+
+    #[test]
+    fn saving_new_account_cancels_startup_attempt_with_old_credentials() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        service.with_state(|shared| {
+            shared.pending_auto = Some((default_prefs(), Instant::now() + Duration::from_secs(90)));
+            shared.connection_state = "等待网络".into();
+        });
+        let (snapshot, feedback) = service.save_settings(
+            "student".into(),
+            "secret".into(),
+            false,
+            true,
+            false,
+            true,
+            false,
+            false,
+        );
+        assert_eq!(feedback, CommandFeedback::SettingsSaved);
+        assert!(!snapshot.connection.session_active);
+        assert!(service.state().pending_auto.is_none());
+    }
+
+    #[test]
+    fn network_changes_defer_auto_login_and_reject_manual_login() {
+        for ipv6 in [false, true] {
+            let service = service_with_preferences(Some(default_prefs()), None);
+            service.with_state(|shared| {
+                shared.editor.busy = !ipv6;
+                shared.ipv6_busy = ipv6;
+                shared.pending_auto =
+                    Some((default_prefs(), Instant::now() + Duration::from_secs(90)));
+            });
+            service.tick();
+            let blocked = service.login(String::new(), String::new(), false);
+            assert_eq!(blocked.connection.detail, "正在应用网络设置，请稍后再连接");
+            service.with_state(|shared| {
+                assert!(shared.reserve_auto_login().is_none());
+                assert!(shared.pending_auto.is_some());
+                assert!(shared.stop.is_none());
+                shared.editor.busy = false;
+                shared.ipv6_busy = false;
+                let (_, stop) = shared.reserve_auto_login().unwrap();
+                assert!(Arc::ptr_eq(&stop, shared.stop.as_ref().unwrap()));
+                assert!(shared.pending_auto.is_none());
+                assert!(!shared.can_start());
+                assert!(shared.reserve_login().is_none());
+            });
+        }
+    }
+
+    #[test]
+    fn shutdown_during_preflight_releases_reservation_and_exits_once() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        let stop = service.with_state(Shared::reserve_login).unwrap();
+        service.shutdown();
+        assert!(stop.load(Ordering::Relaxed));
+        assert!(
+            !received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|n| matches!(n, Notification::ExitReady))
+        );
+        let snapshot = service.login_reserved(String::new(), String::new(), false, stop);
+        assert!(!snapshot.connection.session_active);
+        assert!(service.state().stop.is_none());
+        service.shutdown();
+        assert_eq!(
+            received
+                .lock()
+                .unwrap()
+                .iter()
+                .filter(|n| matches!(n, Notification::ExitReady))
+                .count(),
+            1
+        );
+    }
+
+    #[test]
+    fn closing_editor_drops_stale_adapter_and_dns_but_cannot_interrupt_apply() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        service.with_state(|shared| {
+            shared.pending_auto = Some((default_prefs(), Instant::now() + Duration::from_secs(90)));
+            shared.connection_state = "等待网络".into();
+            shared.select_editor_adapter(adapter::AdapterInfo {
+                stable_id: "en0".into(),
+                friendly_name: "Wi-Fi".into(),
+                description: String::new(),
+                ipv4: "10.0.0.2".parse().unwrap(),
+                mac: 1,
+                is_wireless: true,
+                has_gateway: true,
+                interface_index: 1,
+                details: adapter::NetworkDetails {
+                    dns: vec![
+                        "::1".parse().unwrap(),
+                        "1.1.1.1".parse().unwrap(),
+                        "8.8.8.8".parse().unwrap(),
+                    ],
+                    ..Default::default()
+                },
+            });
+            assert_eq!(shared.editor.dns, "1.1.1.1");
+            assert_eq!(shared.connection_state, "未连接");
+            shared.editor.dns = "9.9.9.9".into();
+            assert_eq!(shared.original_dns, "1.1.1.1");
+            shared.editor.busy = true;
+        });
+        service.execute(Command::CloseNetworkEditor);
+        assert!(service.snapshot().network_editor.visible);
+        service.with_state(|shared| shared.editor.busy = false);
+        service.execute(Command::CloseNetworkEditor);
+        let state = service.state();
+        assert!(!state.editor.visible);
+        assert!(state.edit_adapter.is_none());
+        assert!(state.original_dns.is_empty());
+    }
+
+    #[test]
     fn login_with_empty_credentials_never_starts_a_session() {
         let service = service_with_preferences(Some(default_prefs()), None);
         let snapshot = match service.execute(Command::Login {
@@ -2642,7 +2984,7 @@ mod tests {
         assert!(
             received.iter().any(|notification| matches!(
                 notification,
-                Notification::HideToTray { note } if note == "登录成功，已在托盘运行"
+                Notification::HideToTray { note } if note == "登录成功，已在后台运行"
             )),
             "auto-hide must be a notification: {received:?}"
         );
@@ -2729,6 +3071,33 @@ mod tests {
             Some("保存未完成")
         );
         assert_eq!(snapshot.connection.detail, "缺少 account（账号）");
+    }
+
+    #[test]
+    fn active_account_is_separate_from_the_form_and_absent_from_ipc() {
+        let service = service_with_preferences(
+            Some(Preferences {
+                username: "saved-user".into(),
+                password: "saved-password".into(),
+                ..default_prefs()
+            }),
+            None,
+        );
+        service.with_state(|shared| shared.active_username = "active-user".into());
+        service.on_event(SessionEvent::Phase(SessionPhase::Online));
+        assert_eq!(service.active_username(), "active-user");
+        assert_eq!(service.form_seed().username, "saved-user");
+        assert_eq!(
+            service.form_seed().password.as_deref(),
+            Some("saved-password")
+        );
+        assert!(
+            !serde_json::to_string(&service.snapshot())
+                .unwrap()
+                .contains("active-user")
+        );
+        service.finish(Ok(()), Duration::ZERO);
+        assert!(service.active_username().is_empty());
     }
 
     #[test]
@@ -2905,10 +3274,12 @@ mod tests {
                       子网掩码\t255.255.255.0\n\
                       首选DNS\t10.10.10.10\n\
                       备用DNS\t202.98.18.3\n";
-        let snap = match service.execute(Command::ImportSelfService {
+        let (outcome, feedback) = service.execute_with_feedback(Command::ImportSelfService {
             raw_text: sample.to_string(),
             open_editor: true,
-        }) {
+        });
+        assert_eq!(feedback, CommandFeedback::SelfServiceImported);
+        let snap = match outcome {
             CommandOutcome::Snapshot(s) => s,
             CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
         };
@@ -2967,15 +3338,17 @@ mod tests {
         );
 
         // Invalid import updates error message without wiping existing balance.
-        let bad = match service.execute(Command::ImportSelfService {
+        let (outcome, feedback) = service.execute_with_feedback(Command::ImportSelfService {
             raw_text: "not valid self-service text".into(),
             open_editor: false,
-        }) {
+        });
+        let bad = match outcome {
             CommandOutcome::Snapshot(s) => s,
             CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
         };
         assert!(!bad.network_editor.message.is_empty());
         assert_eq!(bad.connection.detail, bad.network_editor.message);
+        assert_eq!(feedback, CommandFeedback::Error(bad.connection.detail));
         assert!(bad.balance.available);
     }
 

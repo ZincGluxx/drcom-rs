@@ -245,8 +245,27 @@ impl Store for NativeStore {
     }
 }
 
-#[cfg(any(target_os = "macos", target_os = "linux"))]
 static LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+pub(super) fn update_metadata(path: &Path, update: super::MetadataUpdate) -> io::Result<()> {
+    let _guard = LOCK
+        .lock()
+        .map_err(|_| io::Error::other("凭据存储锁不可用"))?;
+    let (mut disk, legacy_password) = read_with_legacy(path)?.unwrap_or_default();
+    if legacy_password {
+        return Err(invalid("检测到旧版明文密码文件，请先重新安全保存账号"));
+    }
+    if let Some(enabled) = update.disable_ipv6 {
+        disk.disable_ipv6 = enabled;
+    }
+    if update.balance.is_some() {
+        disk.balance = update.balance;
+    }
+    if update.registered_mac.is_some() {
+        disk.registered_mac = update.registered_mac;
+    }
+    atomic_write(path, &serde_json::to_vec(&disk).map_err(io::Error::other)?)
+}
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
 pub(super) fn load(path: &Path) -> io::Result<Preferences> {
@@ -363,6 +382,51 @@ mod tests {
         assert!(
             load_with(&path, || panic!("cleared files do not read keyring")).unwrap() == cleared
         );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+    #[test]
+    fn metadata_updates_preserve_locked_credentials_and_explicit_clears() {
+        let path = temporary();
+        let store = FakeStore::default();
+        let prefs = Preferences {
+            username: "student".into(),
+            password: "secret".into(),
+            auto_login: true,
+            ..Default::default()
+        };
+        save_with(&path, &prefs, &store).unwrap();
+        assert!(load_with(&path, || Err(io::Error::other("locked"))).is_err());
+        let update = || super::super::MetadataUpdate {
+            disable_ipv6: Some(true),
+            ..Default::default()
+        };
+        update_metadata(&path, update()).unwrap();
+        assert!(
+            load_with(&path, || Ok(Box::new(store.clone()))).unwrap()
+                == Preferences {
+                    disable_ipv6: true,
+                    ..prefs
+                }
+        );
+        save_with(
+            &path,
+            &Preferences {
+                password_cleared: true,
+                ..Default::default()
+            },
+            &store,
+        )
+        .unwrap();
+        update_metadata(&path, update()).unwrap();
+        assert!(
+            load_with(&path, || panic!("cleared store"))
+                .unwrap()
+                .password_cleared
+        );
+        let legacy = br#"{"username":"old","password":"legacy"}"#;
+        atomic_write(&path, legacy).unwrap();
+        assert!(update_metadata(&path, update()).is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), legacy);
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
     #[test]

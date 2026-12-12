@@ -31,11 +31,38 @@ pub struct Configuration {
     address: Ipv4Addr,
     mask: Ipv4Addr,
     gateway: Ipv4Addr,
-    dns: Ipv4Addr,
+    dns: Option<Ipv4Addr>,
 }
 
 impl Configuration {
     pub fn parse(address: &str, mask: &str, gateway: &str, dns: &str) -> Result<Self, String> {
+        Self::parse_fields(address, mask, gateway, Some(dns))
+    }
+
+    /// Only a changed, nonempty DNS field requests replacement of the resolver list.
+    /// An existing resolver may be a local stub or there may be no IPv4 resolver.
+    pub fn parse_edit(
+        address: &str,
+        mask: &str,
+        gateway: &str,
+        dns: &str,
+        original_dns: &str,
+    ) -> Result<Self, String> {
+        let dns = dns.trim();
+        Self::parse_fields(
+            address,
+            mask,
+            gateway,
+            (!dns.is_empty() && dns != original_dns).then_some(dns),
+        )
+    }
+
+    fn parse_fields(
+        address: &str,
+        mask: &str,
+        gateway: &str,
+        dns: Option<&str>,
+    ) -> Result<Self, String> {
         fn parse(value: &str, label: &str) -> Result<Ipv4Addr, String> {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -57,7 +84,7 @@ impl Configuration {
             address: parse(address, "IPv4 地址")?,
             mask: parse(mask, "子网掩码")?,
             gateway: parse(gateway, "网关")?,
-            dns: parse(dns, "DNS")?,
+            dns: dns.map(|value| parse(value, "DNS")).transpose()?,
         };
         let mask = u32::from(config.mask);
         let prefix = mask.leading_ones();
@@ -67,11 +94,10 @@ impl Configuration {
                 config.mask
             ));
         }
-        for (ip, label) in [
-            (config.address, "IPv4 地址"),
-            (config.gateway, "网关"),
-            (config.dns, "DNS"),
-        ] {
+        for (ip, label) in [(config.address, "IPv4 地址"), (config.gateway, "网关")]
+            .into_iter()
+            .chain(config.dns.map(|ip| (ip, "DNS")))
+        {
             if !unicast(ip) {
                 return Err(format!("{label}「{ip}」必须是有效单播 IPv4 地址"));
             }
@@ -108,16 +134,20 @@ impl Configuration {
     #[cfg(any(windows, test))]
     fn script(&self, adapter_name: &str) -> String {
         let adapter = STANDARD.encode(adapter_name.as_bytes());
-        format!(
+        let mut script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $adapter = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{adapter}'))
 & "$env:SystemRoot\System32\netsh.exe" interface ipv4 set address "name=$adapter" static {} {} {} 1
-if ($LASTEXITCODE -ne 0) {{ exit 10 }}
-& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers "name=$adapter" static {} primary validate=no
-if ($LASTEXITCODE -ne 0) {{ exit 11 }}
-exit 0"#,
-            self.address, self.mask, self.gateway, self.dns
-        )
+if ($LASTEXITCODE -ne 0) {{ exit 10 }}"#,
+            self.address, self.mask, self.gateway
+        );
+        if let Some(dns) = self.dns {
+            script.push_str(&format!(r#"
+& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers "name=$adapter" static {dns} primary validate=no
+if ($LASTEXITCODE -ne 0) {{ exit 11 }}"#));
+        }
+        script.push_str("\nexit 0");
+        script
     }
 
     /// Apply only in response to an explicit action, using the captured physical adapter.
@@ -191,6 +221,31 @@ mod tests {
         let empty = Configuration::parse("", "255.255.255.0", "10.0.0.1", "1.1.1.1").unwrap_err();
         assert!(empty.contains("IPv4 地址") && empty.contains("不能为空"));
     }
+    #[test]
+    fn editing_an_address_leaves_unchanged_resolvers_alone() {
+        let edit = |value, original| {
+            Configuration::parse_edit("10.0.0.8", "255.255.255.0", "10.0.0.1", value, original)
+        };
+        for (value, original) in [
+            ("", ""),
+            ("", "1.1.1.1"),
+            (" 1.1.1.1 ", "1.1.1.1"),
+            ("127.0.0.53", "127.0.0.53"),
+        ] {
+            let config = edit(value, original).unwrap();
+            assert!(config.dns.is_none());
+            assert!(!config.script("Ethernet").contains("set dnsservers"));
+        }
+        assert!(edit("bad", "1.1.1.1").is_err());
+        assert!(
+            edit("8.8.8.8", "1.1.1.1")
+                .unwrap()
+                .script("Ethernet")
+                .contains("static 8.8.8.8 primary")
+        );
+        assert!(Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "").is_err());
+    }
+
     #[test]
     fn adapter_names_cannot_inject_powershell() {
         let config =

@@ -4,7 +4,7 @@ export component ActionButton inherits Rectangle {
     in property <string> kind: "secondary"; // "primary" | "secondary" | "ghost" | "danger"
     in property <string> text;
     in property <bool> enabled: true;
-    in property <length> font-size: 12px;
+    in property <length> font-size: 13px;
     in property <color> ghost-text-color: Theme.accent;
     callback clicked();
     out property <bool> has-focus: focus-scope.has-focus;
@@ -25,7 +25,7 @@ export component ActionButton inherits Rectangle {
         } else if root.kind == "primary" {
             root.pressed ? Theme.accent-pressed : (root.hovered ? Theme.accent-hover : Theme.accent-primary-bg)
         } else if root.kind == "danger" {
-            root.pressed ? Theme.danger-border : (root.hovered ? Theme.danger-border : Theme.danger-soft)
+            root.pressed || root.hovered ? Theme.danger-hover : Theme.danger-soft
         } else if root.kind == "ghost" {
             root.pressed ? Theme.control-hover : (root.hovered ? Theme.control-background : transparent)
         } else {
@@ -62,6 +62,7 @@ export component ActionButton inherits Rectangle {
         mouse-cursor: root.enabled ? pointer : default;
         clicked => {
             if root.enabled {
+                focus-scope.focus();
                 root.clicked();
             }
         }
@@ -95,21 +96,24 @@ export component ActionButton inherits Rectangle {
 
 export component InputField inherits VerticalLayout {
     in property <string> label;
+    in property <string> field-name: root.label;
     in-out property <string> text;
     in property <string> placeholder-text;
     in property <bool> enabled: true;
     in property <InputType> input-type: InputType.text;
     in property <string> trailing-text;
     in property <length> field-height: 36px;
+    forward-focus: input;
     callback trailing-clicked();
+    callback trailing-blurred();
     callback accepted();
 
-    spacing: 4px;
+    spacing: 5px;
 
     if root.label != "" : Text {
         text: root.label;
-        color: Theme.muted-text;
-        font-size: 11px;
+        color: Theme.body-text;
+        font-size: 13px;
         font-weight: 500;
         overflow: elide;
     }
@@ -151,7 +155,7 @@ export component InputField inherits VerticalLayout {
                     height: parent.height;
                     text: root.placeholder-text;
                     color: Theme.muted-text;
-                    font-size: 12px;
+                    font-size: 13px;
                     vertical-alignment: center;
                     overflow: elide;
                 }
@@ -159,8 +163,9 @@ export component InputField inherits VerticalLayout {
                 input := TextInput {
                     width: parent.width;
                     height: parent.height;
+                    accessible-label: root.field-name != "" ? root.field-name : root.placeholder-text;
                     text <=> root.text;
-                    font-size: 12px;
+                    font-size: 13px;
                     color: root.enabled ? Theme.heading-text : Theme.muted-text;
                     input-type: root.input-type;
                     single-line: true;
@@ -191,7 +196,12 @@ export component InputField inherits VerticalLayout {
                     border-width: trailing-focus.has-focus ? 1px : 0px;
                     border-color: Theme.accent;
 
+                    accessible-enabled: root.enabled;
                     trailing-focus := FocusScope {
+                        enabled: root.enabled;
+                        changed has-focus => {
+                            if !self.has-focus { root.trailing-blurred(); }
+                        }
                         key-pressed(event) => {
                             if event.text == Key.Return || event.text == " " {
                                 root.trailing-clicked();
@@ -202,6 +212,7 @@ export component InputField inherits VerticalLayout {
                     }
 
                     trailing-ta := TouchArea {
+                        enabled: root.enabled;
                         mouse-cursor: pointer;
                         clicked => {
                             trailing-focus.focus();
@@ -214,7 +225,7 @@ export component InputField inherits VerticalLayout {
                         height: parent.height;
                         text: root.trailing-text;
                         color: Theme.accent;
-                        font-size: 11px;
+                        font-size: 12px;
                         font-weight: 500;
                         horizontal-alignment: center;
                         vertical-alignment: center;
@@ -312,7 +323,7 @@ export component SwitchRow inherits Rectangle {
             Text {
                 text: root.title;
                 color: root.enabled ? Theme.heading-text : Theme.muted-text;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: 500;
                 overflow: elide;
             }
@@ -320,7 +331,7 @@ export component SwitchRow inherits Rectangle {
             if root.subtitle != "" : Text {
                 text: root.subtitle;
                 color: Theme.muted-text;
-                font-size: 10.5px;
+                font-size: 12px;
                 wrap: word-wrap;
             }
         }
@@ -345,8 +356,8 @@ export component StatusPill inherits Rectangle {
     private property <bool> is-connected: root.connection-phase == 2;
     private property <bool> is-pending: root.connection-phase == 1 || root.connection-phase == 3 || root.connection-phase == 5;
 
-    height: 22px;
-    border-radius: 11px;
+    height: 26px;
+    border-radius: 13px;
     background: is-connected ? Theme.online-soft : (is-pending ? Theme.warning-soft : Theme.control-background);
 
     HorizontalLayout {
@@ -370,7 +381,7 @@ export component StatusPill inherits Rectangle {
 
         Text {
             text: root.text;
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
             color: is-connected ? Theme.online-text : (is-pending ? Theme.warning-text : Theme.muted-text);
@@ -381,8 +392,8 @@ export component StatusPill inherits Rectangle {
 export component SegmentedTabs inherits Rectangle {
     in-out property <int> active-tab: 0;
 
-    height: 28px;
-    border-radius: 8px;
+    height: 36px;
+    border-radius: 10px;
     background: Theme.control-background;
     forward-focus: tabs-focus;
 
@@ -401,10 +412,11 @@ export component SegmentedTabs inherits Rectangle {
     }
 
     HorizontalLayout {
-        padding: 2px;
-        spacing: 2px;
+        padding: 3px;
+        spacing: 3px;
 
-        for label[idx] in ["连接", "网络", "设置"] : Rectangle {
+        for label[idx] in ["连接", "网络诊断", "设置"] : Rectangle {
+            preferred-width: 80px;
             horizontal-stretch: 1;
             border-radius: 6px;
             background: root.active-tab == idx
@@ -431,9 +443,9 @@ export component SegmentedTabs inherits Rectangle {
                 width: parent.width;
                 height: parent.height;
                 text: label;
-                font-size: 12px;
+                font-size: 13px;
                 font-weight: root.active-tab == idx ? 600 : 500;
-                color: root.active-tab == idx ? Theme.heading-text : Theme.muted-text;
+                color: root.active-tab == idx ? Theme.accent : Theme.muted-text;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }

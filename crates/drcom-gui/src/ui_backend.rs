@@ -16,8 +16,8 @@ use std::sync::{Arc, Mutex};
 
 use drcom_core::event_log;
 use drcom_service::{
-    Command, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL, ProbeKind,
-    SELF_SERVICE_INFO_URL, Service, Snapshot,
+    Command, CommandFeedback, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL,
+    ProbeKind, SELF_SERVICE_INFO_URL, Service, Snapshot,
 };
 use slint::ComponentHandle;
 
@@ -30,7 +30,7 @@ const TOOLTIP_NOTE_CHARS: usize = 48;
 pub struct Backend {
     /// The frontend's whole application backend. Cheap to clone, safe to call
     /// from any thread, and the only thing that knows the session state.
-    service: Service,
+    service: Arc<Service>,
     /// The window is created on demand and dropped again when the user closes it
     /// to the tray, so anything that outlives a single window — service
     /// notifications, the tray, the release timer — looks the window up here
@@ -83,7 +83,7 @@ impl Backend {
     /// Wires the service into the tray and the (yet to be built) window.
     pub fn new(tray: Option<&AppTray>, service: Service) -> Self {
         let backend = Self {
-            service,
+            service: Arc::new(service),
             ui: Arc::new(Mutex::new(slint::Weak::default())),
             tray: tray.map(|tray| tray.as_weak()).unwrap_or_default(),
             last_tooltip: Arc::new(Mutex::new(None)),
@@ -101,6 +101,8 @@ impl Backend {
     /// Every service notification is marshalled onto the Slint thread; the sink
     /// itself never touches a component.
     fn subscribe(&self) {
+        // The service owns this callback. A strong handle would keep it alive.
+        let service = Arc::downgrade(&self.service);
         let ui = Arc::clone(&self.ui);
         let tray = self.tray.clone();
         let last_tooltip = Arc::clone(&self.last_tooltip);
@@ -108,6 +110,7 @@ impl Backend {
         let release_requested = Arc::clone(&self.release_requested);
         let wake_requested = Arc::clone(&self.wake_requested);
         let sink = Arc::new(move |notification: Notification| {
+            let service = service.clone();
             let ui = Arc::clone(&ui);
             let tray = tray.clone();
             let last_tooltip = Arc::clone(&last_tooltip);
@@ -117,6 +120,12 @@ impl Backend {
             let _ = slint::invoke_from_event_loop(move || match notification {
                 Notification::State { snapshot } => {
                     if let Some(window) = upgrade(&ui) {
+                        sync_session_username(&window, snapshot.connection.online, || {
+                            service
+                                .upgrade()
+                                .map(|s| s.active_username())
+                                .unwrap_or_default()
+                        });
                         apply_snapshot(&window, &snapshot);
                     }
                     // The tray is the only visible part of the program while the
@@ -133,7 +142,7 @@ impl Backend {
                     if let Err(error) = platform::open_portal_window(&url) {
                         event_log::record(&format!("打开登录后网页失败：{error}"));
                         if let Some(window) = upgrade(&ui) {
-                            window.set_status_detail(format!("无法打开网页：{error}").into());
+                            notify(&window, &format!("无法打开网页：{error}"));
                         }
                     }
                 }
@@ -175,7 +184,11 @@ impl Backend {
         // The form seed is the one source of a saved password, and it is applied
         // only here. State pushes must not overwrite what the user is typing.
         seed_form(window, &self.service.form_seed());
-        apply_snapshot(window, &self.service.snapshot());
+        let snapshot = self.service.snapshot();
+        sync_session_username(window, snapshot.connection.online, || {
+            self.service.active_username()
+        });
+        apply_snapshot(window, &snapshot);
         if let Some((message, pay_url)) = clone_mutex(&self.pending_arrears) {
             apply_arrears_dialog(window, &message, &pay_url);
         }
@@ -282,16 +295,25 @@ impl Backend {
         );
     }
 
-    fn set_status_detail(&self, text: &str) {
+    fn notify(&self, text: &str) {
         if let Some(window) = self.ui() {
-            window.set_status_detail(text.into());
+            notify(&window, text);
         }
     }
 
-    fn set_import_feedback(&self, text: &str) {
-        if let Some(window) = self.ui() {
-            window.set_status_detail(text.into());
-            window.set_network_message(text.into());
+    fn import_self_service(&self, raw_text: String) {
+        self.execute_with_feedback(Command::ImportSelfService {
+            raw_text,
+            open_editor: true,
+        });
+    }
+
+    fn execute_with_feedback(&self, command: Command) {
+        if let (CommandOutcome::Snapshot(snapshot), feedback) =
+            self.service.execute_with_feedback(command)
+            && let Some(window) = self.ui()
+        {
+            apply_feedback(&window, &snapshot, feedback);
         }
     }
 
@@ -322,7 +344,15 @@ impl Backend {
 
         let refresh = self.clone();
         window.on_refresh_requested(move || {
-            refresh.service.execute(Command::RefreshAdapter);
+            if let CommandOutcome::Snapshot(snapshot) =
+                refresh.service.execute(Command::RefreshAdapter)
+            {
+                refresh.notify(if snapshot.adapter.available {
+                    "已刷新网络信息"
+                } else {
+                    &snapshot.connection.detail
+                });
+            }
         });
 
         let probe = self.clone();
@@ -335,9 +365,14 @@ impl Backend {
         let network = self.clone();
         window.on_network_settings_requested(move || {
             if drcom_core::static_ipv4::is_supported() {
-                network.service.execute(Command::OpenNetworkEditor);
+                if let CommandOutcome::Snapshot(snapshot) =
+                    network.service.execute(Command::OpenNetworkEditor)
+                    && !snapshot.network_editor.visible
+                {
+                    network.notify(network_error(&snapshot, &snapshot.connection.detail));
+                }
             } else if let Err(error) = platform::open_network_settings() {
-                network.set_status_detail(&format!("无法打开网络设置：{error}"));
+                network.notify(&format!("无法打开网络设置：{error}"));
             }
         });
 
@@ -361,9 +396,8 @@ impl Backend {
             if let Some(window) = import_webview.ui() {
                 window.set_self_service_busy(true);
             }
-            import_webview.set_import_feedback(
-                "请在弹出窗口中登录自助服务平台，点击「信息」页后将自动抓取导入…",
-            );
+            import_webview
+                .notify("请在弹出窗口中登录自助服务平台，点击「信息」页后将自动抓取导入…");
 
             let backend = import_webview.clone();
             std::thread::spawn(move || {
@@ -384,20 +418,15 @@ impl Backend {
                         window.set_self_service_busy(false);
                     }
                     match fetched {
-                        Ok(Some(raw_text)) => {
-                            backend.service.execute(Command::ImportSelfService {
-                                raw_text,
-                                open_editor: true,
-                            });
-                        }
+                        Ok(Some(raw_text)) => backend.import_self_service(raw_text),
                         Ok(None) => {
-                            backend.set_import_feedback("已取消自助服务平台导入");
+                            backend.notify("已取消自助服务平台导入");
                         }
                         Err(error) => {
                             let message =
                                 format!("无法启动登录窗口：{error}（也可使用剪贴板或文件导入）");
                             event_log::record(&message);
-                            backend.set_import_feedback(&message);
+                            backend.notify(&message);
                         }
                     }
                 });
@@ -406,18 +435,11 @@ impl Backend {
 
         let import_clipboard = self.clone();
         window.on_import_clipboard_requested(move || match platform::paste() {
-            Ok(raw_text) => {
-                import_clipboard
-                    .service
-                    .execute(Command::ImportSelfService {
-                        raw_text,
-                        open_editor: true,
-                    });
-            }
+            Ok(raw_text) => import_clipboard.import_self_service(raw_text),
             Err(error) => {
                 let message = format!("读取剪贴板失败：{error}");
                 event_log::record(&message);
-                import_clipboard.set_import_feedback(&message);
+                import_clipboard.notify(&message);
             }
         });
 
@@ -444,16 +466,13 @@ impl Backend {
                 let _ = slint::invoke_from_event_loop(move || match picked {
                     Ok(Some(bytes)) => {
                         let raw_text = drcom_core::self_service::decode_bytes(&bytes);
-                        backend.service.execute(Command::ImportSelfService {
-                            raw_text,
-                            open_editor: true,
-                        });
+                        backend.import_self_service(raw_text);
                     }
                     Ok(None) => {}
                     Err(error) => {
                         let message = format!("读取文件失败：{error}");
                         event_log::record(&message);
-                        backend.set_import_feedback(&message);
+                        backend.notify(&message);
                     }
                 });
             });
@@ -462,18 +481,23 @@ impl Backend {
         let system = self.clone();
         window.on_system_network_requested(move || {
             if let Err(error) = platform::open_network_settings() {
-                system.set_status_detail(&format!("无法打开网络设置：{error}"));
+                system.notify(&format!("无法打开网络设置：{error}"));
             }
         });
 
         let apply = self.clone();
         window.on_apply_network_requested(move |ip, mask, gateway, dns| {
-            apply.service.execute(Command::ApplyNetwork {
-                ip: ip.to_string(),
-                mask: mask.to_string(),
-                gateway: gateway.to_string(),
-                dns: dns.to_string(),
-            });
+            if let CommandOutcome::Snapshot(snapshot) =
+                apply.service.execute(Command::ApplyNetwork {
+                    ip: ip.to_string(),
+                    mask: mask.to_string(),
+                    gateway: gateway.to_string(),
+                    dns: dns.to_string(),
+                })
+                && !snapshot.network_editor.busy
+            {
+                apply.notify(network_error(&snapshot, &snapshot.network_editor.message));
+            }
         });
 
         let save = self.clone();
@@ -486,7 +510,7 @@ impl Backend {
                   minimize_to_tray,
                   open_portal_on_login,
                   disable_ipv6| {
-                save.service.execute(Command::SaveSettings {
+                save.execute_with_feedback(Command::SaveSettings {
                     username: username.to_string(),
                     password: password.to_string(),
                     auto_login,
@@ -504,27 +528,21 @@ impl Backend {
             let Some(window) = clear.ui() else {
                 return;
             };
-            clear.service.execute(Command::ClearSavedPassword {
+            clear.execute_with_feedback(Command::ClearSavedPassword {
                 username: window.get_username().trim().to_string(),
                 auto_reconnect: window.get_auto_reconnect(),
                 minimize_to_tray: window.get_minimize_to_tray(),
                 open_portal_on_login: window.get_open_portal_on_login(),
                 disable_ipv6: window.get_disable_ipv6(),
             });
-            // The password is never part of a snapshot, so the form has to be
-            // cleared here; automatic login would otherwise retry with the
-            // credentials the user just asked the backend to forget.
-            window.set_password("".into());
-            window.set_auto_login(false);
-            window.set_failure_details_expanded(false);
         });
 
         let copy = self.clone();
         window.on_copy_requested(move || {
             if let CommandOutcome::Text(report) = copy.service.execute(Command::DiagnosticsText) {
                 match platform::copy(&report) {
-                    Ok(()) => copy.set_status_detail("诊断已复制（不包含账号密码）"),
-                    Err(error) => copy.set_status_detail(&format!("复制失败：{error}")),
+                    Ok(()) => copy.notify("诊断已复制（不包含账号密码）"),
+                    Err(error) => copy.notify(&format!("复制失败：{error}")),
                 }
             }
         });
@@ -535,9 +553,9 @@ impl Backend {
                 match platform::export(&report) {
                     Ok(path) => {
                         event_log::record(&format!("导出诊断文件：{}", path.display()));
-                        export.set_status_detail(&format!("诊断已导出：{}", path.display()));
+                        export.notify(&format!("诊断已导出：{}", path.display()));
                     }
-                    Err(error) => export.set_status_detail(&format!("导出诊断失败：{error}")),
+                    Err(error) => export.notify(&format!("导出诊断失败：{error}")),
                 }
             }
         });
@@ -564,6 +582,16 @@ impl Backend {
                 && let Some(window) = ipv6_toggle.ui()
             {
                 apply_snapshot(&window, &snapshot);
+                if !snapshot.settings.ipv6_busy && snapshot.settings.disable_ipv6 != enabled {
+                    notify(
+                        &window,
+                        if snapshot.network_editor.busy {
+                            "请等待 IPv4 设置完成"
+                        } else {
+                            &snapshot.connection.detail
+                        },
+                    );
+                }
             }
         });
 
@@ -579,7 +607,7 @@ impl Backend {
                 .unwrap_or_else(|| PAY_URL.to_string());
             pay.clear_pending_arrears();
             if let Err(error) = platform::open_url(&url) {
-                pay.set_status_detail(&format!("无法打开缴费页面：{error}"));
+                pay.notify(&format!("无法打开缴费页面：{error}"));
             }
         });
 
@@ -655,6 +683,65 @@ fn seed_form(window: &AppWindow, seed: &FormSeed) {
     }
 }
 
+/// Keep action feedback independent of the connection status updated by ticks.
+fn notify(window: &AppWindow, message: &str) {
+    if !message.is_empty() {
+        window.invoke_notify(message.into());
+    }
+}
+
+fn network_error<'a>(snapshot: &Snapshot, detail: &'a str) -> &'a str {
+    // A blocked network command returns an unchanged snapshot. Its previous
+    // status may describe an entirely unrelated operation.
+    if snapshot.connection.session_active {
+        "请先下线后再修改网络设置"
+    } else if snapshot.settings.ipv6_busy {
+        "请等待 IPv6 设置完成"
+    } else {
+        detail
+    }
+}
+
+fn apply_feedback(window: &AppWindow, snapshot: &Snapshot, feedback: CommandFeedback) {
+    match feedback {
+        CommandFeedback::SettingsSaved => {
+            if let Some(enabled) = snapshot.settings.start_with_windows {
+                window.set_start_with_windows(enabled);
+            }
+            notify(window, &snapshot.connection.detail);
+        }
+        CommandFeedback::PasswordCleared => {
+            // Passwords are never in snapshots. Clear the draft only after
+            // the credential store confirms that the operation succeeded.
+            window.set_password("".into());
+            window.set_auto_login(false);
+            window.set_failure_details_expanded(false);
+            if let Some(message) = &snapshot.settings.config_status {
+                notify(window, message);
+            }
+        }
+        CommandFeedback::SelfServiceImported => {
+            // The editor shows its own confirmation unless it was unavailable.
+            if !snapshot.network_editor.visible || snapshot.network_editor.busy {
+                notify(window, &snapshot.connection.detail);
+            }
+        }
+        CommandFeedback::Error(message) => notify(window, &message),
+        CommandFeedback::None => {}
+    }
+}
+
+/// Read the session account on login or window rebuild, never on duration ticks.
+fn sync_session_username(window: &AppWindow, online: bool, read: impl FnOnce() -> String) {
+    if online {
+        if !window.get_online() || window.get_session_username().is_empty() {
+            window.set_session_username(read().into());
+        }
+    } else if !window.get_session_username().is_empty() {
+        window.set_session_username("".into());
+    }
+}
+
 fn apply_fill_username(window: &AppWindow, username: &str) {
     set_str_if_changed(window.get_username(), username, |value| {
         window.set_username(value);
@@ -698,8 +785,8 @@ fn set_i32_if_changed(current: i32, next: i32, apply: impl FnOnce(i32)) {
 /// Mirrors a service snapshot into the window.
 ///
 /// The login form belongs to the user: state pushes never overwrite username,
-/// password, auto-login, auto-reconnect, 关闭到托盘, or 登录后打开网页. Those
-/// are seeded once in [`Backend::bind`]. Everything else here is backend-owned
+/// password, auto-login, auto-reconnect, 开机启动, 关闭到托盘, or 登录后打开网页.
+/// These are seeded in [`Backend::bind`]. Everything else here is backend-owned
 /// display state, diffed against current Slint properties to avoid redundant
 /// invalidations on 1-second ticks.
 fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
@@ -836,6 +923,11 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
     });
 
     let editor = &snapshot.network_editor;
+    if window.get_network_busy() && !editor.busy {
+        notify(window, &editor.message);
+    }
+    let reset = !window.get_network_editor_visible()
+        || window.get_edit_adapter_name().as_str() != editor.adapter_name;
     set_bool_if_changed(
         window.get_network_editor_visible(),
         editor.visible,
@@ -849,18 +941,28 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
         &editor.adapter_name,
         |value| window.set_edit_adapter_name(value),
     );
-    set_str_if_changed(window.get_edit_ip(), &editor.ip, |value| {
-        window.set_edit_ip(value);
-    });
-    set_str_if_changed(window.get_edit_mask(), &editor.mask, |value| {
-        window.set_edit_mask(value);
-    });
-    set_str_if_changed(window.get_edit_gateway(), &editor.gateway, |value| {
-        window.set_edit_gateway(value);
-    });
-    set_str_if_changed(window.get_edit_dns(), &editor.dns, |value| {
-        window.set_edit_dns(value);
-    });
+    // Background probes and validation errors also publish snapshots. Only
+    // re-seed fields actually changed by the backend (e.g. a partial import).
+    if editor.visible {
+        let mut seed = window.get_editor_seed();
+        if reset || seed.ip.as_str() != editor.ip {
+            seed.ip = editor.ip.as_str().into();
+            window.set_edit_ip(seed.ip.clone());
+        }
+        if reset || seed.mask.as_str() != editor.mask {
+            seed.mask = editor.mask.as_str().into();
+            window.set_edit_mask(seed.mask.clone());
+        }
+        if reset || seed.gateway.as_str() != editor.gateway {
+            seed.gateway = editor.gateway.as_str().into();
+            window.set_edit_gateway(seed.gateway.clone());
+        }
+        if reset || seed.dns.as_str() != editor.dns {
+            seed.dns = editor.dns.as_str().into();
+            window.set_edit_dns(seed.dns.clone());
+        }
+        window.set_editor_seed(seed);
+    }
     set_str_if_changed(window.get_network_message(), &editor.message, |value| {
         window.set_network_message(value);
     });
@@ -874,17 +976,14 @@ fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
         |value| window.set_campus_page_status(value),
     );
 
-    // Persisted startup/config feedback is backend-owned, but only when the
-    // backend actually has an answer.
+    // The autostart checkbox is a draft until SaveSettings succeeds.
     if let Some(status) = &snapshot.settings.config_status {
         set_str_if_changed(window.get_config_status(), status, |value| {
             window.set_config_status(value);
         });
     }
-    if let Some(enabled) = snapshot.settings.start_with_windows {
-        set_bool_if_changed(window.get_start_with_windows(), enabled, |value| {
-            window.set_start_with_windows(value);
-        });
+    if window.get_ipv6_busy() && !snapshot.settings.ipv6_busy {
+        notify(window, &connection.detail);
     }
     set_bool_if_changed(
         window.get_ipv6_busy(),
@@ -993,6 +1092,48 @@ mod tests {
     }
 
     #[test]
+    fn editor_preserves_drafts_on_status_updates_and_accepts_partial_imports() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.network_editor.visible = true;
+        snapshot.network_editor.ip = "10.0.0.2".into();
+        snapshot.network_editor.dns = "1.1.1.1".into();
+        apply_snapshot(&window, &snapshot);
+        window.set_edit_ip("10.0.0.8".into());
+        window.set_edit_dns("8.8.8.8".into());
+        snapshot.network_editor.message = "请检查网关".into();
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_edit_ip().as_str(), "10.0.0.8");
+        assert_eq!(window.get_edit_dns().as_str(), "8.8.8.8");
+        snapshot.network_editor.dns = "9.9.9.9".into();
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_edit_ip().as_str(), "10.0.0.8");
+        assert_eq!(window.get_edit_dns().as_str(), "9.9.9.9");
+        snapshot.network_editor.visible = false;
+        apply_snapshot(&window, &snapshot);
+        snapshot.network_editor.visible = true;
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_edit_ip().as_str(), "10.0.0.2");
+    }
+
+    #[test]
+    fn online_account_does_not_replace_credentials_when_reopening_the_window() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        window.set_username("saved-user".into());
+        window.set_password("saved-password".into());
+        sync_session_username(&window, true, || "active-user".into());
+        window.set_online(true);
+        sync_session_username(&window, true, || panic!("duration tick re-read account"));
+        assert_eq!(window.get_session_username().as_str(), "active-user");
+        sync_session_username(&window, false, || panic!("offline account read"));
+        assert!(window.get_session_username().is_empty());
+        assert_eq!(window.get_username().as_str(), "saved-user");
+        assert_eq!(window.get_password().as_str(), "saved-password");
+    }
+
+    #[test]
     fn state_pushes_leave_the_login_form_alone() {
         i_slint_backend_testing::init_no_event_loop();
         let window = AppWindow::new().expect("headless Slint component");
@@ -1017,6 +1158,94 @@ mod tests {
         assert!(window.get_open_portal_on_login());
         assert!(window.get_failure_arrears());
         assert_eq!(window.get_connection_state().as_str(), "未连接");
+    }
+
+    #[test]
+    fn autostart_draft_survives_ticks_and_failed_saves_until_success() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.settings.start_with_windows = Some(false);
+        window.set_start_with_windows(true);
+        apply_snapshot(&window, &snapshot);
+        assert!(window.get_start_with_windows());
+
+        snapshot.connection.detail = "网络已就绪".into();
+        apply_feedback(
+            &window,
+            &snapshot,
+            CommandFeedback::Error("开机启动设置失败".into()),
+        );
+        apply_snapshot(&window, &snapshot);
+        assert!(window.get_start_with_windows());
+        assert_eq!(window.get_notice().as_str(), "开机启动设置失败");
+
+        snapshot.connection.detail = "设置已保存".into();
+        apply_feedback(&window, &snapshot, CommandFeedback::SettingsSaved);
+        assert!(!window.get_start_with_windows());
+        assert_eq!(window.get_notice().as_str(), "设置已保存");
+    }
+
+    #[test]
+    fn password_and_login_draft_are_cleared_only_after_success() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        window.set_password("draft".into());
+        window.set_auto_login(true);
+        apply_feedback(
+            &window,
+            &snapshot,
+            CommandFeedback::Error("密钥环已锁定".into()),
+        );
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_notice().as_str(), "密钥环已锁定");
+        assert_eq!(window.get_password().as_str(), "draft");
+        assert!(window.get_auto_login());
+
+        snapshot.settings.config_status = Some("清除完成".into());
+        apply_feedback(&window, &snapshot, CommandFeedback::PasswordCleared);
+        assert_eq!(window.get_notice().as_str(), "清除完成");
+        assert!(window.get_password().is_empty());
+        assert!(!window.get_auto_login());
+    }
+
+    #[test]
+    fn import_errors_reach_the_current_page_without_replacing_connection_status() {
+        i_slint_backend_testing::init_no_event_loop();
+        let backend = Backend::new(None, Service::new(ServiceOptions::for_test()));
+        let window = AppWindow::new().unwrap();
+        backend.bind(&window);
+        backend.import_self_service(String::new());
+        let mut snapshot = backend.service.snapshot();
+        assert!(!snapshot.connection.detail.is_empty());
+        assert_eq!(window.get_notice().as_str(), snapshot.connection.detail);
+
+        snapshot.connection.detail = "网络已就绪".into();
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_status_detail().as_str(), "网络已就绪");
+        assert_eq!(
+            window.get_notice().as_str(),
+            snapshot.network_editor.message
+        );
+    }
+
+    #[test]
+    fn network_completion_notices_do_not_replay_on_the_next_tick() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.network_editor.visible = true;
+        snapshot.network_editor.busy = true;
+        apply_snapshot(&window, &snapshot);
+        assert!(window.get_notice().is_empty());
+        snapshot.network_editor.busy = false;
+        snapshot.network_editor.message = "IPv4 设置已应用".into();
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_notice().as_str(), "IPv4 设置已应用");
+        notify(&window, "诊断已复制");
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_notice().as_str(), "诊断已复制");
     }
 
     #[test]
@@ -1075,10 +1304,15 @@ mod tests {
         // When the elevated call cancels/fails, ipv6_busy clears and UI reverts.
         snapshot.settings.ipv6_busy = false;
         snapshot.settings.disable_ipv6 = false;
+        snapshot.connection.detail = "禁用 IPv6 失败：已取消".into();
         apply_snapshot(&window, &snapshot);
 
         assert!(!window.get_ipv6_busy());
         assert!(!window.get_disable_ipv6());
+        assert_eq!(window.get_notice().as_str(), "禁用 IPv6 失败：已取消");
+        notify(&window, "诊断已复制");
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_notice().as_str(), "诊断已复制");
     }
 
     #[test]
@@ -1099,6 +1333,7 @@ mod tests {
 
         assert!(!window.get_disable_ipv6());
         assert!(!window.get_ipv6_busy());
+        assert!(!window.get_notice().is_empty());
         let _ = service.execute(Command::Shutdown);
     }
 

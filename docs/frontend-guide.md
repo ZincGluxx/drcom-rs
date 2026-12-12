@@ -6,8 +6,18 @@
 规则见 [backend-architecture.md](backend-architecture.md)；其他语言的线协议见
 [ipc-protocol.md](ipc-protocol.md)。
 
-现成的参考实现是 `crates/drcom-gui/src/ui_backend.rs`（Slint 前端，全部是“快照 → 控件 /
-回调 → 命令”的映射，没有任何会话逻辑）。
+参考实现见 [Slint 主窗口](../crates/drcom-gui/ui/app.slint) 和
+[Rust 事件绑定](../crates/drcom-gui/src/ui_backend.rs)。桌面端使用 winit 窗口后端和
+Slint 软件渲染器。客户区默认 `400×500` 逻辑像素，最小 `360×410`，最大 `540×700`。
+页面内容超出可用高度时纵向滚动。跨平台验收要点见[三端体验对齐](windows-experience-parity.md)。
+
+## 桌面端交互
+
+- **连接** · 离线时按账号、密码、「连接校园网」「保存账号」排列。账号框回车只聚焦密码框，密码框回车与「连接校园网」共用提交条件。在线时显示会话、在线时长和「断开连接」。
+- **网络诊断** · 先展示校内、外网 IPv4 和 IPv6 诊断，再列出网卡名称、IP、MAC、网关和 DNS。诊断结果可复制或导出。
+- **设置** · 区分需保存的登录与启动偏好、本次立即生效的开关以及网络操作。「清除密码」先切换到确认状态，原按钮位置显示「取消」并获得焦点。只有点击另一处的「确认清除」才发送命令，避免双击误删。
+
+进程内前端可用 `Service::execute_with_feedback` 取得命令结果和 `CommandFeedback`，区分设置保存、清除密码、信息导入及出错。`execute` 保留原来的返回类型。操作反馈会在 6 秒后消失，不会覆盖连接状态。当前在线账号通过 `Service::active_username()` 单独读取，窗口从托盘恢复时仍显示实际登录账号，账号草稿与密码保留原配对。两项接口均不改变 IPC 快照。
 
 ## 一个前端要做的六件事
 
@@ -118,7 +128,7 @@ service.execute(Command::Shutdown);
 
 ## Snapshot 字段 → 界面控件
 
-`Snapshot` 每次都是完整状态：拿到就整份刷新，不要只更新变化的字段。
+`Snapshot` 每次都包含完整的后端状态。渲染时可跳过未变化的控件属性，保留前端正在编辑的表单。
 
 ### 顶层
 
@@ -129,6 +139,7 @@ service.execute(Command::Shutdown);
 | `connection` | 连接状态 | 见下表 |
 | `settings` | 已保存的账号/启动设置 | 见下表 |
 | `adapter` | 当前网卡与地址 | 见下表 |
+| `balance` | 自助服务导入后的估算余额 | `available` 为真时在连接和网络页显示 `display` 与 `note` |
 | `failure` | 失败卡片 | 见下表 |
 | `probe` | 网络检测结果 | 见下表 |
 | `network_editor` | 静态 IPv4 编辑器 | 见下表 |
@@ -143,8 +154,8 @@ service.execute(Command::Shutdown);
 | `state_text` | 状态主文案：`未连接` / `连接中` / `已连接` / `重连中` / `断开中` / `等待网络` | 状态区大号文字，直接显示 |
 | `detail` | 一行补充说明 | 状态下方小字 |
 | `online` | 是否已认证且保活中 | 在线指示点；决定是否显示失败卡片 |
-| `session_active` | 会话存在**或正在建立** | 禁用登录表单、把“连接”切换为“下线” |
-| `online_seconds` | 在线秒数 | 需要自己算年龄/统计时用；一般不用 |
+| `session_active` | 会话存在**或正在建立** | 阻止重复提交。在线时可断开，连接过程中可取消，正在断开时禁用操作 |
+| `online_seconds` | 在线秒数 | 用于时长统计 |
 | `online_duration` | 已格式化时长（`0 秒` / `3 分 12 秒` / `1 时 02 分`） | 直接显示，不要自己格式化 |
 
 ### `SettingsView`
@@ -155,6 +166,9 @@ service.execute(Command::Shutdown);
 | `auto_login` | 自动登录 | 复选框 |
 | `auto_reconnect` | 自动重连 | 复选框 |
 | `minimize_to_tray` | 关闭到托盘（也控制登录后自动隐藏） | 复选框；切换时立即发 `SetMinimizeToTray` |
+| `open_portal_on_login` | 登录后打开校园网之窗 | 切换时立即发 `SetOpenPortalOnLogin` |
+| `disable_ipv6` | 禁用当前网卡的 IPv6 | 仅离线时切换，待操作结束后按快照同步开关 |
+| `ipv6_busy` | IPv6 设置正在应用 | 暂停重复切换、登录和其他网络修改 |
 | `start_with_windows` | 开机自启；`Some` 才表示能读到 | 复选框；`None` 时禁用或显示“未知” |
 | `config_status` | 保存/读取反馈（`Some` 时） | 设置区状态行或 toast |
 
@@ -170,6 +184,7 @@ service.execute(Command::Shutdown);
 | `name` | 网卡友好名，或后端给出的“未检测到物理网卡” | 网络概览第一行 |
 | `ipv4` | 本机 IPv4 | 概览行 |
 | `mac` | 大写冒号分隔 MAC，或 `--` | 概览行 |
+| `mac_mismatch_warning` | 当前网卡与导入的登记 MAC 不匹配 | 非空时在连接和网络页提示 |
 | `gateway` | 逗号分隔网关，或 `--` | 概览行 |
 | `dns` | 逗号分隔 DNS，或 `--` | 概览行 |
 | `ipv6` | 可路由 IPv6 摘要（隐藏链路本地地址） | 概览行；文本已由后端组织好 |
@@ -196,7 +211,7 @@ service.execute(Command::Shutdown);
 
 | 字段 | 含义 | 建议控件/用法 |
 | --- | --- | --- |
-| `busy` | 检测是否进行中 | 禁用“检测网络”按钮，文案可换成“检测中…” |
+| `busy` | 检测是否进行中 | 禁用检测按钮并显示进度 |
 | `campus` | 校内 Ping 结果（`未检测` 表示还没测过） | 结果行 |
 | `ipv4` | 公网 IPv4 HTTPS 结果 | 结果行 |
 | `ipv6` | 公网 IPv6 HTTPS 结果 | 结果行 |
@@ -209,7 +224,7 @@ service.execute(Command::Shutdown);
 | `adapter_name` | 正在编辑的网卡 | 标题或说明文字 |
 | `ip` / `mask` / `gateway` / `dns` | 后端填充的当前值 | 四个输入框；打开后再由用户编辑，按 `ApplyNetwork` 回传 |
 | `message` | 说明或校验/错误结果 | 编辑器内提示行 |
-| `busy` | 提权 `netsh` 是否在执行 | 禁用“保存/返回”按钮，文案可换成“应用中…” |
+| `busy` | 是否正在应用网络配置 | 禁用“保存/返回”按钮，文案可换成“应用中…” |
 
 编辑器是后端驱动状态：`visible` 由快照决定，前端不要自己维护“打开/关闭”布尔值。
 
@@ -217,16 +232,19 @@ service.execute(Command::Shutdown);
 
 | 命令 | 什么时候发 | 说明 |
 | --- | --- | --- |
-| `Login { username, password, auto_reconnect }` | 用户点“连接” | 异步认证；密码来自表单或 `form_seed` |
-| `Logout` | 用户点“下线” | 停会话并下线；已有自动登录也会被取消 |
+| `Login { username, password, auto_reconnect }` | 用户点「连接校园网」或在密码框按回车 | 异步认证。密码来自表单或 `form_seed` |
+| `Logout` | 用户点「断开连接」或取消连接 | 停止会话并下线，取消待执行的自动登录 |
 | `RefreshAdapter` | 用户点“刷新”/打开网络概览 | 重新枚举网卡并刷新 `AdapterView` |
-| `Probe { kind }` | 用户点“检测网络” | `Campus` = 校内 Ping，`Internet` = 公网 IPv4+IPv6，`All` = 全部（旧 GUI 的 0/1/2 映射到这里） |
-| `OpenNetworkEditor` | 用户点“修改网络设置” | 后端用当前选中网卡填充编辑器并置 `visible = true` |
+| `Probe { kind }` | 用户发起网络检测 | `Campus` = 校内 Ping，`Internet` = 公网 IPv4+IPv6，`All` = 全部 |
+| `OpenNetworkEditor` | 从网络页或设置页进入 IPv4 编辑器 | 后端用当前选中网卡填充编辑器并置 `visible = true` |
 | `CloseNetworkEditor` | 编辑器点“返回”/关闭 | 只关界面，不应用任何修改 |
-| `ApplyNetwork { ip, mask, gateway, dns }` | 编辑器点“保存网络地址” | 后端校验并经提权 `netsh` 应用；结果在 `network_editor.message` 和 `busy` |
-| `SaveSettings { username, password, auto_login, auto_reconnect, autostart, minimize_to_tray }` | 用户点“保存设置” | 持久化账号/启动偏好与开机自启；反馈在 `settings.config_status` |
-| `ClearSavedPassword { username, auto_reconnect, minimize_to_tray }` | 用户点“清除已保存密码” | 清掉记住的密码、保留账号；成功后前端要清空密码框并取消自动登录（密码不在快照里） |
+| `ApplyNetwork { ip, mask, gateway, dns }` | 编辑器点「应用 IPv4 设置」 | DNS 留空或与原值相同时跳过 DNS 写入。结果见 `network_editor.message` 和 `busy` |
+| `SaveSettings { username, password, auto_login, auto_reconnect, autostart, minimize_to_tray, open_portal_on_login, disable_ipv6 }` | 连接页点「保存账号」或设置页点「保存设置」 | 持久化账号、密码与启动偏好，反馈见 `settings.config_status` |
+| `ClearSavedPassword { username, auto_reconnect, minimize_to_tray, open_portal_on_login, disable_ipv6 }` | 设置页点「清除密码」后再点「确认清除」 | 保留账号，清除保存的密码。写入成功后前端清空密码框并取消自动登录，失败时保留草稿 |
 | `SetMinimizeToTray { enabled }` | “关闭到托盘”复选框变化时 | 立即生效（未保存也生效）；后端据此决定登录成功后是否自动收进托盘，前端关闭按钮也按同一复选框值决定隐藏还是退出 |
+| `SetOpenPortalOnLogin { enabled }` | 切换「登录后打开校园网之窗」 | 本次运行立即生效，保存后下次沿用 |
+| `SetDisableIpv6 { enabled }` | 切换「禁用 IPv6」 | 发起系统授权并在应用成功后保存。用 `settings.ipv6_busy` 显示进度 |
+| `ImportSelfService { raw_text, open_editor }` | 从自助服务窗口、剪贴板或文件取得文本后 | 导入账号、登记 MAC、余额和网络参数，按需打开编辑器 |
 | `DiagnosticsText` | 用户点“复制/保存诊断结果” | 返回 `CommandOutcome::Text`；剪贴板/文件由前端处理 |
 | `Shutdown` | 用户点“退出”/关闭窗口且不保留托盘 | 需要时先下发下线报文，完成后推 `ExitReady` |
 
@@ -236,8 +254,11 @@ service.execute(Command::Shutdown);
 
 | 通知 | 何时到 | 前端做什么 |
 | --- | --- | --- |
-| `State { snapshot }` | 每次状态变更命令之后，以及后端 tick 刷新状态时（在线期间每秒一次） | 整份刷新界面；不要与旧值合并 |
+| `State { snapshot }` | 每次状态变更命令之后，以及后端 tick 刷新状态时（在线期间每秒一次） | 更新后端状态，保留前端草稿和焦点 |
 | `HideToTray { note }` | 登录成功后自动隐藏，或用户要求关闭到托盘 | 隐藏/释放窗口，把 `note` 用作托盘提示；窗口生命周期归前端 |
+| `OpenUrl { url }` | 登录后需要打开公告 | 交给前端打开网页 |
+| `ArrearsAlert { message, pay_url }` | 后端要求显示欠费提示 | 显示原因，用户选择缴费后再打开链接 |
+| `FillUsername { username }` | 从自助服务导入账号 | 只更新账号框，保留密码 |
 | `ExitReady` | `Shutdown` 处理完毕（下线报文已发） | 结束事件循环或退出进程 |
 
 - 通知在触发变化的线程上同步送达；多个线程可能并发调用 sink。前端必须自己切线程。
@@ -273,7 +294,7 @@ service.execute(Command::Shutdown);
 - 需要在本地生成文案的只有前端自己的操作错误，例如剪贴板复制失败、导出文件失败、
   `platform::open_network_settings()` 失败。参考 GUI：`无法打开网络设置：{error}`、
   `复制失败：{error}`。
-- 忙碌状态由后端给：`probe.busy`、`network_editor.busy`。前端不要自己推断“应该忙了”。
+- `network_editor.busy` 或 `settings.ipv6_busy` 为真时暂停发起登录和其他网络修改。后台状态更新应保留编辑中的文本，导入数据时只同步发生变化的字段。
 - 会话活动时用 `connection.session_active` 禁用登录表单，避免重复提交；`Connecting` /
   `WaitingForNetwork` / `Reconnecting` 阶段同样要禁用。
 
@@ -324,6 +345,11 @@ fn main() {
         match receiver.recv_timeout(Duration::from_secs(1)) {
             Ok(Notification::State { snapshot }) => render(&snapshot),
             Ok(Notification::HideToTray { note }) => hide(&note),
+            Ok(Notification::FillUsername { .. }
+                | Notification::OpenUrl { .. }
+                | Notification::ArrearsAlert { .. }) => {
+                // 这个终端示例不操作表单、浏览器或弹窗。
+            }
             Ok(Notification::ExitReady) => break,
             Err(RecvTimeoutError::Timeout) => service.tick(),
             Err(RecvTimeoutError::Disconnected) => break,
@@ -367,7 +393,7 @@ fn hide(note: &str) {
 - [ ] `probe.busy` 时禁用检测按钮；`network_editor.busy` 时禁用保存与返回
 - [ ] 编辑器用 `network_editor.visible` 控制显示，关闭时发 `CloseNetworkEditor`
 - [ ] “关闭到托盘”切换时立即发 `SetMinimizeToTray`
-- [ ] “清除已保存密码”成功后清空密码输入并取消自动登录
+- [ ] 「清除密码」默认聚焦「取消」，单独确认后才发命令，成功后清空密码输入并取消自动登录
 - [ ] 复制/导出诊断：`DiagnosticsText` 的文本由前端放进剪贴板或文件
 - [ ] `HideToTray`：隐藏/释放窗口，`note` 用于托盘提示
 - [ ] 退出：`Shutdown` → 等 `ExitReady` → 结束事件循环；不提前 `exit`

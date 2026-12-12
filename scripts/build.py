@@ -85,9 +85,10 @@ def cargo_command(target: str, check_only: bool, debug: bool) -> list[str]:
     return cmd
 
 
-def package_command(target: str, args: argparse.Namespace) -> list[str]:
+def package_command(target: str, args: argparse.Namespace, binary_dir: Path) -> list[str]:
     """Construct the scripts/package.py command for a release target."""
     cmd = [sys.executable, str(SCRIPTS_DIR / "package.py"), "package", "--target", target]
+    cmd.extend(["--bin-dir", str(binary_dir)])
     if args.out is not None:
         cmd.extend(["--out", str(args.out)])
     if args.revision:
@@ -163,7 +164,9 @@ def main(argv: list[str] | None = None) -> None:
             package.run(cmd, cwd=package.ROOT, env=env)
 
         if args.package:
-            pkg_cmd = package_command(target, args)
+            binary_dir = (Path("<cargo-target-dir>") / target / "release"
+                          if args.dry_run else package.release_dir(target, env))
+            pkg_cmd = package_command(target, args, binary_dir)
             if args.dry_run:
                 print(f"[dry-run] {target}: {' '.join(pkg_cmd)}")
             else:

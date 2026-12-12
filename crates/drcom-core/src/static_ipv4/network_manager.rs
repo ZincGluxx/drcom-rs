@@ -35,7 +35,7 @@ pub(crate) fn unavailable_reason() -> Option<&'static str> {
 }
 
 fn modify_arguments(config: &Configuration, uuid: &str) -> Vec<String> {
-    vec![
+    let mut args = vec![
         "connection".into(),
         "modify".into(),
         "uuid".into(),
@@ -50,9 +50,11 @@ fn modify_arguments(config: &Configuration, uuid: &str) -> Vec<String> {
         ),
         "ipv4.gateway".into(),
         config.gateway.to_string(),
-        "ipv4.dns".into(),
-        config.dns.to_string(),
-    ]
+    ];
+    if let Some(dns) = config.dns {
+        args.extend(["ipv4.dns".into(), dns.to_string()]);
+    }
+    args
 }
 
 pub(crate) fn activate_arguments(uuid: &str, adapter: &str) -> Vec<String> {
@@ -247,6 +249,19 @@ mod tests {
             vec!["connection", "up", "uuid", UUID, "ifname", "eth0"]
         );
         assert!(!valid_uuid("--help"));
+        let unchanged = Configuration::parse_edit(
+            "10.0.0.8",
+            "255.255.255.0",
+            "10.0.0.1",
+            "1.1.1.1",
+            "1.1.1.1",
+        )
+        .unwrap();
+        assert!(
+            !modify_arguments(&unchanged, UUID)
+                .iter()
+                .any(|arg| arg == "ipv4.dns")
+        );
         assert!(!valid_uuid("'; touch /tmp/x"));
     }
     #[test]

@@ -1,12 +1,15 @@
 import { Theme } from "../theme.slint";
 import { ActionButton, InputField } from "../components/controls.slint";
-import { BalancePill, Card, FailureBanner, MacMismatchBanner } from "../components/cards.slint";
+import { BalancePill, Card, KeyValueRow, FailureBanner, MacMismatchBanner } from "../components/cards.slint";
 
 export component ConnectView inherits VerticalLayout {
+    in property <bool> compact;
+    in property <string> session-username;
     in property <string> connection-state;
     in property <string> status-detail;
     in property <bool> online;
     in property <bool> session-active;
+    in property <bool> network-busy;
     in property <int> connection-phase;
     in property <string> duration;
     in property <string> adapter-name;
@@ -45,88 +48,156 @@ export component ConnectView inherits VerticalLayout {
     callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
     callback open-pay-url-requested();
 
+    private property <bool> has-failure: !root.online && root.last-failure != ""
+        && root.last-failure != "本次运行尚未发生连接问题";
+
     vertical-stretch: 0;
-    spacing: 8px;
+    spacing: 10px;
 
-    // Compact Status Card
-    Card {
-        background: root.online ? Theme.online-soft : Theme.hero-background;
-        border-color: root.online ? Theme.online-soft : Theme.surface-border;
-
+    if !root.session-active : Card {
         VerticalLayout {
-            padding-top: 9px;
-            padding-bottom: 9px;
-            padding-left: 11px;
-            padding-right: 11px;
-            spacing: 5px;
+            padding: root.compact ? 12px : 16px;
+            spacing: root.compact ? 8px : 12px;
 
-            Text {
-                text: root.status-detail;
-                color: Theme.heading-text;
-                font-size: 12px;
-                font-weight: 600;
-                wrap: word-wrap;
+            VerticalLayout {
+                spacing: 4px;
+                Text {
+                    text: "账号登录";
+                    color: Theme.heading-text;
+                    font-weight: 700;
+                    font-size: 18px;
+                }
+                if root.status-detail != "" && (!root.has-failure || root.status-detail != root.last-failure) : Text {
+                    text: root.status-detail;
+                    color: root.adapter-available ? Theme.muted-text : Theme.warning-text;
+                    font-size: 12px;
+                    min-width: 0px;
+                    wrap: char-wrap;
+                }
             }
 
-            HorizontalLayout {
-                spacing: 6px;
-
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.adapter-available
-                        ? (root.adapter-name + " · " + root.ipv4-address)
-                        : ("⚠ " + root.adapter-name);
-                    color: root.adapter-available ? Theme.muted-text : Theme.warning-text;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                ActionButton {
-                    width: 44px;
-                    height: 22px;
-                    kind: "ghost";
-                    font-size: 11px;
-                    text: "刷新";
-                    enabled: !root.session-active;
-                    clicked => {
-                        root.refresh-requested();
+            InputField {
+                label: "校园网账号";
+                field-height: root.compact ? 34px : 38px;
+                placeholder-text: "请输入账号";
+                text <=> root.username;
+                accepted => { password-field.focus(); }
+            }
+            password-field := InputField {
+                label: "密码";
+                field-height: root.compact ? 34px : 38px;
+                placeholder-text: "请输入密码";
+                text <=> root.password;
+                input-type: root.show-password ? InputType.text : InputType.password;
+                trailing-text: root.show-password ? "隐藏" : "显示";
+                trailing-clicked => { root.show-password = !root.show-password; }
+                trailing-blurred => { root.show-password = false; }
+                accepted => {
+                    if !root.network-busy {
+                        root.connect-requested(root.username, root.password, root.auto-reconnect);
                     }
                 }
             }
 
-            if root.balance-available : HorizontalLayout {
-                spacing: 6px;
-
-                BalancePill {
-                    balance-display: root.balance-display;
-                    balance-status: root.balance-status;
-                    on-online-surface: root.online;
-                }
-
-                if root.balance-note != "" : Text {
+            HorizontalLayout {
+                padding-top: 2px;
+                spacing: 10px;
+                ActionButton {
                     horizontal-stretch: 1;
-                    text: root.balance-note;
-                    color: Theme.muted-text;
-                    font-size: 10px;
-                    vertical-alignment: center;
-                    overflow: elide;
+                    height: 40px;
+                    font-size: 14px;
+                    kind: "primary";
+                    text: root.network-busy ? "网络设置中…" : root.has-failure ? "重新连接" : "连接校园网";
+                    enabled: !root.network-busy;
+                    clicked => { root.connect-requested(root.username, root.password, root.auto-reconnect); }
                 }
-
-                if root.balance-note == "" : Rectangle {
-                    horizontal-stretch: 1;
-                    background: transparent;
+                ActionButton {
+                    width: 94px;
+                    height: 40px;
+                    text: "保存账号";
+                    enabled: !root.network-busy;
+                    clicked => {
+                        root.save-requested(
+                            root.username, root.password, root.auto-login, root.auto-reconnect,
+                            root.start-with-windows, root.minimize-to-tray,
+                            root.open-portal-on-login, root.disable-ipv6
+                        );
+                    }
                 }
             }
         }
     }
 
-    if root.mac-mismatch-warning != "" : MacMismatchBanner {
-        message: root.mac-mismatch-warning;
+    if root.session-active : Card {
+        VerticalLayout {
+            padding: root.compact ? 12px : 16px;
+            spacing: root.compact ? 10px : 14px;
+            Rectangle {
+                border-radius: 10px;
+                background: root.online ? Theme.online-soft : Theme.hero-background;
+                HorizontalLayout {
+                    padding: 16px;
+                    spacing: 14px;
+                    Rectangle {
+                        width: 46px;
+                        Rectangle {
+                            height: 46px;
+                            width: 46px;
+                            y: (parent.height - self.height) / 2;
+                            border-radius: 23px;
+                            background: root.online ? Theme.online-text : Theme.accent;
+                            Path {
+                                x: 10px;
+                                y: 10px;
+                                width: 26px;
+                                height: 26px;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: Theme.surface-background;
+                                stroke-width: 2.5px;
+                                commands: root.online ? "M3 12 L9 18 L21 5" : "M12 2 L12 13 L19 17";
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        Text {
+                            text: root.online ? "在线时长" : "当前状态";
+                            font-size: 12px;
+                            color: root.online ? Theme.online-text : Theme.accent;
+                        }
+                        Text {
+                            text: root.online ? root.duration : root.connection-state;
+                            font-size: 23px;
+                            font-weight: 700;
+                            color: Theme.heading-text;
+                            overflow: elide;
+                        }
+                    }
+                }
+            }
+
+            if root.status-detail != "" : Text {
+                text: root.status-detail;
+                color: Theme.body-text;
+                wrap: char-wrap;
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            if root.session-username != "" : KeyValueRow { label: "账号"; value: root.session-username; }
+            KeyValueRow { label: "网卡"; value: root.adapter-name; }
+            KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
+            ActionButton {
+                height: 40px;
+                kind: root.online ? "danger" : "secondary";
+                text: root.connection-phase == 4 ? "正在断开…" : root.online ? "断开连接" : "取消连接";
+                enabled: root.connection-phase != 4;
+                clicked => { root.disconnect-requested(); }
+            }
+        }
     }
 
-    // Conditional Compact Failure Banner
-    if !root.online && root.last-failure != "本次运行尚未发生连接问题" : FailureBanner {
+    if root.has-failure : FailureBanner {
         message: root.last-failure;
         source: root.last-failure-source;
         stage: root.last-failure-stage;
@@ -136,97 +207,90 @@ export component ConnectView inherits VerticalLayout {
         retry: root.last-failure-retry;
         failure-arrears: root.failure-arrears;
         details-expanded <=> root.failure-details-expanded;
-        open-pay-url-requested() => {
-            root.open-pay-url-requested();
+        open-pay-url-requested() => { root.open-pay-url-requested(); }
+    }
+
+    if root.mac-mismatch-warning != "" : MacMismatchBanner {
+        message: root.mac-mismatch-warning;
+    }
+
+    if !root.session-active : Card {
+        HorizontalLayout {
+            padding: root.compact ? 8px : 12px;
+            spacing: 10px;
+            Rectangle {
+                width: 38px;
+                Rectangle {
+                    width: 38px;
+                    height: 38px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    background: root.adapter-available ? Theme.accent-soft : Theme.warning-soft;
+                    Path {
+                        x: 8px;
+                        y: 8px;
+                        width: 22px;
+                        height: 22px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.adapter-available ? Theme.accent : Theme.warning-text;
+                        stroke-width: 1.6px;
+                        commands: "M3 4 H21 V16 H3 Z M12 16 V20 M7 20 H17 M7 12 H9 M11 12 H13";
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                spacing: 2px;
+                Text {
+                    text: root.adapter-name;
+                    color: Theme.heading-text;
+                    font-weight: 600;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.adapter-available ? "IPv4   " + root.ipv4-address : "接入校园网后刷新";
+                    color: root.adapter-available ? Theme.muted-text : Theme.warning-text;
+                    font-size: 12px;
+                    overflow: elide;
+                }
+            }
+            ActionButton {
+                width: 54px;
+                height: 38px;
+                kind: "ghost";
+                text: "刷新";
+                enabled: !root.network-busy;
+                clicked => { root.refresh-requested(); }
+            }
         }
     }
 
-    // Compact Account & Action Card
-    Card {
-        VerticalLayout {
-            padding-top: 10px;
-            padding-bottom: 10px;
-            padding-left: 11px;
-            padding-right: 11px;
-            spacing: 7px;
-
-            InputField {
-                field-height: 32px;
-                placeholder-text: "校园网账号";
-                text <=> root.username;
-                enabled: !root.session-active;
-            }
-
-            InputField {
-                field-height: 32px;
-                placeholder-text: "密码";
-                text <=> root.password;
-                input-type: root.show-password ? InputType.text : InputType.password;
-                enabled: !root.session-active;
-                trailing-text: root.show-password ? "隐藏" : "显示";
-                trailing-clicked => {
-                    root.show-password = !root.show-password;
-                }
-                accepted => {
-                    if !root.session-active {
-                        root.connect-requested(root.username, root.password, root.auto-reconnect);
-                    }
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 6px;
-
-                ActionButton {
-                    horizontal-stretch: 1;
-                    height: 34px;
-                    font-size: 12.5px;
-                    kind: !root.session-active
-                        ? "primary"
-                        : (root.online ? "danger" : "secondary");
-                    text: !root.session-active
-                        ? "连接"
-                        : (root.online
-                            ? "断开"
-                            : (root.connection-phase == 4 ? "正在断开…" : "取消"));
-                    enabled: !root.session-active || root.connection-phase != 4;
-                    clicked => {
-                        if root.session-active {
-                            root.disconnect-requested();
-                        } else {
-                            root.connect-requested(root.username, root.password, root.auto-reconnect);
-                        }
-                    }
-                }
-
-                ActionButton {
-                    width: 58px;
-                    height: 34px;
-                    kind: "secondary";
-                    font-size: 12px;
-                    text: "保存";
-                    enabled: !root.session-active;
-                    clicked => {
-                        root.save-requested(
-                            root.username,
-                            root.password,
-                            root.auto-login,
-                            root.auto-reconnect,
-                            root.start-with-windows,
-                            root.minimize-to-tray,
-                            root.open-portal-on-login,
-                            root.disable-ipv6
-                        );
-                    }
-                }
-            }
-
-            if root.config-status != "" && root.config-status != "未保存" : Text {
-                text: root.config-status;
-                color: Theme.muted-text;
-                font-size: 10.5px;
-                overflow: elide;
-            }
+    if root.balance-available : HorizontalLayout {
+        padding-left: 4px;
+        padding-right: 4px;
+        spacing: 8px;
+        BalancePill {
+            balance-display: root.balance-display;
+            balance-status: root.balance-status;
         }
+        Text {
+            horizontal-stretch: 1;
+            text: root.balance-note;
+            color: Theme.muted-text;
+            font-size: 12px;
+            vertical-alignment: center;
+            wrap: word-wrap;
+        }
+    }
+
+    if !root.session-active && (!root.compact || (root.config-status != "" && root.config-status != "未保存")) : Text {
+        min-width: 0px;
+        text: root.config-status == "" || root.config-status == "未保存"
+            ? "保存账号会同时记住密码和登录设置" : root.config-status;
+        horizontal-alignment: center;
+        color: Theme.muted-text;
+        font-size: 12px;
+        wrap: char-wrap;
     }
 }

@@ -2,7 +2,29 @@ import { Theme } from "../theme.slint";
 import { ActionButton, InputField } from "../components/controls.slint";
 import { Card, MacMismatchBanner } from "../components/cards.slint";
 
-export component NetworkEditorView inherits VerticalLayout {
+component AddressField inherits HorizontalLayout {
+    in property <string> title;
+    in-out property <string> value;
+    in property <string> hint;
+    in property <bool> busy;
+    spacing: 8px;
+    Text {
+        width: 64px;
+        text: root.title;
+        color: Theme.body-text;
+        vertical-alignment: center;
+    }
+    InputField {
+        horizontal-stretch: 1;
+        field-name: root.title;
+        field-height: 36px;
+        text <=> root.value;
+        placeholder-text: root.hint;
+        enabled: !root.busy;
+    }
+}
+
+export component NetworkEditorView inherits FocusScope {
     in-out property <bool> network-editor-visible;
     in property <bool> network-busy;
     in property <bool> self-service-busy: false;
@@ -22,210 +44,128 @@ export component NetworkEditorView inherits VerticalLayout {
     callback import-file-requested();
 
     vertical-stretch: 0;
-    spacing: 6px;
-
-    HorizontalLayout {
-        height: 28px;
-        spacing: 6px;
-
-        ActionButton {
-            width: 58px;
-            height: 28px;
-            kind: "ghost";
-            font-size: 11.5px;
-            text: "← 返回";
-            enabled: !root.network-busy;
-            clicked => {
-                root.network-editor-visible = false;
-                root.close-network-editor-requested();
-            }
-        }
-
-        Text {
-            text: "修改配置";
-            color: Theme.heading-text;
-            font-size: 14px;
-            font-weight: 700;
-            vertical-alignment: center;
-        }
-
-        Text {
-            horizontal-stretch: 1;
-            text: root.edit-adapter-name;
-            color: Theme.muted-text;
-            font-size: 11px;
-            horizontal-alignment: right;
-            vertical-alignment: center;
-            overflow: elide;
+    init => { back.focus(); }
+    function close-editor() {
+        if !root.network-busy {
+            root.network-editor-visible = false;
+            root.close-network-editor-requested();
         }
     }
-
-    HorizontalLayout {
-        height: 26px;
-        spacing: 6px;
-
-        ActionButton {
-            horizontal-stretch: 1;
-            height: 26px;
-            kind: "secondary";
-            font-size: 11px;
-            text: root.self-service-busy ? "等待导入…" : "登录导入";
-            enabled: !root.network-busy && !root.self-service-busy;
-            clicked => {
-                root.import-webview-requested();
-            }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.close-editor();
+            return accept;
         }
-
-        ActionButton {
-            horizontal-stretch: 1;
-            height: 26px;
-            kind: "secondary";
-            font-size: 11px;
-            text: "剪贴板";
-            enabled: !root.network-busy && !root.self-service-busy;
-            clicked => {
-                root.import-clipboard-requested();
-            }
-        }
-
-        ActionButton {
-            horizontal-stretch: 1;
-            height: 26px;
-            kind: "secondary";
-            font-size: 11px;
-            text: "导入文件";
-            enabled: !root.network-busy && !root.self-service-busy;
-            clicked => {
-                root.import-file-requested();
-            }
-        }
+        return reject;
     }
 
-    if root.mac-mismatch-warning != "" : MacMismatchBanner {
-        message: root.mac-mismatch-warning;
-    }
-
-    Card {
-        VerticalLayout {
-            padding: 10px;
-            spacing: 7px;
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                Text {
-                    width: 44px;
-                    text: "IPv4";
-                    color: Theme.muted-text;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                InputField {
-                    horizontal-stretch: 1;
-                    field-height: 30px;
-                    text <=> root.edit-ip;
-                    enabled: !root.network-busy;
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                Text {
-                    width: 44px;
-                    text: "掩码";
-                    color: Theme.muted-text;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                InputField {
-                    horizontal-stretch: 1;
-                    field-height: 30px;
-                    text <=> root.edit-mask;
-                    enabled: !root.network-busy;
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                Text {
-                    width: 44px;
-                    text: "网关";
-                    color: Theme.muted-text;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                InputField {
-                    horizontal-stretch: 1;
-                    field-height: 30px;
-                    text <=> root.edit-gateway;
-                    enabled: !root.network-busy;
-                }
-            }
-
-            HorizontalLayout {
-                spacing: 8px;
-
-                Text {
-                    width: 44px;
-                    text: "DNS";
-                    color: Theme.muted-text;
-                    font-size: 11.5px;
-                    vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                InputField {
-                    horizontal-stretch: 1;
-                    field-height: 30px;
-                    text <=> root.edit-dns;
-                    enabled: !root.network-busy;
-                }
-            }
-        }
-    }
-
-    if root.network-message != "" : Text {
-        text: root.network-message;
-        color: Theme.accent;
-        font-size: 11px;
-        wrap: word-wrap;
-    }
-
-    HorizontalLayout {
+    VerticalLayout {
         spacing: 8px;
-
-        ActionButton {
-            horizontal-stretch: 1;
-            height: 32px;
-            kind: "secondary";
-            text: "系统网络";
-            enabled: !root.network-busy;
-            clicked => {
-                root.system-network-requested();
+        HorizontalLayout {
+            spacing: 8px;
+            back := ActionButton {
+                width: 66px;
+                height: 32px;
+                kind: "ghost";
+                text: "← 返回";
+                enabled: !root.network-busy;
+                clicked => { root.close-editor(); }
+            }
+            Text {
+                text: "编辑 IPv4";
+                color: Theme.heading-text;
+                font-size: 16px;
+                font-weight: 700;
+                vertical-alignment: center;
+            }
+            Text {
+                horizontal-stretch: 1;
+                text: root.edit-adapter-name;
+                color: Theme.muted-text;
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                overflow: elide;
             }
         }
 
-        ActionButton {
-            horizontal-stretch: 1;
-            height: 32px;
-            kind: "primary";
-            text: root.network-busy ? "应用中…" : "保存";
-            enabled: !root.network-busy;
-            clicked => {
-                root.apply-network-requested(
-                    root.edit-ip,
-                    root.edit-mask,
-                    root.edit-gateway,
-                    root.edit-dns
-                );
+        Card {
+            VerticalLayout {
+                padding: 12px;
+                spacing: 8px;
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        text: root.self-service-busy ? "等待导入…" : "登录导入";
+                        enabled: !root.network-busy && !root.self-service-busy;
+                        clicked => { root.import-webview-requested(); }
+                    }
+                    ActionButton {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        text: "剪贴板导入";
+                        enabled: !root.network-busy && !root.self-service-busy;
+                        clicked => { root.import-clipboard-requested(); }
+                    }
+                    ActionButton {
+                        horizontal-stretch: 1;
+                        height: 32px;
+                        text: "文件导入";
+                        enabled: !root.network-busy && !root.self-service-busy;
+                        clicked => { root.import-file-requested(); }
+                    }
+                }
+                Rectangle { height: 1px; background: Theme.divider; }
+                AddressField { title: "IPv4 地址"; value <=> root.edit-ip; busy: root.network-busy; }
+                AddressField { title: "子网掩码"; value <=> root.edit-mask; busy: root.network-busy; }
+                AddressField { title: "默认网关"; value <=> root.edit-gateway; busy: root.network-busy; }
+                AddressField {
+                    title: "DNS";
+                    value <=> root.edit-dns;
+                    hint: "留空保留原 DNS 设置";
+                    busy: root.network-busy;
+                }
+                Text {
+                    text: "只有填写不同的 DNS 地址才会替换原列表。";
+                    color: Theme.muted-text;
+                    font-size: 12px;
+                    wrap: word-wrap;
+                }
+            }
+        }
+
+        if root.mac-mismatch-warning != "" : MacMismatchBanner {
+            message: root.mac-mismatch-warning;
+        }
+        if root.network-message != "" : Text {
+            text: root.network-message;
+            color: Theme.body-text;
+            font-size: 12px;
+            min-width: 0px;
+            wrap: char-wrap;
+        }
+
+        HorizontalLayout {
+            spacing: 10px;
+            ActionButton {
+                width: 110px;
+                height: 38px;
+                text: "系统网络";
+                enabled: !root.network-busy;
+                clicked => { root.system-network-requested(); }
+            }
+            ActionButton {
+                horizontal-stretch: 1;
+                height: 38px;
+                kind: "primary";
+                text: root.network-busy ? "应用中…" : "应用 IPv4 设置";
+                enabled: !root.network-busy && !root.self-service-busy;
+                clicked => {
+                    root.apply-network-requested(
+                        root.edit-ip, root.edit-mask, root.edit-gateway, root.edit-dns
+                    );
+                }
             }
         }
     }

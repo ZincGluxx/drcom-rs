@@ -1,16 +1,16 @@
 //! Render the real UI with synthetic data, without loading credentials or networking.
 //!
-//! Usage: `ui_preview <out.png> [360] [410] [mode] [auto|light|dark]`.
+//! Usage: `ui_preview <out.png> [400] [500] [mode] [auto|light|dark]`.
 //! Supported modes: `idle` (default), `connected`, `failure`, `arrears`,
 //! `network-tab`, `settings-tab`, `settings-no-tray`, `network`.
-//! The legacy size arguments must match the Windows baseline. The preview lets
-//! Slint choose the real window size and verifies the snapshot at the current DPI.
+//! Additional states: offline, connecting, notice, editor, failure-expanded, long-network.
+//! Verify the actual client area at the current DPI, including the default size.
 //! `light`/`dark` override the client palette only; no OS settings are changed.
 use slint::ComponentHandle;
 use std::{cell::Cell, rc::Rc};
 
 type PreviewResult = Result<(), Box<dyn std::error::Error>>;
-const CLIENT_SIZE: (u32, u32) = (360, 410);
+const CLIENT_SIZE: (u32, u32) = (400, 500);
 slint::include_modules!();
 
 fn ui_font_family() -> &'static str {
@@ -34,8 +34,8 @@ fn main() -> PreviewResult {
         .next()
         .unwrap_or_else(|| CLIENT_SIZE.1.to_string())
         .parse()?;
-    if (width, height) != CLIENT_SIZE {
-        return Err("the client area is fixed at 360×410 logical pixels".into());
+    if !(360..=540).contains(&width) || !(410..=700).contains(&height) {
+        return Err("choose a client size from 360×410 to 540×700 logical pixels".into());
     }
     let mode = args.next().unwrap_or_else(|| "idle".into());
     let scheme = match args.next().as_deref() {
@@ -53,12 +53,14 @@ fn main() -> PreviewResult {
     app.set_status_detail("网卡已就绪，填写账号后即可连接".into());
     app.set_adapter_name("以太网 · Realtek PCIe GbE".into());
     app.set_ipv4_address("10.0.0.9".into());
+    app.set_mac_address("02:00:5E:10:00:09".into());
     app.set_gateway("10.0.0.1".into());
     app.set_dns("10.0.0.1, 1.1.1.1".into());
     app.set_ipv6("2001:db8::1234".into());
 
     match mode.as_str() {
         "connected" => {
+            app.set_session_username("示例账号".into());
             app.set_online(true);
             app.set_session_active(true);
             app.set_connection_phase(2);
@@ -75,7 +77,7 @@ fn main() -> PreviewResult {
                 "记录于 2026-10（160 元），按每月 20 元估算（2 月/7 月免扣）".into(),
             );
         }
-        "failure" => {
+        "failure" | "failure-expanded" => {
             let failure = "Windows 阻止了客户端使用网络，可能是端口被系统保留或安全软件拦截。";
             app.set_status_detail("本次连接未成功，请查看下方说明".into());
             app.set_last_failure(failure.into());
@@ -85,7 +87,7 @@ fn main() -> PreviewResult {
             app.set_last_failure_time("2026-10-16 10:29:43".into());
             app.set_last_failure_duration("1.2 秒".into());
             app.set_last_failure_retry("不会自动重试".into());
-            app.set_failure_details_expanded(true);
+            app.set_failure_details_expanded(mode == "failure-expanded");
             app.set_campus_state(1);
             app.set_campus_result("可达 · 2 ms".into());
             app.set_ipv4_state(3);
@@ -108,6 +110,12 @@ fn main() -> PreviewResult {
             app.set_balance_available(true);
             app.set_balance_status(3);
             app.set_balance_display("预计欠费 20 元".into());
+        }
+        "long-network" => {
+            app.set_active_tab(1);
+            app.set_adapter_name("Realtek PCIe Gigabit Ethernet Family Controller #12".into());
+            app.set_ipv6("2001:0db8:abcd:abcd:abcd:abcd:abcd:abcd".into());
+            app.set_probe_detail("IPv6 路由不可达，请检查当前网卡设置。".into());
         }
         "network-tab" => {
             app.set_active_tab(1);
@@ -137,24 +145,50 @@ fn main() -> PreviewResult {
             app.set_disable_ipv6(false);
             app.set_config_status("已记住你的账号".into());
         }
-        "network" => {
+        "network" | "editor" => {
             app.set_network_editor_visible(true);
             app.set_edit_adapter_name("以太网 · 示例网卡".into());
             app.set_edit_ip("10.0.0.9".into());
             app.set_edit_mask("255.255.255.0".into());
             app.set_edit_gateway("10.0.0.1".into());
             app.set_edit_dns("1.1.1.1".into());
-            app.set_mac_mismatch_warning(
-                "当前网卡 MAC（AA:BB:CC:DD:EE:FF）与自助平台登记 MAC（11:22:33:44:55:66）不一致，请检查随机 MAC 或切换物理网卡"
+            if mode == "network" {
+                app.set_mac_mismatch_warning(
+                    concat!(
+                        "当前网卡 MAC（AA:BB:CC:DD:EE:FF）与自助平台登记 MAC",
+                        "（11:22:33:44:55:66）不一致，请检查随机 MAC 或切换物理网卡"
+                    )
                     .into(),
-            );
+                );
+            }
             app.set_network_message("应用时会请求管理员权限，并可能短暂中断此网卡的连接。".into());
+        }
+        "offline" => {
+            app.set_adapter_available(false);
+            app.set_adapter_name("未检测到物理网卡".into());
+            app.set_status_detail(
+                "没有找到可用的网络连接，请插好网线或连接校园 Wi-Fi 后刷新".into(),
+            );
+        }
+        "connecting" => {
+            app.set_session_active(true);
+            app.set_connection_phase(1);
+            app.set_connection_state("连接中".into());
+            app.set_status_detail("正在联系校园网服务器…".into());
+        }
+        "notice" => {
+            app.set_active_tab(1);
+            app.invoke_notify(r"报告已导出到 C:\Users\Example\Documents\DrCom\drcom-diagnostics-20261212-154500.txt".into());
         }
         "idle" => {}
         _ => return Err(format!("unknown preview mode: {mode}").into()),
     }
 
     app.show()?;
+    let size = slint::LogicalSize::new(width as f32, height as f32);
+    if (width, height) != CLIENT_SIZE {
+        app.window().set_size(size);
+    }
     let window = app.as_weak();
     let result = Rc::new(Cell::new(None));
     let callback_result = result.clone();
@@ -163,8 +197,7 @@ fn main() -> PreviewResult {
             let app = window.upgrade().ok_or("preview window closed")?;
             let scale = app.window().scale_factor();
             let pixels = app.window().take_snapshot()?;
-            let expected = slint::LogicalSize::new(CLIENT_SIZE.0 as f32, CLIENT_SIZE.1 as f32)
-                .to_physical(scale);
+            let expected = size.to_physical(scale);
             let actual = (pixels.width(), pixels.height());
             // Platforms can round fractional monitor scale in either direction.
             if actual.0.abs_diff(expected.width) > 1 || actual.1.abs_diff(expected.height) > 1 {
@@ -245,21 +278,135 @@ mod tests {
             assert_eq!(password, "p");
             calls.set(calls.get() + 1);
         });
-        key(&app, Key::Tab); // Refresh in the hero.
         key(&app, Key::Tab);
         key(&app, "u");
         assert_eq!(app.get_username(), "u");
-        key(&app, Key::Tab);
+        key(&app, Key::Return); // Move from the account to its password.
         key(&app, "p");
         assert_eq!(app.get_password(), "p");
         key(&app, Key::Return);
         assert_eq!(connects.get(), 1);
         key(&app, Key::Tab);
         key(&app, Key::Return); // Password reveal, not login.
+        assert!(app.get_show_password());
         assert_eq!(connects.get(), 1);
         key(&app, Key::Tab);
         key(&app, " "); // Connect button.
         assert_eq!(connects.get(), 2);
+    }
+
+    fn advance(ms: u64) {
+        i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
+        slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn password_is_hidden_on_blur_tab_change_and_login() {
+        let app = app();
+        app.set_password("synthetic".into());
+        for _ in 0..4 {
+            key(&app, Key::Tab);
+        }
+        key(&app, Key::Return);
+        assert!(app.get_show_password());
+        advance(1);
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(false));
+        advance(1);
+        assert!(!app.get_show_password(), "blur must mask the password");
+
+        app.window()
+            .dispatch_event(WindowEvent::WindowActiveChanged(true));
+        key(&app, Key::Return);
+        assert!(app.get_show_password());
+        app.set_active_tab(1);
+        advance(1);
+        assert!(!app.get_show_password());
+        app.set_active_tab(0);
+        advance(1);
+        assert_eq!(app.get_password(), "synthetic");
+        app.set_session_active(true);
+        advance(1);
+        assert!(!app.get_show_password());
+    }
+
+    #[test]
+    fn active_session_exposes_disconnect_instead_of_the_login_form() {
+        let app = app();
+        app.set_online(true);
+        app.set_session_active(true);
+        app.set_connection_phase(2);
+        let disconnects = Rc::new(Cell::new(0));
+        let count = disconnects.clone();
+        app.on_disconnect_requested(move || count.set(count.get() + 1));
+        key(&app, Key::Tab);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        assert_eq!(disconnects.get(), 1);
+        app.set_connection_phase(4);
+        key(&app, Key::Return);
+        assert_eq!(disconnects.get(), 1);
+    }
+
+    #[test]
+    fn feedback_expires_from_last_action_without_stealing_focus() {
+        let app = app();
+        key(&app, Key::Tab);
+        key(&app, Key::Tab);
+        app.invoke_notify("first".into());
+        advance(1);
+        advance(4000);
+        app.invoke_notify("second".into());
+        key(&app, "x");
+        assert_eq!(app.get_username(), "x");
+        advance(3000);
+        assert_eq!(app.get_notice(), "second");
+        advance(3100);
+        assert!(app.get_notice().is_empty());
+    }
+
+    #[test]
+    fn editor_escape_works_inside_an_input_and_waits_for_apply() {
+        let app = app();
+        let closes = Rc::new(Cell::new(0));
+        let count = closes.clone();
+        app.on_close_network_editor_requested(move || count.set(count.get() + 1));
+        app.set_network_editor_visible(true);
+        advance(1);
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: "q".into() });
+        for _ in 0..4 {
+            key(&app, Key::Tab);
+        }
+        key(&app, "1");
+        assert_eq!(app.get_edit_ip(), "1");
+        app.set_network_busy(true);
+        key(&app, Key::Escape);
+        assert!(app.get_network_editor_visible());
+        app.set_network_busy(false);
+        key(&app, Key::Escape);
+        assert!(!app.get_network_editor_visible());
+        assert_eq!(closes.get(), 1);
+    }
+
+    #[test]
+    fn clearing_password_requires_a_distinct_confirmation() {
+        let app = app();
+        let clears = Rc::new(Cell::new(0));
+        let count = clears.clone();
+        app.on_clear_password_requested(move || count.set(count.get() + 1));
+        key(&app, Key::Tab);
+        key(&app, Key::LeftArrow);
+        for _ in 0..9 {
+            key(&app, Key::Tab);
+        }
+        key(&app, Key::Return);
+        key(&app, Key::Return);
+        assert_eq!(clears.get(), 0, "repeating the action must cancel");
+        key(&app, Key::Return);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        assert_eq!(clears.get(), 1);
     }
 
     #[test]
@@ -279,7 +426,7 @@ mod tests {
             app.get_auto_login(),
             "the first settings switch is keyboard-operable"
         );
-        for _ in 0..10 {
+        for _ in 0..9 {
             key(&app, Key::Tab);
         }
         key(&app, Key::Return);
@@ -297,7 +444,6 @@ mod tests {
         app.on_open_pay_url_requested(move || calls.set(calls.get() + 1));
 
         key(&app, Key::Tab);
-        key(&app, Key::Tab); // Refresh in the hero.
         key(&app, Key::Tab);
         key(&app, "u");
         assert_eq!(app.get_username(), "u");

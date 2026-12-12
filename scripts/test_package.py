@@ -1,5 +1,6 @@
 """Portable unit tests: fake executable headers, real archives, no native tools needed."""
 from pathlib import Path
+import json
 import plistlib
 import struct
 import tempfile
@@ -38,6 +39,18 @@ class PackageTests(unittest.TestCase):
             extension = ""
         for binary in package.BINS:
             (self.binaries / (binary + extension)).write_bytes(data)
+
+    def test_cargo_target_directory_never_falls_back_to_stale_binaries(self):
+        target = "aarch64-apple-darwin"
+        env = {"CARGO_TARGET_DIR": "custom"}
+        with patch.object(package.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({"target_directory": str(self.binaries)})
+            self.assertEqual(package.release_dir(target, env), self.binaries / target / "release")
+            self.assertEqual(run.call_args.kwargs["cwd"], package.ROOT)
+            self.assertEqual(run.call_args.kwargs["env"], env)
+            run.return_value.stdout = "{}"
+            with self.assertRaisesRegex(ValueError, "target_directory"):
+                package.release_dir(target)
 
     def test_workspace_version_and_tag_guard(self):
         value = package.version()
@@ -163,7 +176,9 @@ class PackageTests(unittest.TestCase):
         self.assertIn("drcom-campus-1.2.3~rc.1-1.aarch64.rpm", {p.name for p in assets})
         self.assertIn("drcom-campus_1.2.3~rc.1_arm64.deb", {p.name for p in assets})
         self.assertIn("drcom-cli-windows-x86_64-v1.2.3-rc.1.zip", {p.name for p in assets})
-        package.write_checksums(assets, out)
+        with patch.object(package, "checksum", wraps=package.checksum) as digest:
+            package.write_checksums(assets, out)
+            self.assertEqual(digest.call_count, len(assets))
         package.verify_release(out, ver)
         self.assertEqual(len((out / "SHA256SUMS").read_text().splitlines()), 17)
         extra = out / "unexpected.sha256"

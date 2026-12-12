@@ -61,4 +61,4 @@ pub use api::{
     POST_LOGIN_URL_PREFIX, ProbeKind, ProbeView, SELF_SERVICE_INFO_URL, ServiceOptions,
     SettingsView, Snapshot, post_login_url,
 };
-pub use service::{Service, Sink};
+pub use service::{CommandFeedback, Service, Sink};

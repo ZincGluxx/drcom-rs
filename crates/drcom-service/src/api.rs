@@ -205,7 +205,7 @@ pub struct NetworkEditorView {
     pub dns: String,
     /// Instruction or validation/error result shown inside the editor.
     pub message: String,
-    /// True while the elevated `netsh` command runs.
+    /// True while applying the platform's network settings.
     pub busy: bool,
 }
 
@@ -315,6 +315,7 @@ pub enum Command {
         ip: String,
         mask: String,
         gateway: String,
+        /// Empty or unchanged leaves the resolver configuration untouched.
         dns: String,
     },
     /// Persist account/startup preferences and the platform login-autostart entry.

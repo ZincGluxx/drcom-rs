@@ -69,11 +69,16 @@ class BuildTests(unittest.TestCase):
             build.main(["--platform", "macos-arm64", "--check", "--dry-run"])
             mock_run.assert_not_called()
 
-        with patch.object(build, "host_os_family", return_value="windows"), patch.object(package, "run") as mock_run:
+        custom_dir = package.ROOT / "custom build" / "x86_64-pc-windows-msvc" / "release"
+        with (patch.object(build, "host_os_family", return_value="windows"),
+              patch.object(package, "release_dir", return_value=custom_dir) as resolve,
+              patch.object(package, "run") as mock_run):
             build.main(["--platform", "windows-x64", "--package", "--tag", "v1.5.0"])
             self.assertEqual(mock_run.call_count, 2)
             cargo_cmd = mock_run.call_args_list[0].args[0]
             pkg_cmd = mock_run.call_args_list[1].args[0]
+            resolve.assert_called_once_with("x86_64-pc-windows-msvc", mock_run.call_args_list[0].kwargs["env"])
+            self.assertEqual(pkg_cmd[pkg_cmd.index("--bin-dir") + 1], str(custom_dir))
             self.assertEqual(
                 cargo_cmd,
                 ["cargo", "build", "--locked", "--release", "--workspace", "--bins", "--target", "x86_64-pc-windows-msvc"],
@@ -82,6 +87,11 @@ class BuildTests(unittest.TestCase):
             self.assertIn("x86_64-pc-windows-msvc", pkg_cmd)
             self.assertIn("--tag", pkg_cmd)
             self.assertIn("v1.5.0", pkg_cmd)
+
+    def test_dry_run_does_not_require_cargo(self):
+        with patch.object(build.subprocess, "run") as run:
+            build.main(["--platform", "linux-x64", "--package", "--dry-run"])
+            run.assert_not_called()
 
     def test_package_cannot_combine_with_check_or_debug(self):
         with self.assertRaisesRegex(ValueError, "--package"):

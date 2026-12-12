@@ -26,10 +26,12 @@ fn seed(app: &AppWindow) {
     app.set_username("example-user".into());
     app.set_password("correct horse battery".into());
     app.set_connection_state("已连接".into());
+    app.set_session_username("example-user".into());
+    app.set_connection_phase(2);
     app.set_online(true);
     app.set_session_active(true);
     app.set_status_detail("UDP 保活正在运行，下行正常".into());
-    app.set_duration("已在线 1 分 0 秒".into());
+    app.set_duration("1 分 0 秒".into());
     app.set_adapter_name("以太网".into());
     app.set_ipv4_address("10.0.0.9".into());
     app.set_campus_page_status("此程序 UDP 保活已建立".into());
@@ -123,7 +125,7 @@ fn main() -> Result<(), slint::PlatformError> {
                 if let Some(app) = weak_slot.borrow().as_ref()
                     && app.window().is_visible()
                 {
-                    app.set_duration(format!("已在线 1 分 {seconds} 秒").into());
+                    app.set_duration(format!("1 分 {seconds} 秒").into());
                 }
             },
         );

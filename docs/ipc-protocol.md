@@ -241,7 +241,9 @@ diff、回放或缓存历史。所有字段都是显示/判断用的最终值；
 | `adapter_name` | string | 目标网卡名 |
 | `ip` / `mask` / `gateway` / `dns` | string | 表单初值 |
 | `message` | string | 校验/执行反馈 |
-| `busy` | bool | 提权 `netsh` 正在执行 |
+| `busy` | bool | 正在应用系统网络配置 |
+
+调用 `apply_network` 时仍需传递 `dns` 字符串。留空或与网卡原值相同时跳过 DNS 写入，填写不同的 IPv4 地址会替换原列表。应用期间后端拒绝新登录请求，自动登录仍受原等待期限限制。
 
 完整示例（脱敏、示意值）：
 

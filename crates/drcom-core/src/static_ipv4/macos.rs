@@ -40,8 +40,10 @@ current_listing || result changed ''
 case "$3" in
     ipv4)
         change -setmanual "$service" "$4" "$5" "$6" || result address "$details"
-        current_listing || result partial_changed ''
-        change -setdnsservers "$service" "$7" || result dns "$details"
+        if [ "$#" -eq 7 ]; then
+            current_listing || result partial_changed ''
+            change -setdnsservers "$service" "$7" || result dns "$details"
+        fi
         ;;
     ipv6_off)
         change -setv6off "$service" || result ipv6 "$details"
@@ -146,13 +148,17 @@ fn authorization_arguments(listing: &str, service: &str, operation: Operation<'_
     .map(str::to_owned)
     .collect();
     match operation {
-        Operation::Ipv4(config) => args.extend([
-            "ipv4".into(),
-            config.address.to_string(),
-            config.mask.to_string(),
-            config.gateway.to_string(),
-            config.dns.to_string(),
-        ]),
+        Operation::Ipv4(config) => {
+            args.extend([
+                "ipv4".into(),
+                config.address.to_string(),
+                config.mask.to_string(),
+                config.gateway.to_string(),
+            ]);
+            if let Some(dns) = config.dns {
+                args.push(dns.to_string());
+            }
+        }
         Operation::Ipv6 { disable } => {
             args.push(if disable { "ipv6_off" } else { "ipv6_auto" }.into())
         }
@@ -337,6 +343,23 @@ mod tests {
         assert_eq!(
             authorization_arguments(SERVICES, service, Operation::Ipv6 { disable: false })[7],
             "ipv6_auto"
+        );
+    }
+
+    #[test]
+    fn unchanged_dns_omits_the_seventh_shell_argument() {
+        let config = Configuration::parse_edit(
+            "10.0.0.8",
+            "255.255.255.0",
+            "10.0.0.1",
+            "1.1.1.1",
+            "1.1.1.1",
+        )
+        .unwrap();
+        let args = authorization_arguments(SERVICES, "Wi-Fi", Operation::Ipv4(&config));
+        assert_eq!(
+            &args[7..],
+            ["ipv4", "10.0.0.8", "255.255.255.0", "10.0.0.1"]
         );
     }
 

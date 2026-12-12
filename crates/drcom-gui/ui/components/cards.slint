@@ -19,7 +19,7 @@ export component SectionHeader inherits HorizontalLayout {
         horizontal-stretch: 1;
         text: root.title;
         color: Theme.heading-text;
-        font-size: 12px;
+        font-size: 14px;
         font-weight: 700;
         vertical-alignment: center;
         overflow: elide;
@@ -31,10 +31,9 @@ export component SectionHeader inherits HorizontalLayout {
 export component KeyValueRow inherits HorizontalLayout {
     in property <string> label;
     in property <string> value;
-    in property <bool> wrap-value: true;
-    in property <length> label-width: 44px;
-    in property <length> label-font-size: 11px;
-    in property <length> value-font-size: 11.5px;
+    in property <length> label-width: 56px;
+    in property <length> label-font-size: 12px;
+    in property <length> value-font-size: 13px;
     in property <length> row-spacing: 6px;
 
     spacing: root.row-spacing;
@@ -53,8 +52,9 @@ export component KeyValueRow inherits HorizontalLayout {
         text: root.value;
         color: Theme.body-text;
         font-size: root.value-font-size;
-        wrap: root.wrap-value ? word-wrap : no-wrap;
-        overflow: root.wrap-value ? clip : elide;
+        // A complete IPv6 address or error code can be wider than the column.
+        min-width: 0px;
+        wrap: char-wrap;
     }
 }
 
@@ -87,9 +87,9 @@ export component FailureBanner inherits Rectangle {
             spacing: 6px;
 
             Text {
-                text: "连接失败";
+                text: "上次失败";
                 color: Theme.danger-text;
-                font-size: 12px;
+                font-size: 14px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
@@ -108,7 +108,7 @@ export component FailureBanner inherits Rectangle {
                     Text {
                         text: root.source;
                         color: Theme.danger-text;
-                        font-size: 10px;
+                        font-size: 11px;
                         font-weight: 600;
                         vertical-alignment: center;
                     }
@@ -121,10 +121,10 @@ export component FailureBanner inherits Rectangle {
             }
 
             if root.failure-arrears : ActionButton {
-                width: 54px;
-                height: 22px;
+                width: 62px;
+                height: 28px;
                 kind: "primary";
-                font-size: 10.5px;
+                font-size: 12px;
                 text: "去缴费";
                 clicked => {
                     root.open-pay-url-requested();
@@ -132,10 +132,10 @@ export component FailureBanner inherits Rectangle {
             }
 
             ActionButton {
-                width: 44px;
-                height: 22px;
+                width: 50px;
+                height: 28px;
                 kind: "ghost";
-                font-size: 11px;
+                font-size: 12px;
                 ghost-text-color: Theme.danger-text;
                 text: root.details-expanded ? "收起" : "详情";
                 clicked => {
@@ -147,8 +147,9 @@ export component FailureBanner inherits Rectangle {
         Text {
             text: root.message;
             color: Theme.body-text;
-            font-size: 11.5px;
-            wrap: word-wrap;
+            font-size: 13px;
+            min-width: 0px;
+            wrap: char-wrap;
         }
 
         if root.details-expanded : VerticalLayout {
@@ -160,11 +161,11 @@ export component FailureBanner inherits Rectangle {
                 background: Theme.danger-border;
             }
 
-            KeyValueRow { label: "阶段"; value: root.stage; value-font-size: 11px; }
-            KeyValueRow { label: "错误码"; value: root.code; value-font-size: 11px; }
-            KeyValueRow { label: "时间"; value: root.time; value-font-size: 11px; }
-            KeyValueRow { label: "耗时"; value: root.duration; value-font-size: 11px; }
-            KeyValueRow { label: "重试"; value: root.retry; value-font-size: 11px; }
+            KeyValueRow { label: "阶段"; value: root.stage; value-font-size: 12px; }
+            KeyValueRow { label: "错误码"; value: root.code; value-font-size: 12px; }
+            KeyValueRow { label: "时间"; value: root.time; value-font-size: 12px; }
+            KeyValueRow { label: "耗时"; value: root.duration; value-font-size: 12px; }
+            KeyValueRow { label: "重试"; value: root.retry; value-font-size: 12px; }
         }
     }
 }
@@ -172,12 +173,11 @@ export component FailureBanner inherits Rectangle {
 export component BalancePill inherits Rectangle {
     in property <string> balance-display;
     in property <int> balance-status: 0; // 0=none, 1=ok, 2=zero, 3=arrears
-    in property <bool> on-online-surface: false;
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
-    height: 20px;
-    border-radius: 10px;
+    height: 24px;
+    border-radius: 12px;
     border-width: 1px;
     background: {
         if root.balance-status == 3 {
@@ -185,7 +185,7 @@ export component BalancePill inherits Rectangle {
         } else if root.balance-status == 2 {
             Theme.warning-soft
         } else if root.balance-status == 1 {
-            root.on-online-surface ? Theme.surface-background : Theme.online-soft
+            Theme.online-soft
         } else {
             Theme.control-background
         }
@@ -206,7 +206,7 @@ export component BalancePill inherits Rectangle {
 
         Text {
             text: root.balance-display;
-            font-size: 10.5px;
+            font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
             color: {
@@ -241,9 +241,9 @@ export component MacMismatchBanner inherits Rectangle {
         spacing: 6px;
 
         Text {
-            text: "⚠";
+            text: "!";
             color: Theme.warning-text;
-            font-size: 11px;
+            font-size: 12px;
             font-weight: 700;
             vertical-alignment: top;
         }
@@ -252,8 +252,9 @@ export component MacMismatchBanner inherits Rectangle {
             horizontal-stretch: 1;
             text: root.message;
             color: Theme.warning-text;
-            font-size: 11px;
-            wrap: word-wrap;
+            font-size: 12px;
+            min-width: 0px;
+            wrap: char-wrap;
         }
     }
 }

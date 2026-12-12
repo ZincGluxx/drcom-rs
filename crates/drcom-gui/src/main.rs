@@ -321,6 +321,31 @@ mod theme_tests {
                     theme.get_primary_button_text(),
                 ),
                 (
+                    "primary hover",
+                    theme.get_accent_hover(),
+                    theme.get_primary_button_text(),
+                ),
+                (
+                    "primary pressed",
+                    theme.get_accent_pressed(),
+                    theme.get_primary_button_text(),
+                ),
+                (
+                    "danger hover",
+                    theme.get_danger_hover(),
+                    theme.get_danger_text(),
+                ),
+                (
+                    "warning banner",
+                    theme.get_warning_soft(),
+                    theme.get_warning_text(),
+                ),
+                (
+                    "secondary action",
+                    theme.get_control_background(),
+                    theme.get_accent(),
+                ),
+                (
                     "danger banner",
                     theme.get_danger_soft(),
                     theme.get_danger_text(),

@@ -62,6 +62,9 @@ cargo build --locked --release --workspace --bins --target aarch64-unknown-linux
 python3 scripts/package.py package --target aarch64-unknown-linux-gnu
 ```
 
+Both scripts use `cargo metadata` to locate release binaries, including
+`CARGO_TARGET_DIR` and Cargo configuration overrides. Pass an explicit
+`--bin-dir` to `package.py package` to package without Cargo installed.
 Use `--bin-dir target/release` for an ordinary local release build without
 `--target`. `--out DIRECTORY` changes output (default `dist/`). `--revision SHA`
 records source provenance. Optional `--tag v1.2.3` rejects workspace/tag mismatch.

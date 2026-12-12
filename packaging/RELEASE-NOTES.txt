@@ -1,6 +1,12 @@
-DrCom Campus / drcom-rs v1.5.0 — native Rust + Slint release
+DrCom Campus / drcom-rs — native Rust + Slint
 
-## Changelog (v1.5.0)
+## Desktop interface updates
+- The Slint desktop window uses software rendering. Its default client area is `400×500` logical pixels, adjustable from `360×410` to `540×700`. Long pages scroll vertically.
+- **「连接」** places the account and password fields above **「连接校园网」** and **「保存账号」**. Press Enter in the account field to move to the password field, then Enter again to connect. While online, the page shows the session, elapsed time and **「断开连接」**.
+- **「网络诊断」** groups campus, IPv4 and IPv6 diagnostics above the adapter details, including the MAC address. You can copy or export the diagnostic report.
+- **「设置」** distinguishes preferences that need saving from switches that apply immediately. Choosing **「清除密码」** focuses **「取消」**. Select **「确认清除」** to remove the saved password and turn off automatic login while keeping the account name.
+
+## Historical changelog (v1.5.0)
 - **WebView Direct Self-Service Import (`info.php`)**:
   - Clicking **「导入配置」** (highlighted primary action on the Network tab) directly opens a chromeless Chromium/Edge `--app` window at `https://ip.jlu.edu.cn/pay/info.php` so you can log in manually (password + image captcha).
   - Once you click **「信息」**, the client fetches the rendered DOM over a local loopback CDP channel, pre-fills account username, registered MAC, balance record, and static IPv4 settings, closes the WebView automatically, and jumps to **「修改配置」** for confirmation (clipboard and saved HTML file import remain as fallbacks).
@@ -10,7 +16,7 @@ DrCom Campus / drcom-rs v1.5.0 — native Rust + Slint release
   - Renamed **「静态 IP」** to **「修改配置」** across tabs and the editor view.
   - Unified Chromium browser discovery/launch helpers across `platform.rs` and `self_service_webview.rs`, replaced `serde_json::Value` AST trees with typed `serde::Deserialize` structs during CDP polling, and added WebSocket buffer shrinking.
 
-## Direct Downloads (Mainstream Installers)
+## Direct Downloads (v1.5.0 Mainstream Installers)
 - **Windows x64 (Setup Installer)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-setup.exe
 - **Windows x64 (Portable ZIP)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-portable.zip
 - **macOS Apple Silicon (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-macos-aarch64-v1.5.0.dmg

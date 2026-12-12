@@ -87,6 +87,18 @@ def resolve_target(target: str | None = None, platform_name: str | None = None) 
     raise ValueError(f"Unsupported platform: {platform_name!r}. Supported: {supported} (or a Cargo target triple)")
 
 
+def release_dir(target: str, env: dict[str, str] | None = None) -> Path:
+    """Ask Cargo to resolve environment and workspace target-dir overrides."""
+    result = subprocess.run(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=ROOT, env=env, check=True, stdout=subprocess.PIPE,
+    )
+    directory = json.loads(result.stdout).get("target_directory")
+    if not directory or not Path(directory).is_absolute():
+        raise ValueError("Cargo did not report an absolute target_directory. Specify --bin-dir.")
+    return Path(directory) / target / "release"
+
+
 def version(root: Path = ROOT, tag: str | None = None) -> str:
     value = tomllib.loads((root / "Cargo.toml").read_text(encoding="utf-8"))["workspace"]["package"]["version"]
     if not SEMVER.fullmatch(value):
@@ -190,9 +202,12 @@ def checksum(path: Path) -> str:
 
 
 def write_checksums(assets: list[Path], output: Path) -> None:
-    for asset in assets:
-        write_text(Path(str(asset) + ".sha256"), f"{checksum(asset)}  {asset.name}\n")
-    write_text(output / "SHA256SUMS", "".join(f"{checksum(p)}  {p.name}\n" for p in sorted(assets)))
+    lines = []
+    for asset in sorted(assets):
+        line = f"{checksum(asset)}  {asset.name}\n"
+        write_text(Path(str(asset) + ".sha256"), line)
+        lines.append(line)
+    write_text(output / "SHA256SUMS", "".join(lines))
 
 
 def windows_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: str,
@@ -480,7 +495,7 @@ def main() -> None:
         "--platform",
         help=f"Friendly platform name ({', '.join((*CANONICAL_PLATFORMS, 'host'))})",
     )
-    package.add_argument("--bin-dir", type=Path, help="Default: target/<triple>/release")
+    package.add_argument("--bin-dir", type=Path, help="Default: Cargo target directory/<triple>/release")
     package.add_argument("--out", type=Path, default=ROOT / "dist")
     package.add_argument("--revision", default="")
     package.add_argument("--tag")
@@ -498,7 +513,7 @@ def main() -> None:
         target = resolve_target(target=args.target, platform_name=args.platform)
         out = args.out.resolve()
         out.mkdir(parents=True, exist_ok=True)
-        binary_dir = (args.bin_dir or ROOT / "target" / target / "release").resolve()
+        binary_dir = (args.bin_dir or release_dir(target)).resolve()
         # Only a newly-created temporary directory is cleaned; never recursively delete user paths.
         with tempfile.TemporaryDirectory(prefix=".package-", dir=out) as temp:
             stage = Path(temp)
