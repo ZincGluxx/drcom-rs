@@ -259,7 +259,15 @@ pub enum CommandFeedback {
     None,
     SettingsSaved,
     PasswordCleared,
-    SelfServiceImported,
+    /// Fields explicitly supplied by this import, even if identical to their
+    /// previous values. Only these may replace an unsaved editor draft.
+    SelfServiceImported {
+        ip: bool,
+        mask: bool,
+        gateway: bool,
+        dns: bool,
+        save_error: Option<String>,
+    },
     /// A command failed or completed only partially. The message belongs to
     /// this operation, even if a background task changes the current status.
     Error(String),
@@ -338,6 +346,20 @@ impl Service {
     /// In-process only, so an unsaved account never enters an IPC snapshot.
     pub fn active_username(&self) -> String {
         self.state().active_username.clone()
+    }
+
+    /// Explicit portal opens use only the live session, independently of the
+    /// automatic login preference or any edits to the remembered account.
+    pub fn active_portal_url(&self) -> Option<String> {
+        let shared = self.state();
+        (shared.connected_since.is_some()
+            && !shared.quitting
+            && !shared
+                .stop
+                .as_ref()
+                .is_some_and(|stop| stop.load(Ordering::Relaxed))
+            && !shared.active_username.trim().is_empty())
+        .then(|| post_login_url(&shared.active_username))
     }
 
     /// Initial login-form values for in-process frontends (includes the saved
@@ -1797,6 +1819,7 @@ impl Service {
 
         let cur_ym = event_log::local_year_month();
         let route_adapter = text::select_route_adapter(&self.inner.settings);
+        let unsupported = static_ipv4::unsupported_reason();
 
         let (update, fill_username, balance_alert, imported_summary) = self.with_state(|shared| {
             if let Some(mac) = &parsed.mac {
@@ -1814,7 +1837,11 @@ impl Service {
 
             if let Some(found) = &route_adapter {
                 shared.adapter_view = adapter_view(found);
-                if open_editor && shared.edit_adapter.is_none() && shared.can_start() {
+                if open_editor
+                    && unsupported.is_none()
+                    && shared.edit_adapter.is_none()
+                    && shared.can_start()
+                {
                     shared.select_editor_adapter(found.clone());
                 }
             }
@@ -1874,7 +1901,11 @@ impl Service {
             }
             let summary = summary_parts.join("；");
             if !shared.editor.busy {
-                shared.editor.message = if parsed.ipv4.is_some()
+                shared.editor.message = if let Some(reason) = unsupported {
+                    format!("{summary}；{reason}")
+                } else if shared.edit_adapter.is_none() {
+                    format!("{summary}；当前没有可配置的物理网卡，仅预览导入内容")
+                } else if parsed.ipv4.is_some()
                     || parsed.mask.is_some()
                     || parsed.gateway.is_some()
                     || parsed.primary_dns.is_some()
@@ -1889,15 +1920,22 @@ impl Service {
             (update, parsed.username.clone(), reminder_alert, summary)
         });
 
-        let feedback = if let Err(err) = persist_metadata(update) {
+        let save_error = if let Err(err) = persist_metadata(update) {
             event_log::record(&format!("导入自助服务信息后保存配置失败：{err}"));
             self.with_state(|shared| {
                 shared.status_detail = format!("{imported_summary}（配置未持久化：{err}）");
             });
-            CommandFeedback::Error(format!("已导入，但配置保存失败：{err}"))
+            Some(format!("已导入，但配置保存失败：{err}"))
         } else {
             event_log::record(&imported_summary);
-            CommandFeedback::SelfServiceImported
+            None
+        };
+        let feedback = CommandFeedback::SelfServiceImported {
+            ip: parsed.ipv4.is_some(),
+            mask: parsed.mask.is_some(),
+            gateway: parsed.gateway.is_some(),
+            dns: parsed.primary_dns.is_some(),
+            save_error,
         };
 
         let snapshot = self.publish_snapshot();
@@ -3101,6 +3139,34 @@ mod tests {
     }
 
     #[test]
+    fn portal_retry_requires_a_live_session_and_uses_its_account_with_auto_open_off() {
+        let service = service_with_preferences(Some(default_prefs()), None);
+        assert!(service.active_portal_url().is_none());
+        let stop = Arc::new(AtomicBool::new(false));
+        service.with_state(|shared| {
+            shared.active_username = "live + &".into();
+            shared.stop = Some(stop.clone());
+        });
+        assert!(service.active_portal_url().is_none());
+        let (sink, received) = recording_sink();
+        service.subscribe(sink);
+        service.on_event(SessionEvent::Phase(SessionPhase::Online));
+        assert_eq!(
+            service.active_portal_url(),
+            Some(post_login_url("live + &"))
+        );
+        assert!(
+            !received
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|item| matches!(item, Notification::OpenUrl { .. }))
+        );
+        stop.store(true, Ordering::Relaxed);
+        assert!(service.active_portal_url().is_none());
+    }
+
+    #[test]
     fn open_portal_on_login_defaults_off_toggles_live_and_emits_open_url_once() {
         let service = service_with_preferences(Some(default_prefs()), None);
         assert!(!service.form_seed().open_portal_on_login);
@@ -3278,12 +3344,24 @@ mod tests {
             raw_text: sample.to_string(),
             open_editor: true,
         });
-        assert_eq!(feedback, CommandFeedback::SelfServiceImported);
+        assert_eq!(
+            feedback,
+            CommandFeedback::SelfServiceImported {
+                ip: true,
+                mask: true,
+                gateway: true,
+                dns: true,
+                save_error: None,
+            }
+        );
         let snap = match outcome {
             CommandOutcome::Snapshot(s) => s,
             CommandOutcome::Text(_) => panic!("ImportSelfService must return snapshot"),
         };
         assert!(snap.network_editor.visible);
+        if snap.network_editor.adapter_name.is_empty() {
+            assert!(!snap.network_editor.message.contains("应用 IPv4 设置"));
+        }
         assert_eq!(snap.network_editor.ip, "10.0.0.9");
         assert_eq!(snap.network_editor.mask, "255.255.255.0");
         assert_eq!(snap.network_editor.gateway, "10.0.0.1");

@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { StatusPill, SegmentedTabs } from "components/controls.slint";
+import { ActionButton, StatusPill, SegmentedTabs } from "components/controls.slint";
 import { ConnectView } from "views/connect_view.slint";
 import { NetworkView } from "views/network_view.slint";
 import { SettingsView } from "views/settings_view.slint";
@@ -44,6 +44,10 @@ export component AppWindow inherits Window {
     min-height: 410px;
     max-width: 540px;
     max-height: 700px;
+    in property <bool> custom-chrome: false;
+    no-frame: root.custom-chrome;
+    resize-border-width: root.custom-chrome ? 5px : 0px;
+    callback minimize-window-requested();
     in-out property <string> ui-font-family;
     in-out property <bool> tray-available: true;
     default-font-family: ui-font-family;
@@ -152,6 +156,7 @@ export component AppWindow inherits Window {
     callback import-file-requested();
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
+    callback open-portal-requested();
     callback disable-ipv6-toggled(bool);
     callback open-pay-url-requested();
     callback dismiss-arrears-dialog-requested();
@@ -178,43 +183,70 @@ export component AppWindow inherits Window {
         padding-top: root.compact ? 6px : 12px;
         spacing: root.compact ? 6px : 10px;
 
-        // Top Header
+        // The same header serves as a title bar on Linux, including compositors
+        // without server-side decorations. Keep the buttons outside the drag area.
         HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
             height: 30px;
             spacing: 8px;
 
-            Rectangle {
-                width: 26px;
-                background: transparent;
-
-                Image {
-                    width: 26px;
-                    height: 26px;
-                    y: (parent.height - self.height) / 2;
-                    source: @image-url("../assets/icon-32.png");
+            WindowMoveArea {
+                horizontal-stretch: 1;
+                enabled: root.custom-chrome;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 26px;
+                        Image {
+                            width: 26px;
+                            height: 26px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../assets/icon-32.png");
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.title;
+                        color: Theme.heading-text;
+                        font-size: root.custom-chrome ? 14px : 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: pill.preferred-width;
+                        pill := StatusPill {
+                            y: (parent.height - self.height) / 2;
+                            connection-phase: root.connection-phase;
+                            text: root.connection-state;
+                        }
+                    }
                 }
             }
 
-            Text {
-                horizontal-stretch: 1;
-                text: "DrCom 校园网助手";
-                color: Theme.heading-text;
-                font-size: 16px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            Rectangle {
-                width: pill.preferred-width;
-                background: transparent;
-
-                pill := StatusPill {
-                    y: (parent.height - self.height) / 2;
-                    connection-phase: root.connection-phase;
-                    text: root.connection-state;
+            if root.custom-chrome : HorizontalLayout {
+                spacing: 4px;
+                ActionButton {
+                    width: 32px;
+                    height: 30px;
+                    kind: "ghost";
+                    ghost-text-color: Theme.heading-text;
+                    font-size: 18px;
+                    text: "−";
+                    accessible-label: "最小化";
+                    clicked => { root.minimize-window-requested(); }
+                }
+                ActionButton {
+                    width: 32px;
+                    height: 30px;
+                    kind: "ghost";
+                    ghost-text-color: Theme.heading-text;
+                    font-size: 18px;
+                    text: "×";
+                    accessible-label: "关闭";
+                    clicked => { root.close(); }
                 }
             }
         }
@@ -280,6 +312,7 @@ export component AppWindow inherits Window {
 
                     connect-requested(u, p, ar) => { root.connect-requested(u, p, ar); }
                     disconnect-requested() => { root.disconnect-requested(); }
+                    open-portal-requested() => { root.open-portal-requested(); }
                     refresh-requested() => { root.refresh-requested(); }
                     save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     open-pay-url-requested() => { root.open-pay-url-requested(); }
@@ -314,6 +347,8 @@ export component AppWindow inherits Window {
                     refresh-requested() => { root.refresh-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
                     import-webview-requested() => { root.import-webview-requested(); }
+                    import-clipboard-requested() => { root.import-clipboard-requested(); }
+                    import-file-requested() => { root.import-file-requested(); }
                     probe-requested(k) => { root.probe-requested(k); }
                     copy-requested() => { root.copy-requested(); }
                     export-requested() => { root.export-requested(); }

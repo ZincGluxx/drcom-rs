@@ -44,6 +44,7 @@ export component ConnectView inherits VerticalLayout {
 
     callback connect-requested(string, string, bool);
     callback disconnect-requested();
+    callback open-portal-requested();
     callback refresh-requested();
     callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
     callback open-pay-url-requested();
@@ -187,12 +188,23 @@ export component ConnectView inherits VerticalLayout {
             if root.session-username != "" : KeyValueRow { label: "账号"; value: root.session-username; }
             KeyValueRow { label: "网卡"; value: root.adapter-name; }
             KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
-            ActionButton {
-                height: 40px;
-                kind: root.online ? "danger" : "secondary";
-                text: root.connection-phase == 4 ? "正在断开…" : root.online ? "断开连接" : "取消连接";
-                enabled: root.connection-phase != 4;
-                clicked => { root.disconnect-requested(); }
+            HorizontalLayout {
+                spacing: 10px;
+                if root.online && root.session-username != "" : ActionButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    text: "校园网之窗";
+                    enabled: root.connection-phase == 2;
+                    clicked => { root.open-portal-requested(); }
+                }
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 40px;
+                    kind: root.online ? "danger" : "secondary";
+                    text: root.connection-phase == 4 ? "正在断开…" : root.online ? "断开连接" : "取消连接";
+                    enabled: root.connection-phase != 4;
+                    clicked => { root.disconnect-requested(); }
+                }
             }
         }
     }

@@ -27,6 +27,14 @@ use crate::{AppTray, AppWindow, platform};
 /// to be the front of the note.
 const TOOLTIP_NOTE_CHARS: usize = 48;
 
+/// One-shot results that can arrive while the tray has no window.
+#[derive(Default)]
+struct PendingResults {
+    username: Option<String>,
+    notice: Option<String>,
+}
+
+#[derive(Clone)]
 pub struct Backend {
     /// The frontend's whole application backend. Cheap to clone, safe to call
     /// from any thread, and the only thing that knows the session state.
@@ -54,29 +62,11 @@ pub struct Backend {
     /// Set when an urgent alert (such as arrears) needs a tray-hidden window
     /// to be opened and brought to the foreground.
     wake_requested: Arc<AtomicBool>,
-    /// Guards against spawning overlapping OS file-picker dialogs.
-    file_picker_open: Arc<AtomicBool>,
-    /// Guards against spawning overlapping self-service WebView windows.
-    webview_import_open: Arc<AtomicBool>,
-    /// Signals a running self-service WebView poller to stop and close.
+    pending_results: Arc<Mutex<PendingResults>>,
+    /// Only one browser, file or clipboard import may be active.
+    import_busy: Arc<AtomicBool>,
     webview_cancel: Arc<AtomicBool>,
-}
-
-impl Clone for Backend {
-    fn clone(&self) -> Self {
-        Self {
-            service: self.service.clone(),
-            ui: Arc::clone(&self.ui),
-            tray: self.tray.clone(),
-            last_tooltip: Arc::clone(&self.last_tooltip),
-            pending_arrears: Arc::clone(&self.pending_arrears),
-            release_requested: Arc::clone(&self.release_requested),
-            wake_requested: Arc::clone(&self.wake_requested),
-            file_picker_open: Arc::clone(&self.file_picker_open),
-            webview_import_open: Arc::clone(&self.webview_import_open),
-            webview_cancel: Arc::clone(&self.webview_cancel),
-        }
-    }
+    webview_worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
 }
 
 impl Backend {
@@ -90,8 +80,9 @@ impl Backend {
             pending_arrears: Arc::new(Mutex::new(None)),
             release_requested: Arc::new(AtomicBool::new(false)),
             wake_requested: Arc::new(AtomicBool::new(false)),
-            file_picker_open: Arc::new(AtomicBool::new(false)),
-            webview_import_open: Arc::new(AtomicBool::new(false)),
+            pending_results: Arc::default(),
+            import_busy: Arc::new(AtomicBool::new(false)),
+            webview_worker: Arc::default(),
             webview_cancel: Arc::new(AtomicBool::new(false)),
         };
         backend.subscribe();
@@ -109,7 +100,9 @@ impl Backend {
         let pending_arrears = Arc::clone(&self.pending_arrears);
         let release_requested = Arc::clone(&self.release_requested);
         let wake_requested = Arc::clone(&self.wake_requested);
+        let pending_results = Arc::clone(&self.pending_results);
         let sink = Arc::new(move |notification: Notification| {
+            let pending_results = Arc::clone(&pending_results);
             let service = service.clone();
             let ui = Arc::clone(&ui);
             let tray = tray.clone();
@@ -139,12 +132,7 @@ impl Backend {
                     request_hide_to_tray(&ui, &tray, &last_tooltip, &release_requested, &note);
                 }
                 Notification::OpenUrl { url } => {
-                    if let Err(error) = platform::open_portal_window(&url) {
-                        event_log::record(&format!("打开登录后网页失败：{error}"));
-                        if let Some(window) = upgrade(&ui) {
-                            notify(&window, &format!("无法打开网页：{error}"));
-                        }
-                    }
+                    open_portal(url, ui, pending_results);
                 }
                 Notification::ArrearsAlert { message, pay_url } => {
                     set_mutex(&pending_arrears, Some((message.clone(), pay_url.clone())));
@@ -161,6 +149,8 @@ impl Backend {
                 Notification::FillUsername { username } => {
                     if let Some(window) = upgrade(&ui) {
                         apply_fill_username(&window, &username);
+                    } else {
+                        pending_results.lock().unwrap().username = Some(username);
                     }
                 }
                 Notification::ExitReady => {
@@ -179,11 +169,24 @@ impl Backend {
         self.publish(window);
         window.set_ui_font_family(platform::font_family().into());
         window.set_tray_available(platform::has_tray_ui(self.tray.upgrade().is_some()));
-        window.set_self_service_busy(self.webview_import_open.load(Ordering::Acquire));
+        window.set_self_service_busy(self.import_busy.load(Ordering::Acquire));
 
         // The form seed is the one source of a saved password, and it is applied
         // only here. State pushes must not overwrite what the user is typing.
         seed_form(window, &self.service.form_seed());
+        let pending = std::mem::take(&mut *self.pending_results.lock().unwrap());
+        if let Some(username) = pending.username {
+            // Do not pair a just-imported account with another account's
+            // remembered password when there was no live login form.
+            if window.get_username().as_str() != username {
+                window.set_password("".into());
+                window.set_auto_login(false);
+            }
+            apply_fill_username(window, &username);
+        }
+        if let Some(message) = pending.notice {
+            notify(window, &message);
+        }
         let snapshot = self.service.snapshot();
         sync_session_username(window, snapshot.connection.online, || {
             self.service.active_username()
@@ -279,13 +282,23 @@ impl Backend {
     /// the service sends `Notification::ExitReady` once the logout packet (if any)
     /// has been sent, and the sink then quits the loop.
     pub fn quit(&self) {
-        self.webview_cancel.store(true, Ordering::Relaxed);
+        self.webview_cancel.store(true, Ordering::Release);
         self.service.execute(Command::Shutdown);
+    }
+
+    /// Called after the event loop has stopped. Wait for the private browser
+    /// profile to be cleaned up before the process terminates.
+    pub fn finish_webview(&self) {
+        self.webview_cancel.store(true, Ordering::Release);
+        let worker = self.webview_worker.lock().unwrap().take();
+        if let Some(worker) = worker {
+            let _ = worker.join();
+        }
     }
 
     /// Sends the window to the tray and says so in the tooltip, which is the only
     /// part of the program still visible once the window is hidden.
-    fn hide_to_tray(&self, note: &str) {
+    pub(crate) fn hide_to_tray(&self, note: &str) {
         request_hide_to_tray(
             &self.ui,
             &self.tray,
@@ -298,6 +311,66 @@ impl Backend {
     fn notify(&self, text: &str) {
         if let Some(window) = self.ui() {
             notify(&window, text);
+        } else {
+            self.pending_results.lock().unwrap().notice = Some(text.into());
+        }
+    }
+
+    fn start_import(&self, source: ImportSource) {
+        if self.webview_cancel.load(Ordering::Acquire)
+            || self.import_busy.swap(true, Ordering::AcqRel)
+        {
+            return;
+        }
+        if let Some(window) = self.ui() {
+            window.set_self_service_busy(true);
+        }
+        if matches!(source, ImportSource::Browser) {
+            self.notify("请登录自助服务平台，再点击「信息」自动导入。");
+        }
+        let backend = self.clone();
+        let worker = std::thread::spawn(move || {
+            let result = match source {
+                ImportSource::Browser => crate::self_service_webview::fetch_via_webview(
+                    SELF_SERVICE_INFO_URL,
+                    &backend.webview_cancel,
+                ),
+                ImportSource::Clipboard => platform::paste().map(Some),
+                ImportSource::File => platform::pick_self_service_file()
+                    .map(|data| data.map(|bytes| drcom_core::self_service::decode_bytes(&bytes))),
+            };
+            if backend.webview_cancel.load(Ordering::Acquire) {
+                return;
+            }
+            let _ = slint::invoke_from_event_loop(move || {
+                backend.import_busy.store(false, Ordering::Release);
+                if let Some(window) = backend.ui() {
+                    window.set_self_service_busy(false);
+                }
+                if backend.webview_cancel.load(Ordering::Acquire) {
+                    return;
+                }
+                match result {
+                    Ok(Some(raw_text)) => backend.import_self_service(raw_text),
+                    Ok(None) => backend.notify("已取消导入"),
+                    Err(error) => {
+                        let message = match source {
+                            ImportSource::Browser => format!(
+                                "自助导入失败：{error}。可改用「剪贴板导入」或「文件导入」。"
+                            ),
+                            ImportSource::Clipboard => format!("读取剪贴板失败：{error}"),
+                            ImportSource::File => format!("读取文件失败：{error}"),
+                        };
+                        event_log::record(&message);
+                        backend.notify(&message);
+                    }
+                }
+            });
+        });
+        // A native file picker may stay open indefinitely. Only the browser
+        // owns temporary profile data and participates in shutdown.
+        if matches!(source, ImportSource::Browser) {
+            set_mutex(&self.webview_worker, Some(worker));
         }
     }
 
@@ -309,11 +382,20 @@ impl Backend {
     }
 
     fn execute_with_feedback(&self, command: Command) {
-        if let (CommandOutcome::Snapshot(snapshot), feedback) =
+        let (CommandOutcome::Snapshot(snapshot), feedback) =
             self.service.execute_with_feedback(command)
-            && let Some(window) = self.ui()
-        {
+        else {
+            return;
+        };
+        if let Some(window) = self.ui() {
             apply_feedback(&window, &snapshot, feedback);
+        } else if let CommandFeedback::Error(message)
+        | CommandFeedback::SelfServiceImported {
+            save_error: Some(message),
+            ..
+        } = feedback
+        {
+            self.notify(&message);
         }
     }
 
@@ -381,102 +463,13 @@ impl Backend {
             close_editor.service.execute(Command::CloseNetworkEditor);
         });
 
-        let import_webview = self.clone();
-        window.on_import_webview_requested(move || {
-            if import_webview
-                .webview_import_open
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return;
-            }
-            import_webview
-                .webview_cancel
-                .store(false, Ordering::Release);
-            if let Some(window) = import_webview.ui() {
-                window.set_self_service_busy(true);
-            }
-            import_webview
-                .notify("请在弹出窗口中登录自助服务平台，点击「信息」页后将自动抓取导入…");
-
-            let backend = import_webview.clone();
-            std::thread::spawn(move || {
-                struct WebviewGuard(Arc<AtomicBool>);
-                impl Drop for WebviewGuard {
-                    fn drop(&mut self) {
-                        self.0.store(false, Ordering::Release);
-                    }
-                }
-                let guard = WebviewGuard(Arc::clone(&backend.webview_import_open));
-                let fetched = crate::self_service_webview::fetch_via_webview(
-                    SELF_SERVICE_INFO_URL,
-                    &backend.webview_cancel,
-                );
-                drop(guard);
-                let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(window) = backend.ui() {
-                        window.set_self_service_busy(false);
-                    }
-                    match fetched {
-                        Ok(Some(raw_text)) => backend.import_self_service(raw_text),
-                        Ok(None) => {
-                            backend.notify("已取消自助服务平台导入");
-                        }
-                        Err(error) => {
-                            let message =
-                                format!("无法启动登录窗口：{error}（也可使用剪贴板或文件导入）");
-                            event_log::record(&message);
-                            backend.notify(&message);
-                        }
-                    }
-                });
-            });
-        });
-
-        let import_clipboard = self.clone();
-        window.on_import_clipboard_requested(move || match platform::paste() {
-            Ok(raw_text) => import_clipboard.import_self_service(raw_text),
-            Err(error) => {
-                let message = format!("读取剪贴板失败：{error}");
-                event_log::record(&message);
-                import_clipboard.notify(&message);
-            }
-        });
-
-        let import_file = self.clone();
-        window.on_import_file_requested(move || {
-            if import_file
-                .file_picker_open
-                .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-                .is_err()
-            {
-                return;
-            }
-            let backend = import_file.clone();
-            std::thread::spawn(move || {
-                struct PickerGuard(Arc<AtomicBool>);
-                impl Drop for PickerGuard {
-                    fn drop(&mut self) {
-                        self.0.store(false, Ordering::Release);
-                    }
-                }
-                let _guard = PickerGuard(Arc::clone(&backend.file_picker_open));
-                let picked = platform::pick_self_service_file();
-                drop(_guard);
-                let _ = slint::invoke_from_event_loop(move || match picked {
-                    Ok(Some(bytes)) => {
-                        let raw_text = drcom_core::self_service::decode_bytes(&bytes);
-                        backend.import_self_service(raw_text);
-                    }
-                    Ok(None) => {}
-                    Err(error) => {
-                        let message = format!("读取文件失败：{error}");
-                        event_log::record(&message);
-                        backend.notify(&message);
-                    }
-                });
-            });
-        });
+        let browser = self.clone();
+        window.on_import_webview_requested(move || browser.start_import(ImportSource::Browser));
+        let clipboard = self.clone();
+        window
+            .on_import_clipboard_requested(move || clipboard.start_import(ImportSource::Clipboard));
+        let file = self.clone();
+        window.on_import_file_requested(move || file.start_import(ImportSource::File));
 
         let system = self.clone();
         window.on_system_network_requested(move || {
@@ -572,6 +565,20 @@ impl Backend {
             portal_toggle
                 .service
                 .execute(Command::SetOpenPortalOnLogin { enabled });
+            portal_toggle.notify(if enabled {
+                "下次登录成功时打开校园网之窗。保存设置后，下次启动也会沿用。"
+            } else {
+                "已关闭自动打开。保存设置后，下次启动也会沿用。"
+            });
+        });
+
+        let portal = self.clone();
+        window.on_open_portal_requested(move || {
+            if let Some(url) = portal.service.active_portal_url() {
+                open_portal(url, portal.ui.clone(), portal.pending_results.clone());
+            } else {
+                portal.notify("请先连接校园网");
+            }
         });
 
         let ipv6_toggle = self.clone();
@@ -649,6 +656,33 @@ fn upgrade(ui: &Mutex<slint::Weak<AppWindow>>) -> Option<AppWindow> {
     }
 }
 
+#[derive(Clone, Copy)]
+enum ImportSource {
+    Browser,
+    Clipboard,
+    File,
+}
+
+fn open_portal(
+    url: String,
+    ui: Arc<Mutex<slint::Weak<AppWindow>>>,
+    pending: Arc<Mutex<PendingResults>>,
+) {
+    std::thread::spawn(move || {
+        if let Err(error) = platform::open_portal_window(&url) {
+            let message = format!("无法打开校园网之窗：{error}");
+            event_log::record(&message);
+            let _ = slint::invoke_from_event_loop(move || {
+                if let Some(window) = upgrade(&ui) {
+                    notify(&window, &message);
+                } else {
+                    pending.lock().unwrap().notice = Some(message);
+                }
+            });
+        }
+    });
+}
+
 fn set_mutex<T>(mutex: &Mutex<T>, value: T) {
     match mutex.lock() {
         Ok(mut guard) => *guard = value,
@@ -720,10 +754,37 @@ fn apply_feedback(window: &AppWindow, snapshot: &Snapshot, feedback: CommandFeed
                 notify(window, message);
             }
         }
-        CommandFeedback::SelfServiceImported => {
-            // The editor shows its own confirmation unless it was unavailable.
-            if !snapshot.network_editor.visible || snapshot.network_editor.busy {
+        CommandFeedback::SelfServiceImported {
+            ip,
+            mask,
+            gateway,
+            dns,
+            save_error,
+        } => {
+            let editor = &snapshot.network_editor;
+            if editor.visible
+                && !editor.busy
+                && !snapshot.connection.session_active
+                && !snapshot.settings.ipv6_busy
+            {
+                if ip {
+                    window.set_edit_ip(editor.ip.as_str().into());
+                }
+                if mask {
+                    window.set_edit_mask(editor.mask.as_str().into());
+                }
+                if gateway {
+                    window.set_edit_gateway(editor.gateway.as_str().into());
+                }
+                if dns {
+                    window.set_edit_dns(editor.dns.as_str().into());
+                }
+                window.invoke_notify("".into());
+            } else {
                 notify(window, &snapshot.connection.detail);
+            }
+            if let Some(message) = save_error {
+                notify(window, &message);
             }
         }
         CommandFeedback::Error(message) => notify(window, &message),
@@ -1118,6 +1179,59 @@ mod tests {
     }
 
     #[test]
+    fn explicit_import_restores_an_unchanged_seed_without_overwriting_other_drafts() {
+        i_slint_backend_testing::init_no_event_loop();
+        let window = AppWindow::new().unwrap();
+        let mut snapshot = Service::new(ServiceOptions::for_test()).snapshot();
+        snapshot.network_editor.visible = true;
+        snapshot.network_editor.ip = "10.0.0.2".into();
+        apply_snapshot(&window, &snapshot);
+        window.set_edit_ip("10.0.0.8".into());
+        window.set_edit_dns("8.8.8.8".into());
+        apply_feedback(
+            &window,
+            &snapshot,
+            CommandFeedback::SelfServiceImported {
+                ip: true,
+                mask: false,
+                gateway: false,
+                dns: false,
+                save_error: Some("导入后保存失败".into()),
+            },
+        );
+        apply_snapshot(&window, &snapshot);
+        assert_eq!(window.get_edit_ip(), "10.0.0.2");
+        assert_eq!(window.get_edit_dns(), "8.8.8.8");
+        assert_eq!(window.get_notice(), "导入后保存失败");
+    }
+
+    #[test]
+    fn hidden_browser_results_are_delivered_once_and_shutdown_waits_for_cleanup() {
+        i_slint_backend_testing::init_no_event_loop();
+        let backend = Backend::new(None, Service::new(ServiceOptions::for_test()));
+        backend.pending_results.lock().unwrap().username = Some("imported".into());
+        backend.notify("打开失败");
+        let window = AppWindow::new().unwrap();
+        backend.bind(&window);
+        assert_eq!(window.get_username(), "imported");
+        assert_eq!(window.get_notice(), "打开失败");
+        let next = AppWindow::new().unwrap();
+        backend.bind(&next);
+        assert!(next.get_notice().is_empty());
+        next.invoke_open_portal_requested();
+        assert_eq!(next.get_notice(), "请先连接校园网");
+        let cancelled = backend.webview_cancel.clone();
+        let worker = std::thread::spawn(move || {
+            while !cancelled.load(Ordering::Acquire) {
+                std::thread::yield_now();
+            }
+        });
+        set_mutex(&backend.webview_worker, Some(worker));
+        backend.finish_webview();
+        assert!(backend.webview_worker.lock().unwrap().is_none());
+    }
+
+    #[test]
     fn online_account_does_not_replace_credentials_when_reopening_the_window() {
         i_slint_backend_testing::init_no_event_loop();
         let window = AppWindow::new().unwrap();
@@ -1401,11 +1515,11 @@ mod tests {
         let backend = Backend::new(None, service);
         let window = AppWindow::new().expect("headless Slint component");
 
-        backend.webview_import_open.store(true, Ordering::Release);
+        backend.import_busy.store(true, Ordering::Release);
         backend.bind(&window);
         assert!(window.get_self_service_busy());
 
-        backend.webview_import_open.store(false, Ordering::Release);
+        backend.import_busy.store(false, Ordering::Release);
         backend.bind(&window);
         assert!(!window.get_self_service_busy());
 

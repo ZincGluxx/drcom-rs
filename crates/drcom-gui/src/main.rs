@@ -161,6 +161,16 @@ fn main() -> Result<(), slint::PlatformError> {
                 }
             };
             built.global::<Theme>().set_scheme_override(scheme_override);
+            built.set_custom_chrome(cfg!(target_os = "linux"));
+            let minimizing = Rc::clone(&backend);
+            let release = Rc::clone(&release_after_close);
+            built.on_minimize_window_requested(move || {
+                // Minimize never logs out, even when close-to-tray is disabled.
+                minimizing.hide_to_tray("已最小化到后台");
+                if release_on_hide {
+                    release();
+                }
+            });
 
             // Slint's default response to the close button is to hide the window.
             // That is only half of what "关闭到托盘" means, so the decision is taken
@@ -242,7 +252,9 @@ fn main() -> Result<(), slint::PlatformError> {
             window.window().set_minimized(true);
         }
     }
-    slint::run_event_loop_until_quit()
+    let result = slint::run_event_loop_until_quit();
+    backend.finish_webview();
+    result
 }
 
 #[cfg(test)]
@@ -278,6 +290,47 @@ mod theme_tests {
             (other, one)
         };
         (lighter + 0.05) / (darker + 0.05)
+    }
+
+    #[test]
+    fn linux_title_bar_routes_minimize_and_close_separately_at_both_size_limits() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
+        i_slint_backend_testing::init_no_event_loop();
+        let app = AppWindow::new().expect("headless Slint component");
+        assert!(!app.get_custom_chrome());
+        app.set_custom_chrome(true);
+        let minimized = Rc::new(Cell::new(0));
+        let closed = Rc::new(Cell::new(0));
+        let count = Rc::clone(&minimized);
+        app.on_minimize_window_requested(move || count.set(count.get() + 1));
+        let count = Rc::clone(&closed);
+        app.window().on_close_requested(move || {
+            count.set(count.get() + 1);
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        app.show().unwrap();
+        for (width, height) in [(360., 410.), (540., 700.)] {
+            app.window()
+                .set_size(slint::LogicalSize::new(width, height));
+            let click = |x| {
+                let position = slint::LogicalPosition::new(x, 22.);
+                let button = PointerEventButton::Left;
+                app.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                app.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+            };
+            click(width - 68.);
+            assert_eq!(minimized.replace(0), 1);
+            assert_eq!(closed.get(), 0);
+            click(width - 32.);
+            assert_eq!(closed.replace(0), 1);
+            assert_eq!(minimized.get(), 0);
+        }
+        app.hide().unwrap();
     }
 
     #[test]

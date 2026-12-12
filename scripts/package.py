@@ -342,6 +342,8 @@ Summary:        Dr.COM campus network client (Rust + Slint)
 License:        AGPL-3.0-or-later
 URL:            https://github.com/ZincGluxx/drcom-rs
 AutoReqProv:    no
+Recommends:     xdg-utils
+Suggests:       chromium, zenity, kdialog, wl-clipboard, xclip, xsel
 
 %description
 Dr.COM campus network authentication client (GUI, CLI and headless daemon).
@@ -420,8 +422,8 @@ Architecture: {deb_arch}
 Maintainer: ZincGluxx <noreply@github.com>
 Homepage: https://github.com/ZincGluxx/drcom-rs
 Depends: {deps}
-Recommends: gnome-keyring | keepassxc, iproute2, iputils-ping, curl, fonts-noto-cjk, zenity | kdialog
-Suggests: network-manager, pkexec | policykit-1, wl-clipboard, xclip | xsel, gnome-shell-extension-appindicator, libcap2-bin
+Recommends: gnome-keyring | keepassxc, iproute2, iputils-ping, curl, fonts-noto-cjk, zenity | kdialog, xdg-utils
+Suggests: network-manager, pkexec | policykit-1, wl-clipboard, xclip | xsel, gnome-shell-extension-appindicator, libcap2-bin, chromium
 Description: Dr.COM campus network client (Rust + Slint)
  GUI, CLI and headless daemon. Credentials use the desktop Secret Service.
  No service is enabled and no credentials are removed during install or uninstall.

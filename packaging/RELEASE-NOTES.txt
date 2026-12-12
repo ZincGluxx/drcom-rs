@@ -6,29 +6,24 @@ DrCom Campus / drcom-rs — native Rust + Slint
 - **「网络诊断」** groups campus, IPv4 and IPv6 diagnostics above the adapter details, including the MAC address. You can copy or export the diagnostic report.
 - **「设置」** distinguishes preferences that need saving from switches that apply immediately. Choosing **「清除密码」** focuses **「取消」**. Select **「确认清除」** to remove the saved password and turn off automatic login while keeping the account name.
 
-## Historical changelog (v1.5.0)
-- **WebView Direct Self-Service Import (`info.php`)**:
-  - Clicking **「导入配置」** (highlighted primary action on the Network tab) directly opens a chromeless Chromium/Edge `--app` window at `https://ip.jlu.edu.cn/pay/info.php` so you can log in manually (password + image captcha).
-  - Once you click **「信息」**, the client fetches the rendered DOM over a local loopback CDP channel, pre-fills account username, registered MAC, balance record, and static IPv4 settings, closes the WebView automatically, and jumps to **「修改配置」** for confirmation (clipboard and saved HTML file import remain as fallbacks).
-- **Fixed Minimum Viable Window Across Platforms**:
-  - Locked the GUI window to its compact `360×410` minimum viable size (`min == max == 360×410`) with resizing/maximizing disabled on Windows, macOS, and Linux.
-- **UI Consistency & Memory Optimizations**:
-  - Renamed **「静态 IP」** to **「修改配置」** across tabs and the editor view.
-  - Unified Chromium browser discovery/launch helpers across `platform.rs` and `self_service_webview.rs`, replaced `serde_json::Value` AST trees with typed `serde::Deserialize` structs during CDP polling, and added WebSocket buffer shrinking.
+- **「网络诊断」** offers direct, clipboard and file imports. Direct import requires an installed Edge, Chrome or Chromium with a private temporary profile and local debugging enabled. The other methods also work when the built-in IPv4 editor is unavailable.
+- **「校园网之窗」** can be opened manually while online. The optional post-login action uses a browser app window with a system browser fallback. Linux needs `xdg-open` for that fallback.
+- Linux keeps its draggable title bar, minimize and close actions while adding resizable borders.
 
-## Direct Downloads (v1.5.0 Mainstream Installers)
-- **Windows x64 (Setup Installer)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-setup.exe
-- **Windows x64 (Portable ZIP)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-windows-x86_64-v1.5.0-portable.zip
-- **macOS Apple Silicon (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-macos-aarch64-v1.5.0.dmg
-- **macOS Intel (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-macos-x86_64-v1.5.0.dmg
+## Historical release v1.5.1
+### Downloads for v1.5.1
 - **Linux x64 (`.deb` / `.rpm` / `.tar.gz`)**:
-  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus_1.5.0_amd64.deb
-  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-1.5.0-1.x86_64.rpm
-  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-linux-x86_64-v1.5.0.tar.gz
+  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus_1.5.1_amd64.deb
+  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-1.5.1-1.x86_64.rpm
+  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-linux-x86_64-v1.5.1.tar.gz
 - **Linux ARM64 (`.deb` / `.rpm` / `.tar.gz`)**:
-  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus_1.5.0_arm64.deb
-  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-1.5.0-1.aarch64.rpm
-  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.0/drcom-campus-linux-aarch64-v1.5.0.tar.gz
+  - `.deb`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus_1.5.1_arm64.deb
+  - `.rpm`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-1.5.1-1.aarch64.rpm
+  - `.tar.gz`: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-linux-aarch64-v1.5.1.tar.gz
+- **Windows x64 (Setup Installer)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-windows-x86_64-v1.5.1-setup.exe
+- **Windows x64 (Portable ZIP)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-windows-x86_64-v1.5.1-portable.zip
+- **macOS Apple Silicon (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-macos-aarch64-v1.5.1.dmg
+- **macOS Intel (DMG)**: https://github.com/ZincGluxx/drcom-rs/releases/download/v1.5.1/drcom-campus-macos-x86_64-v1.5.1.dmg
 
 ## Package Notes
 GUI bundles include `drcom-campus` (GUI), `drcom-cli`, and `drcom-daemon`. Standalone CLI archives (`drcom-cli-*`) include `drcom-cli` and `drcom-daemon` only. The daemon is not installed as a privileged/system service and is not auto-started.

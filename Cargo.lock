@@ -990,14 +990,14 @@ checksum = "d8b14ccef22fc6f5a8f4d7d768562a182c04ce9a3b3157b91390b52ddfdf1a76"
 
 [[package]]
 name = "drcom-cli"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "drcom-core",
 ]
 
 [[package]]
 name = "drcom-core"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "apple-native-keyring-store",
  "base64",
@@ -1013,7 +1013,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-daemon"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "drcom-ipc",
  "drcom-service",
@@ -1022,7 +1022,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-gui"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "base64",
  "clipboard-win",
@@ -1036,11 +1036,12 @@ dependencies = [
  "serde_json",
  "slint",
  "slint-build",
+ "tempfile",
 ]
 
 [[package]]
 name = "drcom-ipc"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "drcom-service",
  "serde",
@@ -1049,7 +1050,7 @@ dependencies = [
 
 [[package]]
 name = "drcom-service"
-version = "1.5.0"
+version = "1.5.1"
 dependencies = [
  "drcom-core",
  "serde",

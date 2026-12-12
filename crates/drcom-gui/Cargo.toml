@@ -19,6 +19,7 @@ drcom-service = { path = "../drcom-service" }
 serde.workspace = true
 serde_json.workspace = true
 base64.workspace = true
+tempfile = "3"
 
 # Not used directly: this exists so that Cargo's feature unification turns on the
 # `png` codec of the `image` crate, which Slint pulls in through `std`

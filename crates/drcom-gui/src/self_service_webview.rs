@@ -6,10 +6,11 @@
 //! browser lands on `info.php`, the rendered DOM is fetched directly over local
 //! CDP (`Runtime.evaluate`) and returned to `drcom_core::self_service::parse`.
 
+use std::ffi::{OsStr, OsString};
 use std::io::{self, Read, Write};
 use std::net::{Ipv4Addr, SocketAddr, TcpStream};
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::{Child, ExitStatus};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -21,6 +22,7 @@ const WEBVIEW_SIZE: (i32, i32) = (900, 680);
 const WEBVIEW_EXTRA_ARGS: &[&str] = &["--remote-debugging-port=0", "--disable-extensions"];
 const DEVTOOLS_PORT_TIMEOUT: Duration = Duration::from_secs(10);
 const POLL_INTERVAL: Duration = Duration::from_millis(400);
+const CANCEL_INTERVAL: Duration = Duration::from_millis(100);
 const MAX_WAIT: Duration = Duration::from_secs(300);
 const IO_TIMEOUT: Duration = Duration::from_secs(2);
 const MAX_HTTP_HEADERS_BYTES: usize = 64 * 1024;
@@ -53,122 +55,182 @@ static INSTANCE_SEQ: AtomicU64 = AtomicU64::new(0);
 /// CDP. Returns `Ok(None)` if the user closes the window or `cancel` is set.
 pub fn fetch_via_webview(url: &str, cancel: &AtomicBool) -> io::Result<Option<String>> {
     crate::platform::validate_http_url(url)?;
-    let browser = crate::platform::find_chromium_browser().ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            "未检测到受支持的 Edge / Chrome / Chromium 浏览器",
-        )
-    })?;
-
-    let profile = TempProfileDir::create()?;
     let position =
         crate::platform::centered_window_position_for_size(WEBVIEW_SIZE.0, WEBVIEW_SIZE.1);
-    let child = crate::platform::spawn_chromium_app(
-        browser.as_os_str(),
-        url,
-        WEBVIEW_SIZE,
-        position,
-        profile.path(),
-        WEBVIEW_EXTRA_ARGS,
-    )?;
-    let mut guard = ChildGuard(Some(child));
-
-    let child_mut = guard.0.as_mut().expect("child exists");
-    let Some((port, browser_ws_path)) =
-        wait_for_devtools_active_port(profile.path(), child_mut, cancel)?
+    let Some(mut browser) = try_browsers(
+        crate::platform::chromium_browser_candidates(),
+        cancel,
+        |program, profile| {
+            let mut child = ChildGuard(crate::platform::spawn_chromium_app(
+                program,
+                url,
+                WEBVIEW_SIZE,
+                position,
+                profile.path(),
+                WEBVIEW_EXTRA_ARGS,
+            )?);
+            let Some((port, ws_path)) = wait_for_browser(profile.path(), &mut child.0, cancel)?
+            else {
+                return Ok(None);
+            };
+            Ok(Some(Browser {
+                child,
+                port,
+                ws_path,
+                _profile: profile,
+            }))
+        },
+    )?
     else {
-        close_browser(&mut guard, None);
         return Ok(None);
     };
 
-    let deadline = Instant::now() + MAX_WAIT;
-    let mut saw_page_target = false;
+    // Once a page is visible, closing it or losing the connection must never
+    // trigger another login window, even if a second browser is installed.
+    let result = browser.wait_for_info(cancel);
+    browser.close(cancel);
+    if cancel.load(Ordering::Acquire) {
+        Ok(None)
+    } else {
+        result
+    }
+}
 
-    while Instant::now() < deadline {
+fn try_browsers<T>(
+    candidates: Vec<OsString>,
+    cancel: &AtomicBool,
+    mut start: impl FnMut(&OsStr, TempProfileDir) -> io::Result<Option<T>>,
+) -> io::Result<Option<T>> {
+    let mut failures = Vec::new();
+    for program in candidates {
         if cancel.load(Ordering::Acquire) {
-            close_browser(&mut guard, Some((port, &browser_ws_path)));
             return Ok(None);
         }
+        // A failed launch may leave a stale port file. Never share profiles.
+        let profile = TempProfileDir::create_in(&std::env::temp_dir())?;
+        match start(&program, profile) {
+            Ok(result) => return Ok(result),
+            Err(error) => {
+                let name = Path::new(&program).file_name().unwrap_or(&program);
+                failures.push(format!("{}：{error}", name.to_string_lossy()));
+            }
+        }
+    }
+    if cancel.load(Ordering::Acquire) {
+        Ok(None)
+    } else if failures.is_empty() {
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "未检测到受支持的 Edge / Chrome / Chromium 浏览器",
+        ))
+    } else {
+        Err(io::Error::other(format!(
+            "无法启动自助登录窗口（{}）",
+            failures.join("；")
+        )))
+    }
+}
 
-        if let Some(child_mut) = guard.0.as_mut()
-            && let Ok(Some(_)) = child_mut.try_wait()
+struct Browser {
+    // Fields drop in declaration order. Reap the child before removing its profile.
+    child: ChildGuard,
+    port: u16,
+    ws_path: String,
+    _profile: TempProfileDir,
+}
+
+impl Browser {
+    fn wait_for_info(&mut self, cancel: &AtomicBool) -> io::Result<Option<String>> {
+        let deadline = Instant::now() + MAX_WAIT;
+        let mut failures = 0;
+        while Instant::now() < deadline && !cancel.load(Ordering::Acquire) {
+            if let Some(status) = self.child.0.try_wait()? {
+                return browser_exited(status);
+            }
+
+            let mut poll_error = None;
+            match fetch_page_targets(self.port, cancel) {
+                Ok(targets) if targets.is_empty() => return Ok(None),
+                Ok(targets) => {
+                    for target in targets {
+                        if cancel.load(Ordering::Acquire) {
+                            return Ok(None);
+                        }
+                        if !is_self_service_candidate_url(&target.url) {
+                            continue;
+                        }
+                        let Some(ws_path) = target.ws_path() else {
+                            continue;
+                        };
+                        match evaluate_info_html(self.port, &ws_path, cancel) {
+                            Ok(Some(html)) if validate_fetched_html(&html) => {
+                                return Ok(Some(html));
+                            }
+                            Ok(_) => {}
+                            Err(error) => poll_error = Some(error),
+                        }
+                    }
+                }
+                Err(error) => poll_error = Some(error),
+            }
+
+            // Navigation can briefly detach a page. Persistent protocol errors
+            // should not be misreported as a five-minute login timeout.
+            if let Some(error) = poll_error {
+                failures += 1;
+                if failures >= 4 {
+                    return Err(io::Error::new(
+                        error.kind(),
+                        format!("无法读取自助服务页面：{error}"),
+                    ));
+                }
+            } else {
+                failures = 0;
+            }
+            sleep_while_active(POLL_INTERVAL, cancel);
+        }
+        if cancel.load(Ordering::Acquire) {
+            return Ok(None);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::TimedOut,
+            "等待自助服务平台登录超时",
+        ))
+    }
+
+    fn close(&mut self, cancel: &AtomicBool) {
+        if cancel.load(Ordering::Acquire) || matches!(self.child.0.try_wait(), Ok(Some(_))) {
+            return;
+        }
+        let _: io::Result<Value> =
+            cdp_call(self.port, &self.ws_path, "Browser.close", json!({}), cancel);
+        let deadline = Instant::now() + Duration::from_millis(1500);
+        while Instant::now() < deadline
+            && !cancel.load(Ordering::Acquire)
+            && matches!(self.child.0.try_wait(), Ok(None))
         {
-            return Ok(None);
-        }
-
-        match fetch_page_targets(port) {
-            Ok(targets) => {
-                if !targets.is_empty() {
-                    saw_page_target = true;
-                } else if saw_page_target {
-                    close_browser(&mut guard, Some((port, &browser_ws_path)));
-                    return Ok(None);
-                }
-
-                for target in targets {
-                    if !is_self_service_candidate_url(&target.url) {
-                        continue;
-                    }
-                    let Some(ws_path) = target.ws_path() else {
-                        continue;
-                    };
-                    if let Ok(Some(html)) = evaluate_info_html(port, &ws_path)
-                        && validate_fetched_html(&html)
-                    {
-                        close_browser(&mut guard, Some((port, &browser_ws_path)));
-                        return Ok(Some(html));
-                    }
-                }
-            }
-            Err(error) if error.kind() == io::ErrorKind::ConnectionRefused => {
-                return Ok(None);
-            }
-            Err(_) => {}
-        }
-
-        std::thread::sleep(POLL_INTERVAL);
-    }
-
-    close_browser(&mut guard, Some((port, &browser_ws_path)));
-    Err(io::Error::new(
-        io::ErrorKind::TimedOut,
-        "等待自助服务平台登录超时",
-    ))
-}
-
-fn close_browser(guard: &mut ChildGuard, cdp: Option<(u16, &str)>) {
-    if let Some((port, browser_ws_path)) = cdp
-        && !browser_ws_path.is_empty()
-    {
-        let _: io::Result<Value> = cdp_call(port, browser_ws_path, "Browser.close", json!({}));
-    }
-    if let Some(mut child) = guard.0.take() {
-        let wait_deadline = Instant::now() + Duration::from_millis(1500);
-        loop {
-            match child.try_wait() {
-                Ok(Some(_)) => return,
-                Ok(None) if Instant::now() < wait_deadline => {
-                    std::thread::sleep(Duration::from_millis(50));
-                }
-                _ => {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return;
-                }
-            }
+            std::thread::sleep(Duration::from_millis(50));
         }
     }
 }
 
-struct ChildGuard(Option<Child>);
+fn sleep_while_active(duration: Duration, cancel: &AtomicBool) {
+    let until = Instant::now() + duration;
+    while !cancel.load(Ordering::Acquire) {
+        let remaining = until.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
+            break;
+        }
+        std::thread::sleep(remaining.min(CANCEL_INTERVAL));
+    }
+}
+
+struct ChildGuard(Child);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
-        if let Some(mut child) = self.0.take() {
-            if matches!(child.try_wait(), Ok(None)) {
-                let _ = child.kill();
-            }
-            let _ = child.wait();
+        if !matches!(self.0.try_wait(), Ok(Some(_))) && self.0.kill().is_ok() {
+            let _ = self.0.wait();
         }
     }
 }
@@ -178,12 +240,22 @@ struct TempProfileDir {
 }
 
 impl TempProfileDir {
-    fn create() -> io::Result<Self> {
-        let seq = INSTANCE_SEQ.fetch_add(1, Ordering::Relaxed);
-        let path =
-            std::env::temp_dir().join(format!("drcom-self-service-{}-{}", std::process::id(), seq));
-        let _ = crate::platform::seed_profile_preferences(&path, PROFILE_PREFERENCES_JSON);
-        Ok(Self { path })
+    fn create_in(parent: &Path) -> io::Result<Self> {
+        let mut builder = tempfile::Builder::new();
+        builder.prefix("drcom-self-service-").rand_bytes(16);
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            builder.permissions(std::fs::Permissions::from_mode(0o700));
+        }
+        let dir = builder.tempdir_in(parent).map_err(|error| {
+            io::Error::new(error.kind(), format!("无法创建浏览器临时目录：{error}"))
+        })?;
+        crate::platform::seed_profile_preferences(dir.path(), PROFILE_PREFERENCES_JSON).map_err(
+            |error| io::Error::new(error.kind(), format!("无法初始化浏览器临时目录：{error}")),
+        )?;
+        // Transfer cleanup to our guard so Windows can retry after file locks clear.
+        Ok(Self { path: dir.keep() })
     }
 
     fn path(&self) -> &Path {
@@ -193,41 +265,61 @@ impl TempProfileDir {
 
 impl Drop for TempProfileDir {
     fn drop(&mut self) {
-        for _ in 0..5 {
-            if !self.path.exists() || std::fs::remove_dir_all(&self.path).is_ok() {
-                break;
+        for attempt in 0..5 {
+            match std::fs::remove_dir_all(&self.path) {
+                Ok(()) => break,
+                Err(error) if error.kind() == io::ErrorKind::NotFound => break,
+                Err(_) if attempt < 4 => std::thread::sleep(Duration::from_millis(80)),
+                Err(_) => break,
             }
-            std::thread::sleep(Duration::from_millis(80));
         }
     }
 }
 
-fn wait_for_devtools_active_port(
+fn browser_exited<T>(status: ExitStatus) -> io::Result<Option<T>> {
+    if status.success() {
+        Ok(None)
+    } else {
+        Err(io::Error::other(format!("浏览器异常退出（{status}）")))
+    }
+}
+
+fn wait_for_browser(
     profile_dir: &Path,
     child: &mut Child,
     cancel: &AtomicBool,
 ) -> io::Result<Option<(u16, String)>> {
     let port_file = profile_dir.join("DevToolsActivePort");
     let deadline = Instant::now() + DEVTOOLS_PORT_TIMEOUT;
-
+    let mut last_error = None;
     while Instant::now() < deadline {
         if cancel.load(Ordering::Acquire) {
             return Ok(None);
         }
+        if let Some(status) = child.try_wait()? {
+            return browser_exited(status);
+        }
         if let Ok(content) = std::fs::read_to_string(&port_file)
-            && let Some(parsed) = parse_devtools_active_port(&content)
+            && let Some((port, path)) = parse_devtools_active_port(&content)
         {
-            return Ok(Some(parsed));
+            match fetch_page_targets(port, cancel) {
+                Ok(targets) if !targets.is_empty() => return Ok(Some((port, path))),
+                Ok(_) => {}
+                Err(error) => last_error = Some(error),
+            }
         }
-        if let Ok(Some(_)) = child.try_wait() {
-            return Ok(None);
-        }
-        std::thread::sleep(Duration::from_millis(100));
+        std::thread::sleep(CANCEL_INTERVAL);
     }
 
+    if let Some(status) = child.try_wait()? {
+        return browser_exited(status);
+    }
     Err(io::Error::new(
         io::ErrorKind::TimedOut,
-        "等待浏览器调试端口超时",
+        match last_error {
+            Some(error) => format!("浏览器调试端口不可用：{error}"),
+            None => "等待浏览器调试端口或登录页面超时".to_string(),
+        },
     ))
 }
 
@@ -296,8 +388,8 @@ struct EvalInner {
     value: Option<String>,
 }
 
-fn fetch_page_targets(port: u16) -> io::Result<Vec<PageTarget>> {
-    let body = http_get_loopback(port, "/json/list")?;
+fn fetch_page_targets(port: u16, cancel: &AtomicBool) -> io::Result<Vec<PageTarget>> {
+    let body = http_get_loopback(port, "/json/list", cancel)?;
     let targets: Vec<RawTarget> = serde_json::from_str(&body)
         .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
     Ok(targets
@@ -314,7 +406,7 @@ fn fetch_page_targets(port: u16) -> io::Result<Vec<PageTarget>> {
         .collect())
 }
 
-fn evaluate_info_html(port: u16, ws_path: &str) -> io::Result<Option<String>> {
+fn evaluate_info_html(port: u16, ws_path: &str, cancel: &AtomicBool) -> io::Result<Option<String>> {
     let result: EvalResult = cdp_call(
         port,
         ws_path,
@@ -323,6 +415,7 @@ fn evaluate_info_html(port: u16, ws_path: &str) -> io::Result<Option<String>> {
             "expression": EXTRACT_INFO_HTML_JS,
             "returnByValue": true,
         }),
+        cancel,
     )?;
     Ok(result.result.and_then(|inner| inner.value))
 }
@@ -359,16 +452,59 @@ fn validate_fetched_html(html: &str) -> bool {
     }
 }
 
-fn connect_loopback(port: u16) -> io::Result<TcpStream> {
-    let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
-    let stream = TcpStream::connect_timeout(&addr, IO_TIMEOUT)?;
-    stream.set_read_timeout(Some(IO_TIMEOUT))?;
-    stream.set_write_timeout(Some(IO_TIMEOUT))?;
-    Ok(stream)
+/// A whole request has a deadline, even when the peer trickles data or keeps
+/// sending unsolicited events. Check shutdown between short blocking reads.
+struct Loopback<'a> {
+    socket: TcpStream,
+    deadline: Instant,
+    cancel: &'a AtomicBool,
 }
 
-fn http_get_loopback(port: u16, path: &str) -> io::Result<String> {
-    let mut stream = connect_loopback(port)?;
+impl<'a> Loopback<'a> {
+    fn connect(port: u16, cancel: &'a AtomicBool) -> io::Result<Self> {
+        let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
+        let socket = TcpStream::connect_timeout(&addr, CANCEL_INTERVAL)?;
+        socket.set_read_timeout(Some(CANCEL_INTERVAL))?;
+        socket.set_write_timeout(Some(CANCEL_INTERVAL))?;
+        Ok(Self {
+            socket,
+            deadline: Instant::now() + IO_TIMEOUT,
+            cancel,
+        })
+    }
+
+    fn check_active(&self) -> io::Result<()> {
+        if self.cancel.load(Ordering::Acquire) {
+            return Err(io::Error::new(io::ErrorKind::Interrupted, "已取消导入"));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(io::Error::new(io::ErrorKind::TimedOut, "浏览器响应超时"));
+        }
+        Ok(())
+    }
+
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        loop {
+            self.check_active()?;
+            match self.socket.read(buf) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
+                    ) => {}
+                result => return result,
+            }
+        }
+    }
+
+    fn write_all(&mut self, buf: &[u8]) -> io::Result<()> {
+        self.check_active()?;
+        self.socket.write_all(buf)
+    }
+}
+
+fn http_get_loopback(port: u16, path: &str, cancel: &AtomicBool) -> io::Result<String> {
+    let mut stream = Loopback::connect(port, cancel)?;
     let request =
         format!("GET {path} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n");
     stream.write_all(request.as_bytes())?;
@@ -437,7 +573,7 @@ fn http_get_loopback(port: u16, path: &str) -> io::Result<String> {
     String::from_utf8(body).map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))
 }
 
-fn read_http_head(stream: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
+fn read_http_head(stream: &mut Loopback<'_>) -> io::Result<(String, Vec<u8>)> {
     let mut buf = Vec::with_capacity(2048);
     loop {
         if let Some(pos) = find_double_crlf(&buf) {
@@ -463,7 +599,7 @@ fn read_http_head(stream: &mut TcpStream) -> io::Result<(String, Vec<u8>)> {
     }
 }
 
-fn read_chunked_body(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<Vec<u8>> {
+fn read_chunked_body(stream: &mut Loopback<'_>, buf: &mut Vec<u8>) -> io::Result<Vec<u8>> {
     let mut out = Vec::new();
     let mut cursor = 0usize;
 
@@ -504,7 +640,7 @@ fn read_chunked_body(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<Ve
     Ok(out)
 }
 
-fn read_more(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<()> {
+fn read_more(stream: &mut Loopback<'_>, buf: &mut Vec<u8>) -> io::Result<()> {
     let mut chunk = [0u8; 4096];
     let read = stream.read(&mut chunk)?;
     if read == 0 {
@@ -526,8 +662,9 @@ fn cdp_call<T: for<'de> Deserialize<'de>>(
     ws_path: &str,
     method: &str,
     params: Value,
+    cancel: &AtomicBool,
 ) -> io::Result<T> {
-    let mut stream = connect_loopback(port)?;
+    let mut stream = Loopback::connect(port, cancel)?;
     let key = generate_ws_key();
     let handshake = format!(
         "GET {ws_path} HTTP/1.1\r\n\
@@ -592,7 +729,7 @@ fn generate_ws_key() -> String {
     base64::engine::general_purpose::STANDARD.encode(nonce)
 }
 
-fn write_ws_frame(stream: &mut TcpStream, opcode: u8, payload: &[u8]) -> io::Result<()> {
+fn write_ws_frame(stream: &mut Loopback<'_>, opcode: u8, payload: &[u8]) -> io::Result<()> {
     let mut frame = Vec::with_capacity(payload.len() + 14);
     frame.push(0x80 | (opcode & 0x0f));
 
@@ -630,7 +767,10 @@ fn masking_key() -> [u8; 4] {
     }
 }
 
-fn read_ws_text_message(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result<Option<String>> {
+fn read_ws_text_message(
+    stream: &mut Loopback<'_>,
+    buf: &mut Vec<u8>,
+) -> io::Result<Option<String>> {
     let mut assembled = Vec::new();
     let mut expecting_continuation = false;
 
@@ -752,14 +892,121 @@ fn read_ws_text_message(stream: &mut TcpStream, buf: &mut Vec<u8>) -> io::Result
 mod tests {
     use std::io::{Read, Write};
     use std::net::TcpListener;
+    use std::sync::atomic::{AtomicBool, Ordering};
     use std::thread;
 
     use serde_json::json;
 
     use super::{
-        EvalResult, WEBVIEW_EXTRA_ARGS, WEBVIEW_SIZE, cdp_call, http_get_loopback,
-        is_self_service_candidate_url, parse_devtools_active_port, validate_fetched_html,
+        EvalResult, TempProfileDir, WEBVIEW_EXTRA_ARGS, WEBVIEW_SIZE, browser_exited, cdp_call,
+        http_get_loopback, is_self_service_candidate_url, parse_devtools_active_port, try_browsers,
+        validate_fetched_html,
     };
+
+    #[test]
+    fn profile_is_private_unique_initialized_and_removed() {
+        let root = tempfile::tempdir().unwrap();
+        let first = TempProfileDir::create_in(root.path()).unwrap();
+        let second = TempProfileDir::create_in(root.path()).unwrap();
+        let path = first.path().to_owned();
+        assert_ne!(path, second.path());
+        assert_eq!(
+            std::fs::read_to_string(path.join("Default").join("Preferences")).unwrap(),
+            super::PROFILE_PREFERENCES_JSON
+        );
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(path.metadata().unwrap().permissions().mode() & 0o077, 0);
+        }
+        drop(first);
+        assert!(!path.exists());
+        assert!(second.path().exists());
+        let file = root.path().join("not-a-directory");
+        std::fs::write(&file, "keep").unwrap();
+        assert!(TempProfileDir::create_in(&file).is_err());
+        assert_eq!(std::fs::read_to_string(file).unwrap(), "keep");
+    }
+
+    fn exit_status(code: u8) -> std::process::ExitStatus {
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(i32::from(code) << 8)
+        }
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::ExitStatusExt;
+            std::process::ExitStatus::from_raw(u32::from(code))
+        }
+    }
+
+    #[test]
+    fn launch_errors_and_early_crashes_try_the_next_browser_with_a_fresh_profile() {
+        let mut attempts = Vec::new();
+        let selected = try_browsers(
+            vec!["missing".into(), "failed".into(), "ready".into()],
+            &AtomicBool::new(false),
+            |program, profile| {
+                assert!(!attempts.iter().any(|p| profile.path() == p));
+                attempts.push(profile.path().to_owned());
+                match program.to_str().unwrap() {
+                    "missing" => Err(std::io::ErrorKind::NotFound.into()),
+                    "failed" => browser_exited(exit_status(1)),
+                    name => Ok(Some(name.to_string())),
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(selected.as_deref(), Some("ready"));
+        assert_eq!(attempts.len(), 3);
+        assert!(attempts.iter().all(|path| !path.exists()));
+    }
+
+    #[test]
+    fn normal_close_and_shutdown_do_not_relaunch() {
+        for quitting in [false, true] {
+            let cancel = AtomicBool::new(false);
+            let mut attempts = 0;
+            let result = try_browsers(vec!["first".into(), "unused".into()], &cancel, |_, _| {
+                attempts += 1;
+                cancel.store(quitting, Ordering::Release);
+                browser_exited::<()>(exit_status(u8::from(quitting)))
+            });
+            assert_eq!(result.unwrap(), None);
+            assert_eq!(attempts, 1);
+        }
+    }
+
+    #[test]
+    fn unavailable_and_failed_browsers_report_distinct_errors() {
+        let cancel = AtomicBool::new(false);
+        let missing = try_browsers::<()>(vec![], &cancel, |_, _| unreachable!()).unwrap_err();
+        assert_eq!(missing.kind(), std::io::ErrorKind::NotFound);
+        let failure = try_browsers::<()>(vec!["first".into(), "second".into()], &cancel, |_, _| {
+            browser_exited(exit_status(5))
+        })
+        .unwrap_err()
+        .to_string();
+        assert!(failure.contains("first") && failure.contains("second"));
+        assert!(failure.contains("异常退出"));
+    }
+
+    #[test]
+    fn cancellation_interrupts_a_pending_loopback_read() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let cancel = AtomicBool::new(false);
+        thread::scope(|scope| {
+            let request = scope.spawn(|| http_get_loopback(port, "/json/list", &cancel));
+            let (mut peer, _) = listener.accept().unwrap();
+            let mut byte = [0];
+            peer.read_exact(&mut byte).unwrap();
+            cancel.store(true, Ordering::Release);
+            let error = request.join().unwrap().unwrap_err();
+            assert_eq!(error.kind(), std::io::ErrorKind::Interrupted);
+        });
+    }
 
     fn server_ws_frame(fin: bool, opcode: u8, payload: &[u8]) -> Vec<u8> {
         let mut frame = Vec::with_capacity(payload.len() + 10);
@@ -915,9 +1162,10 @@ mod tests {
             }
         });
 
-        let first = http_get_loopback(port, "/json/list").expect("plain");
+        let cancel = AtomicBool::new(false);
+        let first = http_get_loopback(port, "/json/list", &cancel).expect("plain");
         assert!(first.contains("\"id\":\"p1\""));
-        let second = http_get_loopback(port, "/json/list").expect("chunked");
+        let second = http_get_loopback(port, "/json/list", &cancel).expect("chunked");
         assert!(second.contains("\"id\":\"p2\""));
         handle.join().unwrap();
     }
@@ -988,6 +1236,7 @@ mod tests {
             "/devtools/page/test",
             "Runtime.evaluate",
             json!({"expression": "document.documentElement.outerHTML", "returnByValue": true}),
+            &AtomicBool::new(false),
         )
         .expect("cdp call");
         let extracted = result.result.and_then(|r| r.value).expect("string value");

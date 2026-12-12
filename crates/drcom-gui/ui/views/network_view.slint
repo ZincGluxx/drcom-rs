@@ -68,6 +68,8 @@ export component NetworkView inherits VerticalLayout {
     callback refresh-requested();
     callback network-settings-requested();
     callback import-webview-requested();
+    callback import-clipboard-requested();
+    callback import-file-requested();
     callback probe-requested(int);
     callback copy-requested();
     callback export-requested();
@@ -163,6 +165,25 @@ export component NetworkView inherits VerticalLayout {
                     text: root.self-service-busy ? "正在导入…" : "从自助平台导入";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.import-webview-requested(); }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    kind: "ghost";
+                    text: "剪贴板导入";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.import-clipboard-requested(); }
+                }
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    kind: "ghost";
+                    text: "文件导入";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.import-file-requested(); }
                 }
             }
             Rectangle { height: 1px; background: Theme.divider; }

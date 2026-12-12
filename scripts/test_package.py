@@ -228,7 +228,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("libc6 (>= 2.34)", control)
             self.assertIn("libdbus-1-3", control)
             self.assertIn("gnome-keyring | keepassxc", control)
-            self.assertIn("fonts-noto-cjk, zenity | kdialog", control)
+            self.assertIn("fonts-noto-cjk, zenity | kdialog, xdg-utils", control)
+            self.assertIn("libcap2-bin, chromium", control)
             self.assertIn("network-manager, pkexec | policykit-1", control)
             self.assertIn("wl-clipboard, xclip | xsel", control)
             self.assertIn("libcap2-bin", control)
@@ -241,6 +242,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("Version:        1.2.3~beta.1", spec)
             self.assertIn("Release:        1", spec)
             self.assertIn("AutoReqProv:    no", spec)
+            self.assertIn("Recommends:     xdg-utils", spec)
+            self.assertIn("Suggests:       chromium, zenity, kdialog, wl-clipboard, xclip, xsel", spec)
             for expected_file in (
                 "/usr/bin/drcom-campus",
                 "/usr/bin/drcom-cli",

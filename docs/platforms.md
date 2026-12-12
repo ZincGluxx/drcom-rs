@@ -2,8 +2,7 @@
 
 ## 分支与接入来源
 
-- 本次在独立 `macos` 分支实现，从当前前后端拆分 workspace (`e207997`) 开始；不重写 `main` / `windows` / `linux`。
-- 已有 Linux 来源：`origin/linux` 的 `9735565e89c460b5bbf6e62041eb7095200e0ab2`。
+- Windows、macOS 和 Linux 共用 `main` 分支的工作区，构建时通过 `--platform` 选择目标。早期 Linux 移植基于提交 `9735565e89c460b5bbf6e62041eb7095200e0ab2`，历史版本可通过标签 `v1.2.7` 查看。
 - 复用其 sysfs + `ip -j` 网卡枚举、路由 JSON 解析、nmcli 静态设置、Unix 单实例唤醒、GNOME/KDE 配色探测、无托盘时最小化、`--silent` 与一行安装布局；适配到 `drcom-core` / `drcom-service` / `drcom-gui`。
 - 安全差异：旧 Linux 的 0600 明文密码改为系统 Secret Service；网卡绑定权限失败不再静默降级为仅源地址绑定；已存在路由不作为本客户端新建路由清理。
 
@@ -23,6 +22,20 @@
 | 剪贴板 | Win32 | pbcopy | wl-copy / xclip / xsel |
 
 协议帧沿用已验证的校园部署，不因操作系统变更擅改协议字段。新的 macOS/Linux 环境仍需在具有合法账号的校园网内验证认证、长时保活、断网恢复和睡眠唤醒。
+
+## 自助平台与校园网之窗
+
+五种桌面构建共用以下流程。安装包不附带浏览器。独立 CLI 和 daemon 不显示窗口，IPC 前端可提交 `ImportSelfService` 或处理 `OpenUrl` 通知。
+
+| 桌面系统 | 自动导入所查找的浏览器 | 剪贴板和文件导入 | 公告的默认浏览器回退 |
+| --- | --- | --- | --- |
+| Windows x64 | 两个 Program Files 目录和用户 LocalAppData 下的 Edge、Chrome、Chromium | 系统剪贴板、Windows PowerShell 与 WinForms | 系统 URL 关联 |
+| macOS Intel / Apple Silicon | `/Applications` 和 `~/Applications` 中的 Microsoft Edge、Google Chrome、Chromium | `pbpaste`、`osascript` | `/usr/bin/open` |
+| Linux x64 / ARM64 | 在应用的 `PATH` 中查找 `microsoft-edge`、`google-chrome`（含两者的 `-stable` 名称）、`chromium`、`chromium-browser` | Wayland 使用 `wl-paste`，X11 使用 `xclip` 或 `xsel`。文件选择需要 `zenity` 或 `kdialog` | `xdg-utils` 提供的 `xdg-open` |
+
+- 在「网络诊断」选择「从自助平台导入」，在独立浏览器窗口中手动完成登录并点击「信息」。客户端通过本机回环端口读取页面，使用单独的临时浏览器目录。浏览器需允许调试并能访问该目录。沙箱隔离、管理策略或只有 Safari、Firefox 时，请直接选择「剪贴板导入」或「文件导入」。这些入口不依赖 IPv4 编辑器。没有合适的网卡或系统工具时，导入参数可预览，无法直接应用。
+- 「登录后打开校园网之窗」默认关闭，打开开关后在下一次成功登录时生效，同一会话不会因为保活重复打开。选择「保存设置」后下次启动沿用。在线时也能从「连接」页手动打开。公告网址为 `http://login.jlu.edu.cn/notice.php?id=<账号>`，会以明文 HTTP 发送当前账号。
+- 公告优先请求 680×480 独立窗口，只有 Windows 主动计算居中位置。启动失败时依次尝试其他候选和系统默认浏览器。浏览器接受启动请求后，能否加载页面还取决于校园网连接和浏览器的 HTTP 策略。
 
 ## 网络设置与账号保存
 
@@ -49,7 +62,7 @@ CLI 示例：
 '/Applications/DrCom Campus.app/Contents/MacOS/drcom-daemon' --help
 ```
 
-“网络 → 修改配置”使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。IPv6 恢复是恢复自动模式，不等同于还原系统中之前手动配置的 IPv6 地址。
+「网络诊断 → 编辑 IPv4」使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。IPv6 恢复是恢复自动模式，不等同于还原系统中之前手动配置的 IPv6 地址。
 
 关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制走明确恢复路径。请使用设置或菜单栏图标里的“退出程序”先走下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**。此版本不替换或修改 winit 的内部 AppKit delegate。
 
@@ -63,6 +76,7 @@ CLI 示例：
 - GUI：GTK3、Ayatana AppIndicator、X11/Wayland、xkbcommon、D-Bus、libxdo、字体。推荐安装 `fonts-noto-cjk` 以显示中文。
 - 保存密码：有登录会话 D-Bus 和已解锁的 Secret Service（如 GNOME Keyring；KWallet 需兼容 Secret Service）。不可用时保存明确失败，不写明文。
 - 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit 与 `pkexec`；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`；文件导入对话框：`zenity` 或 `kdialog`。
+- Linux 标题栏由应用绘制，可拖动页眉、从边缘缩放、最小化或关闭窗口。
 - 检测到已注册的托盘宿主或处于 Wayland 会话时，关闭到后台、登录后自动隐藏与静默启动会隐藏并释放窗口（避免 niri、Hyprland 等合成器忽略最小化请求），可通过托盘图标或再次启动程序（单实例）唤回；仅在 X11 无托盘宿主时保留任务栏最小化窗口。GNOME 可安装 AppIndicator 扩展以显示状态图标；无托盘环境可通过设置中的“退出程序”安全下线。
 
 解压后安装：

@@ -331,6 +331,43 @@ mod tests {
     }
 
     #[test]
+    fn portal_is_keyboard_accessible_for_an_online_account() {
+        let app = app();
+        app.set_online(true);
+        app.set_session_active(true);
+        app.set_connection_phase(2);
+        app.set_session_username("sample".into());
+        let opens = Rc::new(Cell::new(0));
+        let count = opens.clone();
+        app.on_open_portal_requested(move || count.set(count.get() + 1));
+        key(&app, Key::Tab);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        assert_eq!(opens.get(), 1);
+    }
+
+    #[test]
+    fn manual_imports_are_reachable_without_an_adapter_or_editor() {
+        let app = app();
+        app.set_adapter_available(false);
+        let imports = Rc::new(Cell::new(0));
+        let clipboard = imports.clone();
+        app.on_import_clipboard_requested(move || clipboard.set(clipboard.get() | 1));
+        let file = imports.clone();
+        app.on_import_file_requested(move || file.set(file.get() | 2));
+        key(&app, Key::Tab);
+        key(&app, Key::RightArrow);
+        for _ in 0..7 {
+            key(&app, Key::Tab);
+        }
+        key(&app, Key::Return);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        assert_eq!(imports.get(), 3);
+        assert!(!app.get_network_editor_visible());
+    }
+
+    #[test]
     fn active_session_exposes_disconnect_instead_of_the_login_form() {
         let app = app();
         app.set_online(true);

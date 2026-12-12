@@ -72,7 +72,7 @@ export component NetworkEditorView inherits FocusScope {
                 clicked => { root.close-editor(); }
             }
             Text {
-                text: "编辑 IPv4";
+                text: root.edit-adapter-name == "" ? "导入预览" : "编辑 IPv4";
                 color: Theme.heading-text;
                 font-size: 16px;
                 font-weight: 700;
@@ -160,7 +160,7 @@ export component NetworkEditorView inherits FocusScope {
                 height: 38px;
                 kind: "primary";
                 text: root.network-busy ? "应用中…" : "应用 IPv4 设置";
-                enabled: !root.network-busy && !root.self-service-busy;
+                enabled: root.edit-adapter-name != "" && !root.network-busy && !root.self-service-busy;
                 clicked => {
                     root.apply-network-requested(
                         root.edit-ip, root.edit-mask, root.edit-gateway, root.edit-dns
