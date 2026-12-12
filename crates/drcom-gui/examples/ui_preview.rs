@@ -3,7 +3,8 @@
 //! Usage: `ui_preview <out.png> [400] [500] [mode] [auto|light|dark]`.
 //! Supported modes: `idle` (default), `connected`, `failure`, `arrears`,
 //! `network-tab`, `settings-tab`, `settings-no-tray`, `network`.
-//! Additional states: offline, connecting, notice, editor, failure-expanded, long-network.
+//! Additional states: offline, connecting, notice, editor, failure-expanded, long-network,
+//! saved-account, switch-account, recovery, import-preview, update.
 //! Verify the actual client area at the current DPI, including the default size.
 //! `light`/`dark` override the client palette only; no OS settings are changed.
 use slint::ComponentHandle;
@@ -76,6 +77,11 @@ fn main() -> PreviewResult {
             app.set_balance_note(
                 "记录于 2026-10（160 元），按每月 20 元估算（2 月/7 月免扣）".into(),
             );
+            app.set_saved_account("示例账号".into());
+            app.set_masked_session("示例••••".into());
+            app.set_masked_ip("10.0.*.*".into());
+            app.set_connection_summary("校园网可用，外网可用".into());
+            app.set_checked_at("最近检测于 10:26".into());
         }
         "failure" | "failure-expanded" => {
             let failure = "Windows 阻止了客户端使用网络，可能是端口被系统保留或安全软件拦截。";
@@ -119,6 +125,8 @@ fn main() -> PreviewResult {
         }
         "network-tab" => {
             app.set_active_tab(1);
+            app.set_conclusion("请先完成校园网认证".into());
+            app.set_checked_at("最近检测于 10:26".into());
             app.set_campus_page_status("网页状态未知（尚未登录或未检测到网页）".into());
             app.set_campus_state(1);
             app.set_campus_result("可达 · 2 ms".into());
@@ -136,6 +144,8 @@ fn main() -> PreviewResult {
         }
         "settings-tab" | "settings-no-tray" => {
             app.set_active_tab(2);
+            app.set_revision("构建 0123abc".into());
+            app.set_saved_account("2••••1".into());
             app.set_tray_available(mode == "settings-tab");
             app.set_auto_login(true);
             app.set_auto_reconnect(true);
@@ -162,6 +172,53 @@ fn main() -> PreviewResult {
                 );
             }
             app.set_network_message("应用时会请求管理员权限，并可能短暂中断此网卡的连接。".into());
+        }
+        "saved-account" => {
+            app.set_saved_account("2••••1".into());
+            app.set_use_saved(true);
+            app.set_config_status("已记住你的账号".into());
+            app.set_status_detail("网卡已就绪，可直接连接".into());
+        }
+        "switch-account" => {
+            app.set_username("".into());
+            app.set_saved_account("2••••1".into());
+            app.set_status_detail("请输入新账号和密码".into());
+            app.set_config_status("已保留原账号，确认保存后将替换".into());
+        }
+        "recovery" => {
+            app.set_active_tab(1);
+            app.set_recovery_pending(true);
+            app.set_conclusion("上次网络更改未完成，请检查当前配置并恢复".into());
+        }
+        "import-preview" => {
+            app.set_active_tab(1);
+            app.set_import_visible(true);
+            app.set_import_task("21".into());
+            app.set_preview_summary("请核对要导入的资料，网络参数需另行应用\n余额 46 元\n登记 MAC AA:BB:••:••:••:66\nIPv4 10.0.*.*\nDNS 1.1.1.1".into());
+            app.set_preview_owner("示例••••".into());
+            app.set_preview_switch(true);
+            app.set_preview_has_user(true);
+            app.set_preview_has_balance(true);
+            app.set_preview_has_mac(true);
+            app.set_preview_has_network(true);
+            app.set_import_account(true);
+            app.set_import_balance(true);
+            app.set_import_mac(false);
+            app.set_import_network(true);
+        }
+        "update" => {
+            app.set_active_tab(2);
+            app.set_update_dialog_visible(true);
+            app.set_update_phase(2);
+            app.set_update_status("v1.6.0 → v1.6.1 · 发布者签名已验证".into());
+            app.set_update_details(
+                "Linux x86_64 · 12.4 MiB · GitHub\n修复网络恢复和自助导入".into(),
+            );
+            app.set_update_kinds(slint::ModelRc::new(slint::VecModel::from(vec![
+                "DEB".into(),
+                "TAR.GZ".into(),
+            ])));
+            app.set_update_kind(-1);
         }
         "offline" => {
             app.set_adapter_available(false);
@@ -501,5 +558,50 @@ mod tests {
         key(&app, Key::Escape);
         assert!(!app.get_arrears_dialog_visible());
         assert_eq!(dismisses.get(), 1);
+    }
+
+    #[test]
+    fn saved_account_switch_routes_to_the_account_editor() {
+        let app = app();
+        app.set_use_saved(true);
+        app.set_username("sample".into());
+        let changes = Rc::new(Cell::new(0));
+        let count = changes.clone();
+        app.on_username_edited(move || count.set(count.get() + 1));
+        key(&app, Key::Tab);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        assert!(!app.get_use_saved());
+        assert!(app.get_username().is_empty());
+        assert_eq!(changes.get(), 1);
+    }
+
+    #[test]
+    fn escape_cancels_import_and_update_without_typing_in_login_form() {
+        let app = app();
+        key(&app, Key::Tab);
+        key(&app, Key::Tab);
+        key(&app, "a");
+        let cancellations = Rc::new(Cell::new(0));
+        let count = cancellations.clone();
+        app.on_cancel_import(move || count.set(count.get() + 1));
+        let count = cancellations.clone();
+        app.on_cancel_update(move || count.set(count.get() + 1));
+        app.set_import_visible(true);
+        app.set_preview_summary("余额 8 元".into());
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: "q".into() });
+        key(&app, "b");
+        key(&app, Key::Escape);
+        assert_eq!(cancellations.get(), 1);
+        app.set_import_visible(false);
+        app.set_update_phase(3);
+        app.set_update_dialog_visible(true);
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: "q".into() });
+        key(&app, "c");
+        key(&app, Key::Escape);
+        assert_eq!(app.get_username(), "a");
+        assert_eq!(cancellations.get(), 2);
     }
 }

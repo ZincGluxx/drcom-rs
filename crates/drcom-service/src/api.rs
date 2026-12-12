@@ -134,8 +134,67 @@ pub struct BalanceView {
     pub estimated_yuan: i32,
     pub display: String,
     pub note: String,
-    /// `0=none, 1=ok, 2=zero, 3=arrears`.
+    /// `0=none, 1=ok, 2=zero, 3=estimated_negative, 4=server_restriction`.
     pub status: u8,
+    /// `true` when this record is owned by the currently remembered account.
+    /// Legacy records without an owner are shown without account-specific alerts.
+    #[serde(default)]
+    pub account_bound: bool,
+    /// Whether the amount came from the portal or from local estimation.
+    #[serde(default)]
+    pub source: String,
+}
+
+/// Preview shown before self-service data is committed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct ImportPreview {
+    #[serde(default)]
+    pub visible: bool,
+    #[serde(default)]
+    pub busy: bool,
+    #[serde(default)]
+    pub task_id: u64,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub balance: String,
+    #[serde(default)]
+    pub mac: String,
+    #[serde(default)]
+    pub ipv4: String,
+    #[serde(default)]
+    pub mask: String,
+    #[serde(default)]
+    pub gateway: String,
+    #[serde(default)]
+    pub dns: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub account_confirmation_required: bool,
+}
+
+/// State of the optional software update flow.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct UpdateView {
+    #[serde(default)]
+    pub phase: String,
+    #[serde(default)]
+    pub current_version: String,
+    #[serde(default)]
+    pub available_version: String,
+    #[serde(default)]
+    pub source: String,
+    #[serde(default)]
+    pub message: String,
+    #[serde(default)]
+    pub progress_percent: u8,
+    #[serde(default)]
+    pub package_verified: bool,
+    #[serde(default)]
+    pub install_ready: bool,
 }
 
 /// The failure card kept for the current process lifetime.
@@ -188,6 +247,8 @@ pub struct ProbeView {
     /// Concise 1-line probe diagnostic detail.
     #[serde(default)]
     pub detail: String,
+    #[serde(default)]
+    pub checked_at: Option<String>,
 }
 
 /// State of the static-IPv4 editor overlay.
@@ -237,6 +298,14 @@ pub struct SettingsView {
     /// Save/load feedback (`已记住你的账号`, `保存失败…`), `None` when there is
     /// nothing to say.
     pub config_status: Option<String>,
+    #[serde(default)]
+    pub portal_consent: bool,
+    #[serde(default)]
+    pub hide_after_login: bool,
+    #[serde(default)]
+    pub theme: String,
+    #[serde(default)]
+    pub adapter_id: Option<String>,
 }
 
 /// A complete description of what a frontend should show right now.
@@ -261,6 +330,12 @@ pub struct Snapshot {
     /// Estimated campus-network balance imported from `info.php`.
     #[serde(default)]
     pub balance: BalanceView,
+    #[serde(default)]
+    pub import_preview: Option<ImportPreview>,
+    #[serde(default)]
+    pub update: UpdateView,
+    #[serde(default)]
+    pub recovery_pending: bool,
 }
 
 /// Initial login-form values, for in-process frontends only.
@@ -356,12 +431,58 @@ pub enum Command {
         #[serde(default)]
         open_editor: bool,
     },
+    /// Save only the account and password. Ordinary preferences are untouched.
+    SaveAccount { username: String, password: String },
+    /// Save only ordinary preferences. Credentials are untouched.
+    SavePreferences {
+        auto_login: bool,
+        auto_reconnect: bool,
+        autostart: bool,
+        minimize_to_tray: bool,
+        #[serde(default)]
+        open_portal_on_login: bool,
+        #[serde(default)]
+        disable_ipv6: bool,
+    },
+    /// Begin an explicit account switch in the editor.
+    SwitchAccount { username: String },
+    /// Parse raw data and show an import preview without persistence.
+    PreviewSelfService { raw_text: String, source: String },
+    /// Commit selected preview fields after account confirmation.
+    ConfirmSelfServiceImport {
+        task_id: u64,
+        bind_to_username: String,
+        update_balance: bool,
+        update_registered_mac: bool,
+        fill_network: bool,
+    },
+    /// Discard a pending preview and restore the current editor state.
+    CancelSelfServiceImport { task_id: u64 },
+    /// Restore a previously captured network configuration.
+    RestoreNetwork { mode: RecoveryMode },
+    /// Update the appearance and adapter preferences without touching credentials.
+    SaveAppearance {
+        theme: String,
+        hide_after_login: bool,
+        adapter_id: Option<String>,
+    },
+    /// Remember the user's explicit campus portal privacy decision.
+    SetPortalConsent { agreed: bool },
     /// Build the diagnostics report (adapters + recent log + failure card) and
     /// return it as text. The frontend decides where to put it.
     DiagnosticsText,
     /// Log out if needed and shut the backend down. The frontend receives
     /// [`Notification::ExitReady`] when it may terminate.
     Shutdown,
+}
+
+/// Network configuration restoration mode.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum RecoveryMode {
+    Previous,
+    Automatic,
+    Ipv6,
 }
 
 /// Which connectivity checks a [`Command::Probe`] runs.
@@ -406,7 +527,7 @@ pub enum Notification {
     /// suspension; the frontend should surface a payment prompt.
     ArrearsAlert { message: String, pay_url: String },
     /// The frontend should fill the login username field (for example after
-    /// importing `info.php`) without modifying the password field.
+    /// importing `info.php`) and clear any previous password when the account changes.
     FillUsername { username: String },
     /// The backend finished shutting down; the frontend may terminate its event
     /// loop or exit its process.
@@ -436,6 +557,8 @@ pub struct ServiceOptions {
     /// Override the `drcom.ini` that would otherwise be discovered. `None` loads
     /// the normal search path.
     pub settings: Option<ClientConfig>,
+    /// In-memory settings, no OS credentials, network, elevation or autostart.
+    pub isolated: bool,
 }
 
 impl Default for ServiceOptions {
@@ -444,6 +567,7 @@ impl Default for ServiceOptions {
             startup_probe: true,
             auto_login: true,
             settings: None,
+            isolated: false,
         }
     }
 }
@@ -456,6 +580,7 @@ impl ServiceOptions {
             startup_probe: false,
             auto_login: false,
             settings: Some(ClientConfig::default()),
+            isolated: true,
         }
     }
 }

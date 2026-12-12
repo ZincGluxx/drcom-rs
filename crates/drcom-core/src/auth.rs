@@ -262,7 +262,7 @@ where
     })
 }
 
-fn run_challenge_retries<N, E>(
+pub(crate) fn run_challenge_retries<N, E>(
     retry: &mut LoginRetry,
     sequence: &mut u8,
     mut next_nonce: N,

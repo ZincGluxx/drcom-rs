@@ -3,9 +3,9 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="drcom-rs：使用 Rust 和 Slint 开发的吉林大学校园网 Dr.COM 客户端，支持自动登录、断线重连和网络检测。">
+  <meta name="description" content="drcom-rs v1.6.0：使用 Rust 和 Slint 开发的吉林大学校园网 Dr.COM 客户端，支持账号归属保护、网络恢复、断线重连和签名更新。">
   <meta name="theme-color" content="#f7f9fc">
-  <title>drcom-rs · DrCom 校园网助手</title>
+  <title>drcom-rs v1.6.0 · DrCom 校园网助手</title>
   <style>
     :root {
       font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
@@ -33,7 +33,7 @@
     .download:hover { background: #234f83; }
     .download-note { margin: 12px 0 0; color: #8290a2; font-size: 12px; }
     .intro-detail { margin: 12px 0 0; color: #58677c; font-size: 14px; line-height: 1.85; }
-    figure { margin: 0; }
+    figure { margin: 0 auto; width: min(100%, 400px); }
     figure img { display: block; width: 100%; height: auto; border: 1px solid #dfe5ef; border-radius: 10px; box-shadow: 0 12px 35px #2339560b; }
     figcaption { margin-top: 9px; color: #8b95a5; text-align: center; font-size: 12px; }
     section { padding: 32px 0; border-top: 1px solid #e1e6ee; }
@@ -61,7 +61,7 @@
     footer a { color: inherit; overflow-wrap: anywhere; }
     @media (max-width: 760px) {
       .hero { grid-template-columns: 1fr; gap: 30px; padding: 40px 0; }
-      figure { width: min(100%, 550px); margin-inline: auto; }
+      figure { width: min(100%, 400px); margin-inline: auto; }
       .features { gap: 23px 28px; }
       .steps { grid-template-columns: 1fr; gap: 17px; }
     }
@@ -86,18 +86,18 @@
     <main>
       <div class="hero">
         <div>
-          <p class="platform">Windows x64 · Rust + Slint</p>
+          <p class="platform">Windows x64 · macOS · Linux · Rust + Slint</p>
           <h1>DrCom 校园网助手</h1>
           <p class="intro">一个用于吉林大学校园网的 Dr.COM 客户端。填写账号密码即可登录，支持自动保活和断线重连，也能查看网卡信息、检测 IPv4 / IPv6 网络。</p>
-          <p class="intro-detail">Rust 原生程序，常驻占用约 24 MiB。保存账号后可自动登录，优先使用上次认证成功的网卡。</p>
+          <p class="intro-detail">Rust 原生程序，支持账号归属保护、网络配置恢复和签名更新。保存账号后可自动登录，优先使用上次认证成功的网卡。</p>
           <div class="links">
-            <a class="button download" href="https://github.com/ZincGluxx/drcom-rs/releases/latest" target="_blank" rel="noopener noreferrer">下载 Windows 版</a>
+            <a class="button download" href="https://github.com/ZincGluxx/drcom-rs/releases/latest" target="_blank" rel="noopener noreferrer">查看已发布版本</a>
             <a class="button" href="https://github.com/ZincGluxx/drcom-rs" target="_blank" rel="noopener noreferrer">查看源码</a>
           </div>
-          <p class="download-note">安装包和更新说明见 GitHub Releases。</p>
+          <p class="download-note">v1.6.0 开发版 · 正式安装包与版本号以 GitHub Releases 为准。</p>
         </div>
         <figure>
-          <img src="docs/screenshot.png" alt="DrCom 校园网助手，左侧为账号设置，右侧为网络概览与检测" width="650" height="488">
+          <img src="docs/screenshot.png" alt="DrCom 校园网助手，连接页与当前网卡，使用示例数据" width="400" height="500">
           <figcaption>客户端界面</figcaption>
         </figure>
       </div>
@@ -106,19 +106,19 @@
         <div class="advantages">
           <div>
             <h3>占用低，适合常驻</h3>
-            <p>本机实测工作集约 24 MiB，运行时只有 4 个线程。认证与保活由程序独立完成，无需安装原版组件。</p>
+            <p>关闭到托盘后释放主窗口，暂停仅为更新在线时长而发送的完整快照。断开时可立即唤醒保活线程。</p>
           </div>
           <div>
             <h3>登录流程更直接</h3>
             <p>直接进行网卡探测与认证，优先使用上次认证成功的网卡，减少重复探测。保存账号后可自动登录，断线后也能自动恢复。</p>
           </div>
         </div>
-        <div class="metrics" aria-label="Rust 1.0.4 本机运行占用">
-          <dl class="metric"><dt>工作集内存</dt><dd>23.95 <span>MiB</span></dd></dl>
-          <dl class="metric"><dt>私有提交内存</dt><dd>5.56 <span>MiB</span></dd></dl>
-          <dl class="metric"><dt>线程数</dt><dd>4 <span>个</span></dd></dl>
+        <div class="metrics" aria-label="v1.6.0 离线托盘采样">
+          <dl class="metric"><dt>私有内存中位数</dt><dd>2.00 <span>MiB</span></dd></dl>
+          <dl class="metric"><dt>CPU 单核占用</dt><dd>0.0052 <span>%</span></dd></dl>
+          <dl class="metric"><dt>采样时长</dt><dd>603 <span>秒</span></dd></dl>
         </div>
-        <p class="measurement-note">本机实测：2026-10-26 · Windows x64 · Rust 1.0.4，10 次采样的内存中位数。实际占用随运行环境变化。<a href="docs/footprint-2026-10-26.json" download>采样数据</a> · <a href="docs/footprint-notes.md">测量说明</a></p>
+        <p class="measurement-note">Windows x64 · v1.6.0 开发版 · 离线托盘隔离测试，未连接校园网。<a href="docs/tray-offline-v1.6.0.json" download>采样数据</a> · <a href="docs/performance-v1.6.0.md">测量说明</a></p>
       </section>
       <section aria-labelledby="features-title">
         <h2 id="features-title">主要功能</h2>
@@ -126,6 +126,14 @@
           <div>
             <h3>自动登录与重连</h3>
             <p>连接后自动发送心跳保活；可开启自动登录、自动重连和开机自启。</p>
+          </div>
+          <div>
+            <h3>软件更新</h3>
+            <p>正式版从 GitHub 检查签名清单。自定义 HTTPS 镜像可选，下载与安装均需确认。</p>
+          </div>
+          <div>
+            <h3>网络恢复</h3>
+            <p>更改前备份网卡配置，写入后复核。可还原修改前的设置，或改用自动获取 IP 和 DNS。</p>
           </div>
           <div>
             <h3>网络信息与检测</h3>
@@ -137,14 +145,14 @@
           </div>
           <div>
             <h3>凭据加密</h3>
-            <p>保存的账号凭据由 Windows DPAPI 加密，避免以明文保存密码。</p>
+            <p>密码按平台使用 DPAPI、Keychain 或 Secret Service 保护。切换账号时清空旧密码，导入前核对余额与登记 MAC 的归属。</p>
           </div>
         </div>
       </section>
       <section aria-labelledby="usage-title">
         <h2 id="usage-title">使用方法</h2>
         <ol class="steps">
-          <li><strong>下载安装</strong><p>到发布页下载 Windows x64 安装包，按提示安装。</p></li>
+          <li><strong>下载安装</strong><p>按系统和架构选择 Windows x64 的 EXE 或 ZIP、macOS Intel 或 Apple Silicon 的 DMG、Linux x64 或 ARM64 的 DEB、RPM 或 TAR.GZ，核对 SHA256。</p></li>
           <li><strong>填写账号</strong><p>接入校园网后，输入自己的校园网账号和密码。</p></li>
           <li><strong>点击连接</strong><p>登录成功后保持运行，按需开启自动登录和开机自启。</p></li>
         </ol>

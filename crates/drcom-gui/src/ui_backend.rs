@@ -17,11 +17,17 @@ use std::sync::{Arc, Mutex};
 use drcom_core::event_log;
 use drcom_service::{
     Command, CommandFeedback, CommandOutcome, ConnectionPhase, FormSeed, Notification, PAY_URL,
-    ProbeKind, SELF_SERVICE_INFO_URL, Service, Snapshot,
+    ProbeKind, RecoveryMode, SELF_SERVICE_INFO_URL, Service, Snapshot,
 };
 use slint::ComponentHandle;
 
 use crate::{AppTray, AppWindow, platform};
+
+mod actions;
+mod imports;
+mod presentation;
+use actions::PendingAction;
+use presentation::{Draft, apply_details, apply_theme};
 
 /// Shell tooltips clip a long string without any ellipsis, so the useful part has
 /// to be the front of the note.
@@ -66,14 +72,24 @@ pub struct Backend {
     /// Only one browser, file or clipboard import may be active.
     import_busy: Arc<AtomicBool>,
     webview_cancel: Arc<AtomicBool>,
-    webview_worker: Arc<Mutex<Option<std::thread::JoinHandle<()>>>>,
+    webview_workers: Arc<Mutex<Vec<std::thread::JoinHandle<()>>>>,
+    current_cancel: Arc<Mutex<Option<Arc<AtomicBool>>>>,
+    online: Arc<AtomicBool>,
+    updater: Option<crate::updater::Updater>,
+    confirmation: Arc<Mutex<Option<PendingAction>>>,
+    draft: Arc<Mutex<Option<Draft>>>,
+    editing: Arc<Mutex<String>>,
+    adapter_ids: Arc<Mutex<Vec<String>>>,
+    saving: Arc<AtomicBool>,
 }
 
 impl Backend {
     /// Wires the service into the tray and the (yet to be built) window.
     pub fn new(tray: Option<&AppTray>, service: Service) -> Self {
+        let service = Arc::new(service);
+        let updater = (!service.is_isolated()).then(crate::updater::Updater::new);
         let backend = Self {
-            service: Arc::new(service),
+            service,
             ui: Arc::new(Mutex::new(slint::Weak::default())),
             tray: tray.map(|tray| tray.as_weak()).unwrap_or_default(),
             last_tooltip: Arc::new(Mutex::new(None)),
@@ -82,8 +98,16 @@ impl Backend {
             wake_requested: Arc::new(AtomicBool::new(false)),
             pending_results: Arc::default(),
             import_busy: Arc::new(AtomicBool::new(false)),
-            webview_worker: Arc::default(),
+            webview_workers: Arc::default(),
             webview_cancel: Arc::new(AtomicBool::new(false)),
+            current_cancel: Arc::default(),
+            draft: Arc::default(),
+            editing: Arc::default(),
+            adapter_ids: Arc::default(),
+            saving: Arc::default(),
+            online: Arc::new(AtomicBool::new(false)),
+            updater,
+            confirmation: Arc::new(Mutex::new(None)),
         };
         backend.subscribe();
         backend
@@ -100,6 +124,8 @@ impl Backend {
         let pending_arrears = Arc::clone(&self.pending_arrears);
         let release_requested = Arc::clone(&self.release_requested);
         let wake_requested = Arc::clone(&self.wake_requested);
+        let online = Arc::clone(&self.online);
+        let editing = Arc::clone(&self.editing);
         let pending_results = Arc::clone(&self.pending_results);
         let sink = Arc::new(move |notification: Notification| {
             let pending_results = Arc::clone(&pending_results);
@@ -110,8 +136,11 @@ impl Backend {
             let pending_arrears = Arc::clone(&pending_arrears);
             let release_requested = Arc::clone(&release_requested);
             let wake_requested = Arc::clone(&wake_requested);
+            let online = Arc::clone(&online);
+            let editing = Arc::clone(&editing);
             let _ = slint::invoke_from_event_loop(move || match notification {
                 Notification::State { snapshot } => {
+                    online.store(update_online(&snapshot), Ordering::Release);
                     if let Some(window) = upgrade(&ui) {
                         sync_session_username(&window, snapshot.connection.online, || {
                             service
@@ -147,6 +176,7 @@ impl Backend {
                     }
                 }
                 Notification::FillUsername { username } => {
+                    set_mutex(&editing, username.trim().to_owned());
                     if let Some(window) = upgrade(&ui) {
                         apply_fill_username(&window, &username);
                     } else {
@@ -167,6 +197,13 @@ impl Backend {
     /// carried went away with it.
     pub fn bind(&self, window: &AppWindow) {
         self.publish(window);
+        if let Some(updater) = &self.updater {
+            updater.bind(window, &self.service);
+        } else {
+            window.set_update_auto(false);
+            window.set_update_fallback(false);
+            window.set_update_status("离线测试模式，已停用更新".into());
+        }
         window.set_ui_font_family(platform::font_family().into());
         window.set_tray_available(platform::has_tray_ui(self.tray.upgrade().is_some()));
         window.set_self_service_busy(self.import_busy.load(Ordering::Acquire));
@@ -174,24 +211,36 @@ impl Backend {
         // The form seed is the one source of a saved password, and it is applied
         // only here. State pushes must not overwrite what the user is typing.
         seed_form(window, &self.service.form_seed());
+        let draft = self.draft.lock().unwrap().take();
+        if let Some(draft) = &draft {
+            draft.restore_account(window);
+        } else {
+            window.set_use_saved(
+                !window.get_password().is_empty() && !window.get_username().is_empty(),
+            );
+        }
         let pending = std::mem::take(&mut *self.pending_results.lock().unwrap());
         if let Some(username) = pending.username {
-            // Do not pair a just-imported account with another account's
-            // remembered password when there was no live login form.
-            if window.get_username().as_str() != username {
-                window.set_password("".into());
-                window.set_auto_login(false);
-            }
             apply_fill_username(window, &username);
         }
         if let Some(message) = pending.notice {
             notify(window, &message);
         }
+        set_mutex(&self.editing, window.get_username().trim().to_owned());
         let snapshot = self.service.snapshot();
+        self.online
+            .store(update_online(&snapshot), Ordering::Release);
+        window.set_saving(self.saving.load(Ordering::Acquire));
+        window.set_revision(option_env!("DRCOM_GIT_REV").unwrap_or("本地构建").into());
+        self.set_adapters(window, Vec::new(), snapshot.settings.adapter_id.as_deref());
+        apply_theme(window, &snapshot);
         sync_session_username(window, snapshot.connection.online, || {
             self.service.active_username()
         });
         apply_snapshot(window, &snapshot);
+        if let Some(draft) = draft {
+            draft.restore_editor(window);
+        }
         if let Some((message, pay_url)) = clone_mutex(&self.pending_arrears) {
             apply_arrears_dialog(window, &message, &pay_url);
         }
@@ -235,6 +284,10 @@ impl Backend {
 
     /// Drops the handle so a window that is going away stops receiving writes.
     pub fn unbind(&self) {
+        if let Some(window) = self.ui() {
+            set_mutex(&self.draft, Some(Draft::capture(&window)));
+        }
+        set_mutex(&self.confirmation, None);
         match self.ui.lock() {
             Ok(mut slot) => *slot = slint::Weak::default(),
             Err(poisoned) => *poisoned.into_inner() = slint::Weak::default(),
@@ -244,8 +297,15 @@ impl Backend {
     /// One second of housekeeping. The duration refresh and the auto-hide after a
     /// login run inside the service; the event loop only has to keep the clock,
     /// then release the window it may have been asked to hide.
+    pub fn tick_gui(&self, window_visible: bool) {
+        self.service.tick_gui(window_visible);
+        if let Some(updater) = &self.updater {
+            updater.tick(self.online.load(Ordering::Acquire));
+        }
+    }
+
     pub fn tick(&self) {
-        self.service.tick();
+        self.tick_gui(self.ui().is_some_and(|window| window.window().is_visible()));
     }
 
     /// Handles the window's close button. Returns `true` when the window should
@@ -283,6 +343,10 @@ impl Backend {
     /// has been sent, and the sink then quits the loop.
     pub fn quit(&self) {
         self.webview_cancel.store(true, Ordering::Release);
+        self.cancel_reader();
+        if let Some(updater) = &self.updater {
+            updater.cancel_for_shutdown();
+        }
         self.service.execute(Command::Shutdown);
     }
 
@@ -290,9 +354,13 @@ impl Backend {
     /// profile to be cleaned up before the process terminates.
     pub fn finish_webview(&self) {
         self.webview_cancel.store(true, Ordering::Release);
-        let worker = self.webview_worker.lock().unwrap().take();
-        if let Some(worker) = worker {
+        self.cancel_reader();
+        let workers = std::mem::take(&mut *self.webview_workers.lock().unwrap());
+        for worker in workers {
             let _ = worker.join();
+        }
+        if let Some(updater) = &self.updater {
+            updater.finish();
         }
     }
 
@@ -316,92 +384,7 @@ impl Backend {
         }
     }
 
-    fn start_import(&self, source: ImportSource) {
-        if self.webview_cancel.load(Ordering::Acquire)
-            || self.import_busy.swap(true, Ordering::AcqRel)
-        {
-            return;
-        }
-        if let Some(window) = self.ui() {
-            window.set_self_service_busy(true);
-        }
-        if matches!(source, ImportSource::Browser) {
-            self.notify("请登录自助服务平台，再点击「信息」自动导入。");
-        }
-        let backend = self.clone();
-        let worker = std::thread::spawn(move || {
-            let result = match source {
-                ImportSource::Browser => crate::self_service_webview::fetch_via_webview(
-                    SELF_SERVICE_INFO_URL,
-                    &backend.webview_cancel,
-                ),
-                ImportSource::Clipboard => platform::paste().map(Some),
-                ImportSource::File => platform::pick_self_service_file()
-                    .map(|data| data.map(|bytes| drcom_core::self_service::decode_bytes(&bytes))),
-            };
-            if backend.webview_cancel.load(Ordering::Acquire) {
-                return;
-            }
-            let _ = slint::invoke_from_event_loop(move || {
-                backend.import_busy.store(false, Ordering::Release);
-                if let Some(window) = backend.ui() {
-                    window.set_self_service_busy(false);
-                }
-                if backend.webview_cancel.load(Ordering::Acquire) {
-                    return;
-                }
-                match result {
-                    Ok(Some(raw_text)) => backend.import_self_service(raw_text),
-                    Ok(None) => backend.notify("已取消导入"),
-                    Err(error) => {
-                        let message = match source {
-                            ImportSource::Browser => format!(
-                                "自助导入失败：{error}。可改用「剪贴板导入」或「文件导入」。"
-                            ),
-                            ImportSource::Clipboard => format!("读取剪贴板失败：{error}"),
-                            ImportSource::File => format!("读取文件失败：{error}"),
-                        };
-                        event_log::record(&message);
-                        backend.notify(&message);
-                    }
-                }
-            });
-        });
-        // A native file picker may stay open indefinitely. Only the browser
-        // owns temporary profile data and participates in shutdown.
-        if matches!(source, ImportSource::Browser) {
-            set_mutex(&self.webview_worker, Some(worker));
-        }
-    }
-
-    fn import_self_service(&self, raw_text: String) {
-        self.execute_with_feedback(Command::ImportSelfService {
-            raw_text,
-            open_editor: true,
-        });
-    }
-
-    fn execute_with_feedback(&self, command: Command) {
-        let (CommandOutcome::Snapshot(snapshot), feedback) =
-            self.service.execute_with_feedback(command)
-        else {
-            return;
-        };
-        if let Some(window) = self.ui() {
-            apply_feedback(&window, &snapshot, feedback);
-        } else if let CommandFeedback::Error(message)
-        | CommandFeedback::SelfServiceImported {
-            save_error: Some(message),
-            ..
-        } = feedback
-        {
-            self.notify(&message);
-        }
-    }
-
-    /// Wires the window callbacks to service commands. Every callback runs on the
-    /// Slint thread, which is the thread `Service::execute` is called on, as in
-    /// the old in-process glue.
+    /// Wires the window callbacks to service commands.
     fn attach_callbacks(&self, window: &AppWindow) {
         let connect = self.clone();
         window.on_connect_requested(move |username, password, auto_reconnect| {
@@ -409,11 +392,13 @@ impl Backend {
             if let Some(window) = connect.ui() {
                 window.set_arrears_dialog_visible(false);
             }
-            connect.service.execute(Command::Login {
+            let command = Command::Login {
                 username: username.to_string(),
                 password: password.to_string(),
                 auto_reconnect,
-            });
+            };
+            let service = connect.service.clone();
+            std::thread::spawn(move || service.execute(command));
         });
 
         let disconnect = self.clone();
@@ -426,15 +411,20 @@ impl Backend {
 
         let refresh = self.clone();
         window.on_refresh_requested(move || {
-            if let CommandOutcome::Snapshot(snapshot) =
-                refresh.service.execute(Command::RefreshAdapter)
-            {
-                refresh.notify(if snapshot.adapter.available {
-                    "已刷新网络信息"
-                } else {
-                    &snapshot.connection.detail
-                });
-            }
+            let refresh = refresh.clone();
+            std::thread::spawn(move || {
+                if let CommandOutcome::Snapshot(snapshot) =
+                    refresh.service.execute(Command::RefreshAdapter)
+                {
+                    let _ = slint::invoke_from_event_loop(move || {
+                        refresh.notify(if snapshot.adapter.available {
+                            "已刷新网络信息"
+                        } else {
+                            &snapshot.connection.detail
+                        })
+                    });
+                }
+            });
         });
 
         let probe = self.clone();
@@ -446,16 +436,25 @@ impl Backend {
 
         let network = self.clone();
         window.on_network_settings_requested(move || {
-            if drcom_core::static_ipv4::is_supported() {
-                if let CommandOutcome::Snapshot(snapshot) =
-                    network.service.execute(Command::OpenNetworkEditor)
-                    && !snapshot.network_editor.visible
+            let network = network.clone();
+            std::thread::spawn(move || {
+                if drcom_core::static_ipv4::is_supported() {
+                    if let CommandOutcome::Snapshot(snapshot) =
+                        network.service.execute(Command::OpenNetworkEditor)
+                        && !snapshot.network_editor.visible
+                    {
+                        let _ = slint::invoke_from_event_loop(move || {
+                            network.notify(network_error(&snapshot, &snapshot.connection.detail))
+                        });
+                    }
+                } else if !network.service.is_isolated()
+                    && let Err(error) = platform::open_network_settings()
                 {
-                    network.notify(network_error(&snapshot, &snapshot.connection.detail));
+                    let _ = slint::invoke_from_event_loop(move || {
+                        network.notify(&format!("无法打开网络设置：{error}"))
+                    });
                 }
-            } else if let Err(error) = platform::open_network_settings() {
-                network.notify(&format!("无法打开网络设置：{error}"));
-            }
+            });
         });
 
         let close_editor = self.clone();
@@ -473,134 +472,14 @@ impl Backend {
 
         let system = self.clone();
         window.on_system_network_requested(move || {
-            if let Err(error) = platform::open_network_settings() {
+            if !system.service.is_isolated()
+                && let Err(error) = platform::open_network_settings()
+            {
                 system.notify(&format!("无法打开网络设置：{error}"));
             }
         });
 
-        let apply = self.clone();
-        window.on_apply_network_requested(move |ip, mask, gateway, dns| {
-            if let CommandOutcome::Snapshot(snapshot) =
-                apply.service.execute(Command::ApplyNetwork {
-                    ip: ip.to_string(),
-                    mask: mask.to_string(),
-                    gateway: gateway.to_string(),
-                    dns: dns.to_string(),
-                })
-                && !snapshot.network_editor.busy
-            {
-                apply.notify(network_error(&snapshot, &snapshot.network_editor.message));
-            }
-        });
-
-        let save = self.clone();
-        window.on_save_requested(
-            move |username,
-                  password,
-                  auto_login,
-                  auto_reconnect,
-                  autostart,
-                  minimize_to_tray,
-                  open_portal_on_login,
-                  disable_ipv6| {
-                save.execute_with_feedback(Command::SaveSettings {
-                    username: username.to_string(),
-                    password: password.to_string(),
-                    auto_login,
-                    auto_reconnect,
-                    autostart,
-                    minimize_to_tray,
-                    open_portal_on_login,
-                    disable_ipv6,
-                });
-            },
-        );
-
-        let clear = self.clone();
-        window.on_clear_password_requested(move || {
-            let Some(window) = clear.ui() else {
-                return;
-            };
-            clear.execute_with_feedback(Command::ClearSavedPassword {
-                username: window.get_username().trim().to_string(),
-                auto_reconnect: window.get_auto_reconnect(),
-                minimize_to_tray: window.get_minimize_to_tray(),
-                open_portal_on_login: window.get_open_portal_on_login(),
-                disable_ipv6: window.get_disable_ipv6(),
-            });
-        });
-
-        let copy = self.clone();
-        window.on_copy_requested(move || {
-            if let CommandOutcome::Text(report) = copy.service.execute(Command::DiagnosticsText) {
-                match platform::copy(&report) {
-                    Ok(()) => copy.notify("诊断已复制（不包含账号密码）"),
-                    Err(error) => copy.notify(&format!("复制失败：{error}")),
-                }
-            }
-        });
-
-        let export = self.clone();
-        window.on_export_requested(move || {
-            if let CommandOutcome::Text(report) = export.service.execute(Command::DiagnosticsText) {
-                match platform::export(&report) {
-                    Ok(path) => {
-                        event_log::record(&format!("导出诊断文件：{}", path.display()));
-                        export.notify(&format!("诊断已导出：{}", path.display()));
-                    }
-                    Err(error) => export.notify(&format!("导出诊断失败：{error}")),
-                }
-            }
-        });
-
-        let toggle = self.clone();
-        window.on_minimize_to_tray_toggled(move |enabled| {
-            toggle
-                .service
-                .execute(Command::SetMinimizeToTray { enabled });
-        });
-
-        let portal_toggle = self.clone();
-        window.on_open_portal_on_login_toggled(move |enabled| {
-            portal_toggle
-                .service
-                .execute(Command::SetOpenPortalOnLogin { enabled });
-            portal_toggle.notify(if enabled {
-                "下次登录成功时打开校园网之窗。保存设置后，下次启动也会沿用。"
-            } else {
-                "已关闭自动打开。保存设置后，下次启动也会沿用。"
-            });
-        });
-
-        let portal = self.clone();
-        window.on_open_portal_requested(move || {
-            if let Some(url) = portal.service.active_portal_url() {
-                open_portal(url, portal.ui.clone(), portal.pending_results.clone());
-            } else {
-                portal.notify("请先连接校园网");
-            }
-        });
-
-        let ipv6_toggle = self.clone();
-        window.on_disable_ipv6_toggled(move |enabled| {
-            if let CommandOutcome::Snapshot(snapshot) = ipv6_toggle
-                .service
-                .execute(Command::SetDisableIpv6 { enabled })
-                && let Some(window) = ipv6_toggle.ui()
-            {
-                apply_snapshot(&window, &snapshot);
-                if !snapshot.settings.ipv6_busy && snapshot.settings.disable_ipv6 != enabled {
-                    notify(
-                        &window,
-                        if snapshot.network_editor.busy {
-                            "请等待 IPv4 设置完成"
-                        } else {
-                            &snapshot.connection.detail
-                        },
-                    );
-                }
-            }
-        });
+        self.attach_actions(window);
 
         let pay = self.clone();
         window.on_open_pay_url_requested(move || {
@@ -613,7 +492,9 @@ impl Backend {
                 .filter(|url| !url.is_empty())
                 .unwrap_or_else(|| PAY_URL.to_string());
             pay.clear_pending_arrears();
-            if let Err(error) = platform::open_url(&url) {
+            if !pay.service.is_isolated()
+                && let Err(error) = platform::open_url(&url)
+            {
                 pay.notify(&format!("无法打开缴费页面：{error}"));
             }
         });
@@ -626,6 +507,16 @@ impl Backend {
             }
         });
     }
+}
+
+fn update_online(snapshot: &Snapshot) -> bool {
+    let probe = &snapshot.probe;
+    snapshot.connection.online
+        || ((probe.ipv4_state == 1 || probe.ipv6_state == 1)
+            && probe
+                .checked_at
+                .as_ref()
+                .is_some_and(|v| !v.contains("已过期")))
 }
 
 fn connection_phase_id(phase: ConnectionPhase) -> i32 {
@@ -747,8 +638,7 @@ fn apply_feedback(window: &AppWindow, snapshot: &Snapshot, feedback: CommandFeed
         CommandFeedback::PasswordCleared => {
             // Passwords are never in snapshots. Clear the draft only after
             // the credential store confirms that the operation succeeded.
-            window.set_password("".into());
-            window.set_auto_login(false);
+            clear_account_draft(window);
             window.set_failure_details_expanded(false);
             if let Some(message) = &snapshot.settings.config_status {
                 notify(window, message);
@@ -804,9 +694,18 @@ fn sync_session_username(window: &AppWindow, online: bool, read: impl FnOnce() -
 }
 
 fn apply_fill_username(window: &AppWindow, username: &str) {
+    if window.get_username().trim() != username.trim() {
+        clear_account_draft(window);
+    }
     set_str_if_changed(window.get_username(), username, |value| {
         window.set_username(value);
     });
+}
+
+fn clear_account_draft(window: &AppWindow) {
+    window.set_password("".into());
+    window.set_auto_login(false);
+    window.set_use_saved(false);
 }
 
 fn apply_arrears_dialog(window: &AppWindow, message: &str, pay_url: &str) {
@@ -851,6 +750,7 @@ fn set_i32_if_changed(current: i32, next: i32, apply: impl FnOnce(i32)) {
 /// display state, diffed against current Slint properties to avoid redundant
 /// invalidations on 1-second ticks.
 fn apply_snapshot(window: &AppWindow, snapshot: &Snapshot) {
+    apply_details(window, snapshot);
     let connection = &snapshot.connection;
     set_i32_if_changed(
         window.get_connection_phase(),
@@ -1226,9 +1126,9 @@ mod tests {
                 std::thread::yield_now();
             }
         });
-        set_mutex(&backend.webview_worker, Some(worker));
+        backend.webview_workers.lock().unwrap().push(worker);
         backend.finish_webview();
-        assert!(backend.webview_worker.lock().unwrap().is_none());
+        assert!(backend.webview_workers.lock().unwrap().is_empty());
     }
 
     #[test]
@@ -1330,7 +1230,9 @@ mod tests {
         let backend = Backend::new(None, Service::new(ServiceOptions::for_test()));
         let window = AppWindow::new().unwrap();
         backend.bind(&window);
-        backend.import_self_service(String::new());
+        let task_id = backend.service.begin_import("test").unwrap();
+        let (_, feedback) = backend.service.preview_import(task_id, String::new());
+        apply_feedback(&window, &backend.service.snapshot(), feedback);
         let mut snapshot = backend.service.snapshot();
         assert!(!snapshot.connection.detail.is_empty());
         assert_eq!(window.get_notice().as_str(), snapshot.connection.detail);
@@ -1496,16 +1398,20 @@ mod tests {
     }
 
     #[test]
-    fn fill_username_updates_username_without_touching_password() {
+    fn fill_username_keeps_same_account_secret_but_discards_it_on_switch() {
         i_slint_backend_testing::init_no_event_loop();
         let window = AppWindow::new().expect("headless Slint component");
         window.set_username("old-user".into());
         window.set_password("existing-secret".into());
 
-        apply_fill_username(&window, "synthetic-user");
-
-        assert_eq!(window.get_username().as_str(), "synthetic-user");
+        window.set_auto_login(true);
+        apply_fill_username(&window, " old-user ");
         assert_eq!(window.get_password().as_str(), "existing-secret");
+        assert!(window.get_auto_login());
+        apply_fill_username(&window, "synthetic-user");
+        assert_eq!(window.get_username().as_str(), "synthetic-user");
+        assert!(window.get_password().is_empty());
+        assert!(!window.get_auto_login());
     }
 
     #[test]
@@ -1525,5 +1431,56 @@ mod tests {
 
         window.invoke_quit_requested();
         assert!(backend.webview_cancel.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn edit_restore_and_reopen_do_not_mix_credential_owners() {
+        i_slint_backend_testing::init_no_event_loop();
+        let service = Service::new(ServiceOptions::for_test());
+        let (_, feedback) = service.execute_with_feedback(Command::SaveAccount {
+            username: "studentA".into(),
+            password: "abc123".into(),
+        });
+        assert_eq!(feedback, CommandFeedback::SettingsSaved);
+        let b = Backend::new(None, service);
+        let w = AppWindow::new().unwrap();
+        b.bind(&w);
+        assert!(w.get_use_saved());
+        w.set_username(" studentA ".into());
+        w.invoke_username_edited();
+        assert_eq!(w.get_password(), "abc123");
+        w.set_username("studenta".into());
+        w.invoke_username_edited();
+        assert!(w.get_password().is_empty());
+        assert!(!w.get_use_saved());
+        w.set_password("draft".into());
+        b.unbind();
+        let next = AppWindow::new().unwrap();
+        b.bind(&next);
+        assert_eq!(next.get_username(), "studenta");
+        assert_eq!(next.get_password(), "draft");
+        next.invoke_cancel_switch();
+        assert_eq!(next.get_username(), "studentA");
+        assert_eq!(next.get_password(), "abc123");
+    }
+
+    #[test]
+    fn cancel_privacy_and_network_prompts_have_no_effect() {
+        i_slint_backend_testing::init_no_event_loop();
+        let b = Backend::new(None, Service::new(ServiceOptions::for_test()));
+        let w = AppWindow::new().unwrap();
+        b.bind(&w);
+        w.set_open_portal_on_login(true);
+        w.invoke_open_portal_on_login_toggled(true);
+        assert!(w.get_confirm_message().contains("HTTP"));
+        assert!(!w.get_open_portal_on_login());
+        w.invoke_cancel_action_requested();
+        assert!(!b.service.snapshot().settings.portal_consent);
+        w.invoke_restore_requested(1);
+        assert!(w.get_confirm_danger());
+        assert!(w.get_confirm_title().contains("DNS"));
+        w.invoke_cancel_action_requested();
+        assert!(w.get_confirm_title().is_empty());
+        assert!(!b.service.snapshot().network_editor.busy);
     }
 }

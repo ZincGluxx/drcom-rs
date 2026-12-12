@@ -19,8 +19,9 @@
 use std::fmt;
 use std::io;
 use std::net::{Ipv4Addr, SocketAddr, SocketAddrV4};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+#[cfg(test)]
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -63,6 +64,106 @@ pub enum SessionPhase {
     Online,
     KeepAlive,
     LoggedOut,
+}
+
+/// Cooperative cancellation and wake-up handle for a login or keep-alive
+/// worker. The old `Arc<AtomicBool>` API remains available through
+/// [`LoginSession::stop_handle`], while new callers can wake a worker
+/// immediately instead of waiting for a polling interval.
+#[derive(Clone)]
+pub struct SessionControl {
+    stop: Arc<AtomicBool>,
+    pending: Arc<(Mutex<bool>, Condvar)>,
+    poll_legacy: Arc<AtomicBool>,
+}
+
+impl SessionControl {
+    pub fn new() -> Self {
+        Self::from_stop(Arc::new(AtomicBool::new(false)))
+    }
+
+    /// Writers of this flag must also call wake(). Legacy callers using only
+    /// an atomic flag opt into polling via LoginSession::use_external_stop.
+    pub fn from_stop(stop: Arc<AtomicBool>) -> Self {
+        Self {
+            stop,
+            pending: Arc::new((Mutex::new(false), Condvar::new())),
+            poll_legacy: Arc::new(AtomicBool::new(false)),
+        }
+    }
+
+    pub fn stop(&self) {
+        self.stop.store(true, Ordering::Release);
+        self.wake();
+    }
+
+    pub fn is_stopped(&self) -> bool {
+        self.stop.load(Ordering::Acquire)
+    }
+
+    pub fn notify_network_change(&self) {
+        let (lock, condition) = &*self.pending;
+        *lock.lock().unwrap_or_else(|e| e.into_inner()) = true;
+        condition.notify_all();
+    }
+
+    fn take_network_change(&self) -> bool {
+        let mut pending = self.pending.0.lock().unwrap_or_else(|e| e.into_inner());
+        std::mem::take(&mut *pending)
+    }
+
+    /// Pair an externally changed retry gate with the waiter's mutex to avoid
+    /// losing notification between the last predicate check and sleeping.
+    pub fn wake(&self) {
+        let (lock, condition) = &*self.pending;
+        let _guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+        condition.notify_all();
+    }
+
+    fn wait(
+        &self,
+        duration: Duration,
+        allowed: Option<&AtomicBool>,
+        interrupt_on_change: bool,
+    ) -> bool {
+        let started = Instant::now();
+        let (lock, condition) = &*self.pending;
+        let mut pending = lock.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if self.is_stopped() || allowed.is_some_and(|flag| !flag.load(Ordering::Acquire)) {
+                return false;
+            }
+            let remaining = duration.saturating_sub(started.elapsed());
+            if remaining.is_zero() || (interrupt_on_change && *pending) {
+                return true;
+            }
+            let timeout = if self.poll_legacy.load(Ordering::Relaxed) {
+                remaining.min(SLEEP_STEP)
+            } else {
+                remaining
+            };
+            pending = condition
+                .wait_timeout(pending, timeout)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+    }
+
+    pub fn wait_for(&self, duration: Duration, allowed: Option<&AtomicBool>) -> bool {
+        self.wait(duration, allowed, false)
+    }
+
+    pub fn wait_retry(&self, duration: Duration, allowed: &AtomicBool) -> bool {
+        let ready = self.wait(duration, Some(allowed), true);
+        self.take_network_change();
+        ready && !self.is_stopped() && allowed.load(Ordering::Acquire)
+    }
+}
+
+impl Default for SessionControl {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 /// Progress reporting for a UI or CLI. Notes never contain the password.
@@ -336,7 +437,9 @@ pub struct LoginSession {
     keepalive_version: [u8; 2],
     server: Option<SocketAddrV4>,
     stop: Arc<AtomicBool>,
+    control: SessionControl,
     connected_since: Option<Instant>,
+    pinned_adapter: Option<(String, u64)>,
     selected_adapter: Option<crate::adapter::AdapterInfo>,
     failed_adapters: Vec<(String, Ipv4Addr)>,
 }
@@ -349,6 +452,7 @@ impl LoginSession {
             LoginRetry::new(config.servers.clone())?
         };
         let keepalive_version = config.keepalive_version;
+        let control = SessionControl::new();
         Ok(Self {
             config,
             retry,
@@ -359,8 +463,10 @@ impl LoginSession {
             cookie: [0; 16],
             keepalive_version,
             server: None,
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Arc::clone(&control.stop),
+            control,
             connected_since: None,
+            pinned_adapter: None,
             selected_adapter: None,
             failed_adapters: Vec::new(),
         })
@@ -373,6 +479,7 @@ impl LoginSession {
     /// Shared stop flag. Setting it makes the session leave its current wait
     /// within [`SLEEP_STEP`] and stop sending.
     pub fn stop_handle(&self) -> Arc<AtomicBool> {
+        self.control.poll_legacy.store(true, Ordering::Relaxed);
         Arc::clone(&self.stop)
     }
 
@@ -380,7 +487,50 @@ impl LoginSession {
     /// The flag is shared rather than replaced, so a caller that has already
     /// raised it stops the session immediately.
     pub fn use_external_stop(&mut self, handle: Arc<AtomicBool>) {
-        self.stop = handle;
+        self.stop = Arc::clone(&handle);
+        self.control = SessionControl::from_stop(handle);
+        self.control.poll_legacy.store(true, Ordering::Relaxed);
+    }
+
+    /// Installs the wakeable cancellation handle used by a service worker.
+    pub fn use_control(&mut self, control: SessionControl) {
+        self.stop = Arc::clone(&control.stop);
+        self.control = control;
+    }
+
+    pub fn control(&self) -> SessionControl {
+        self.control.clone()
+    }
+
+    pub fn notify_network_change(&self) {
+        self.control.notify_network_change();
+    }
+
+    /// Keep a manually selected interface's identity across DHCP leases and
+    /// hot-plug events. The reported MAC in the protocol may be overridden.
+    pub fn pin_adapter(&mut self, adapter: &crate::adapter::AdapterInfo) {
+        self.pinned_adapter = Some((adapter.stable_id.clone(), adapter.mac));
+    }
+
+    fn accepts_adapter(&self, adapter: &crate::adapter::AdapterInfo) -> bool {
+        self.pinned_adapter.as_ref().is_none_or(|(id, mac)| {
+            *mac == adapter.mac
+                && (id == &adapter.stable_id
+                    || (cfg!(windows) && id.eq_ignore_ascii_case(&adapter.stable_id)))
+        })
+    }
+
+    fn verify_adapter(&self) -> Result<(), SessionError> {
+        if !self.config.allow_loopback_server
+            && let Some(selected) = &self.selected_adapter
+            && (!self.accepts_adapter(selected)
+                || !crate::adapter::list()
+                    .iter()
+                    .any(|a| a.same_physical_adapter(selected) && a.ipv4 == selected.ipv4))
+        {
+            return Err(SessionError::Transport(io::ErrorKind::AddrNotAvailable));
+        }
+        Ok(())
     }
 
     pub fn session_cookie(&self) -> [u8; 16] {
@@ -392,7 +542,7 @@ impl LoginSession {
     }
 
     fn stopped(&self) -> bool {
-        self.stop.load(Ordering::Relaxed)
+        self.control.is_stopped()
     }
 
     fn open(&mut self) -> Result<(), SessionError> {
@@ -404,12 +554,21 @@ impl LoginSession {
                 self.config.interface_index,
             )?;
             transport.set_read_timeout(Some(self.config.request_timeout))?;
-            self.transport = Some(transport);
-            if let Some(index) = self.config.interface_index {
-                self.selected_adapter = crate::adapter::list()
+            if !self.config.allow_loopback_server && self.config.interface_index.is_some() {
+                let current = crate::adapter::list()
                     .into_iter()
-                    .find(|a| a.interface_index == index && a.ipv4 == self.config.local_ipv4);
+                    .find(|a| {
+                        Some(a.interface_index) == self.config.interface_index
+                            && a.ipv4 == self.config.local_ipv4
+                            && self.accepts_adapter(a)
+                    })
+                    .ok_or(SessionError::Transport(io::ErrorKind::AddrNotAvailable))?;
+                self.selected_adapter = Some(current);
             }
+            if self.pinned_adapter.is_some() && self.selected_adapter.is_none() {
+                return Err(SessionError::Transport(io::ErrorKind::AddrNotAvailable));
+            }
+            self.transport = Some(transport);
         }
         Ok(())
     }
@@ -482,15 +641,7 @@ impl LoginSession {
 
     /// Interruptible sleep. Returns `false` once the session has been stopped.
     fn sleep(&self, duration: Duration) -> bool {
-        let deadline = Instant::now() + duration;
-        while Instant::now() < deadline {
-            if self.stopped() {
-                return false;
-            }
-            let remaining = deadline.saturating_duration_since(Instant::now());
-            thread::sleep(remaining.min(SLEEP_STEP));
-        }
-        !self.stopped()
+        self.control.wait_for(duration, None)
     }
 
     fn reference_config(&self) -> ReferenceLoginConfig {
@@ -525,7 +676,11 @@ impl LoginSession {
                 .collect();
             return self.discover_adapter(candidates, events);
         }
+        let opening = self.transport.is_none();
         self.open()?;
+        if opening && let Some(card) = self.selected_adapter.clone() {
+            events(SessionEvent::AdapterSelected(card));
+        }
         let server_port = self.config.server_port;
         let timeout = self.config.request_timeout;
         // Borrow the socket field directly so the mutable borrows of `retry` and
@@ -534,14 +689,21 @@ impl LoginSession {
             .transport
             .as_ref()
             .ok_or(SessionError::Transport(io::ErrorKind::NotConnected))?;
-        let challenge = auth::connect_challenge_with(
-            transport,
+        let challenge = auth::run_challenge_retries(
             &mut self.retry,
-            server_port,
             &mut self.sequence,
-            CHALLENGE_CLIENT_OPTION,
-            timeout,
             || reference_login::challenge_nonce(unix_seconds()),
+            |server, sequence, nonce| {
+                auth::exchange_challenge_interruptible(
+                    transport,
+                    SocketAddrV4::new(server, server_port),
+                    sequence,
+                    nonce,
+                    CHALLENGE_CLIENT_OPTION,
+                    timeout,
+                    &self.stop,
+                )
+            },
         )
         .map_err(|error| match error {
             ChallengeConnectError::AllServersTimedOut => SessionError::NoResponse("挑战"),
@@ -550,6 +712,11 @@ impl LoginSession {
             }
             ChallengeConnectError::Exchange(ChallengeExchangeError::Rejected) => {
                 SessionError::Challenge("服务器拒绝了挑战请求")
+            }
+            ChallengeConnectError::Exchange(ChallengeExchangeError::Io(error))
+                if error.kind() == io::ErrorKind::Interrupted && self.stopped() =>
+            {
+                SessionError::Stopped
             }
             ChallengeConnectError::Exchange(ChallengeExchangeError::Io(error)) => {
                 SessionError::Transport(error.kind())
@@ -572,10 +739,8 @@ impl LoginSession {
         self.salt = challenge.challenge;
         self.first_digest = reference_login::first_digest(&self.salt, &self.config.password);
         events(SessionEvent::Note(format!(
-            "挑战已接受：salt={} 序号={} 来自 {}",
-            hex(&challenge.challenge),
-            self.sequence,
-            challenge.source
+            "挑战已接受：序号={} 来自 {}",
+            self.sequence, challenge.source
         )));
     }
 
@@ -588,6 +753,9 @@ impl LoginSession {
             return Err(SessionError::NoResponse("未检测到可用的物理网卡"));
         }
         for candidate in candidates {
+            if !self.accepts_adapter(&candidate) {
+                continue;
+            }
             if self.stopped() {
                 return Err(SessionError::Stopped);
             }
@@ -717,6 +885,7 @@ impl LoginSession {
             }
             events(SessionEvent::Phase(SessionPhase::Challenge));
             self.request_challenge(events)?;
+            self.verify_adapter()?;
             if self.stopped() {
                 return Err(SessionError::Stopped);
             }
@@ -765,10 +934,7 @@ impl LoginSession {
                             ))),
                         }
                     }
-                    events(SessionEvent::Note(format!(
-                        "认证成功，会话尾码 {}",
-                        hex(&success.session_cookie)
-                    )));
+                    events(SessionEvent::Note("认证成功".into()));
                     events(SessionEvent::Phase(SessionPhase::Online));
                     return Ok(());
                 }
@@ -989,8 +1155,24 @@ impl LoginSession {
                 tail: cycle_tail,
             });
 
-            if !self.sleep(self.config.keepalive_interval) {
+            let before = SystemTime::now();
+            let interval = self.config.keepalive_interval;
+            if !self.control.wait(interval, None, true) {
                 return Ok(());
+            }
+            let overslept = before
+                .elapsed()
+                .is_ok_and(|d| d > interval.saturating_add(Duration::from_secs(3)));
+            if self.control.take_network_change() || overslept {
+                events(SessionEvent::Note(
+                    "网络环境已变化，正在复核当前会话".into(),
+                ));
+                self.verify_adapter()?;
+                // The next primary keepalive validates the still-pinned session
+                // with its original cookie. Never race it with a second login.
+                if self.stopped() {
+                    return Ok(());
+                }
             }
         }
     }
@@ -1098,9 +1280,14 @@ impl LoginSession {
         }
         let applying = self.config.auth_route.applies();
         let mut notes: Vec<String> = Vec::new();
-        let outcome = route::install_for(
+        let outcome = route::install_for_interface(
             &self.config.servers,
             self.config.auth_route,
+            if self.config.auto_adapter {
+                None
+            } else {
+                self.config.interface_index
+            },
             |plan, action, result| {
                 let action = match action {
                     route::RouteAction::Add => "添加",
@@ -1131,6 +1318,8 @@ impl LoginSession {
                 .first()
                 .map(|(_, error)| *error)
                 .unwrap_or(RouteError::Refused(0));
+            // A later server can fail after earlier host routes were installed.
+            self.restore_auth_route(events, outcome.installed);
             return Err(SessionError::Route(error));
         }
         Ok(outcome.installed)
@@ -1223,6 +1412,58 @@ mod tests {
         0x10, 0x11, 0x12, 0x13, 0x14, 0x15, 0x16, 0x17, 0x18, 0x19, 0x1a, 0x1b, 0x1c, 0x1d, 0x1e,
         0x1f,
     ];
+
+    #[test]
+    fn session_control_wakes_cancellable_wait_without_polling() {
+        let control = SessionControl::new();
+        let worker = control.clone();
+        let started = std::time::Instant::now();
+        let handle = std::thread::spawn(move || worker.wait_for(Duration::from_secs(30), None));
+        std::thread::sleep(Duration::from_millis(20));
+        control.stop();
+        assert!(!handle.join().unwrap());
+        assert!(started.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn session_control_merges_network_change_wakeups() {
+        let control = SessionControl::new();
+        assert!(!control.take_network_change());
+        control.notify_network_change();
+        control.notify_network_change();
+        assert!(control.take_network_change());
+        assert!(!control.take_network_change());
+    }
+
+    #[test]
+    fn retries_wake_on_change_and_are_canceled_even_when_an_event_is_queued() {
+        let control = SessionControl::new();
+        let allowed = AtomicBool::new(true);
+        control.notify_network_change();
+        assert!(control.wait_retry(Duration::from_secs(20), &allowed));
+        assert!(!control.take_network_change());
+        control.notify_network_change();
+        allowed.store(false, Ordering::Release);
+        assert!(!control.wait_retry(Duration::from_secs(20), &allowed));
+        allowed.store(true, Ordering::Release);
+        control.stop();
+        assert!(!control.wait_retry(Duration::from_secs(20), &allowed));
+    }
+
+    #[test]
+    fn manual_pin_survives_replug_but_rejects_replacement_and_other_cards() {
+        let mut session = LoginSession::new(session_config(61440)).unwrap();
+        let mut adapter = fake_adapter(Ipv4Addr::new(192, 0, 2, 5), "en0");
+        session.pin_adapter(&adapter);
+        adapter.interface_index += 1;
+        adapter.ipv4 = Ipv4Addr::new(192, 0, 2, 6);
+        assert!(session.accepts_adapter(&adapter));
+        adapter.mac += 1;
+        assert!(!session.accepts_adapter(&adapter));
+        adapter.mac -= 1;
+        adapter.stable_id = "en1".into();
+        assert!(!session.accepts_adapter(&adapter));
+    }
 
     /// Loopback stand-in for the authentication server. `behaviour` decides how
     /// it answers so each test can drive one branch.

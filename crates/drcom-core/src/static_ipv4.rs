@@ -1,8 +1,5 @@
 //! Validated static IPv4 edits, executed only after the user presses Apply.
-//! Linux reuses origin/linux's NetworkManager argument-vector approach, selecting
-//! active profiles by UUID rather than ambiguous connection names. No shell/sudo.
-#[cfg(any(windows, test))]
-use base64::{Engine, engine::general_purpose::STANDARD};
+//! All writes use network_recovery, including calls through the by-name API.
 use std::net::Ipv4Addr;
 #[cfg(any(target_os = "macos", test))]
 pub(crate) mod macos;
@@ -28,10 +25,10 @@ pub fn unsupported_reason() -> Option<&'static str> {
 
 #[derive(Debug)]
 pub struct Configuration {
-    address: Ipv4Addr,
-    mask: Ipv4Addr,
-    gateway: Ipv4Addr,
-    dns: Option<Ipv4Addr>,
+    pub(crate) address: Ipv4Addr,
+    pub(crate) mask: Ipv4Addr,
+    pub(crate) gateway: Ipv4Addr,
+    pub(crate) dns: Option<Ipv4Addr>,
 }
 
 impl Configuration {
@@ -131,69 +128,15 @@ impl Configuration {
         Ok(config)
     }
 
-    #[cfg(any(windows, test))]
-    fn script(&self, adapter_name: &str) -> String {
-        let adapter = STANDARD.encode(adapter_name.as_bytes());
-        let mut script = format!(
-            r#"$ErrorActionPreference = 'Stop'
-$adapter = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{adapter}'))
-& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set address "name=$adapter" static {} {} {} 1
-if ($LASTEXITCODE -ne 0) {{ exit 10 }}"#,
-            self.address, self.mask, self.gateway
-        );
-        if let Some(dns) = self.dns {
-            script.push_str(&format!(r#"
-& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers "name=$adapter" static {dns} primary validate=no
-if ($LASTEXITCODE -ne 0) {{ exit 11 }}"#));
-        }
-        script.push_str("\nexit 0");
-        script
-    }
-
     /// Apply only in response to an explicit action, using the captured physical adapter.
     pub fn apply_to_adapter(&self, adapter: &crate::adapter::AdapterInfo) -> Result<(), String> {
-        #[cfg(target_os = "macos")]
-        return macos::apply(
-            macos::AdapterSelector::BsdDevice(&adapter.stable_id),
-            macos::Operation::Ipv4(self),
-        );
-        #[cfg(not(target_os = "macos"))]
-        self.apply(&adapter.friendly_name)
+        crate::network_recovery::apply_static(adapter, self)
     }
 
     /// Apply by name. Prefer `apply_to_adapter` when the physical adapter is available.
     pub fn apply(&self, adapter_name: &str) -> Result<(), String> {
-        if adapter_name.trim().is_empty() || adapter_name.chars().any(char::is_control) {
-            return Err("网卡名称无效，未修改任何 IPv4 设置".into());
-        }
-        #[cfg(windows)]
-        {
-            match crate::system::run_elevated_powershell(&self.script(adapter_name))? {
-                Some(0) => Ok(()),
-                Some(10) => Err("IPv4 地址设置失败，请检查地址和网卡状态".into()),
-                Some(11) => Err(
-                    "IPv4 地址已修改，但 DNS 设置失败；请重试或打开 Windows 网络设置检查".into(),
-                ),
-                _ => Err("网络设置未完成，管理员授权可能已取消".into()),
-            }
-        }
-        #[cfg(target_os = "linux")]
-        {
-            network_manager::apply(self, adapter_name)
-        }
-        #[cfg(target_os = "macos")]
-        {
-            macos::apply(
-                macos::AdapterSelector::HardwarePortOrBsdDevice(adapter_name),
-                macos::Operation::Ipv4(self),
-            )
-        }
-        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
-        {
-            Err(unsupported_reason()
-                .unwrap_or("当前平台不支持静态 IPv4 设置")
-                .into())
-        }
+        let card = crate::adapter::named_physical_adapter(adapter_name)?;
+        self.apply_to_adapter(&card)
     }
 }
 
@@ -234,24 +177,12 @@ mod tests {
         ] {
             let config = edit(value, original).unwrap();
             assert!(config.dns.is_none());
-            assert!(!config.script("Ethernet").contains("set dnsservers"));
         }
         assert!(edit("bad", "1.1.1.1").is_err());
-        assert!(
-            edit("8.8.8.8", "1.1.1.1")
-                .unwrap()
-                .script("Ethernet")
-                .contains("static 8.8.8.8 primary")
+        assert_eq!(
+            edit("8.8.8.8", "1.1.1.1").unwrap().dns,
+            Some(Ipv4Addr::new(8, 8, 8, 8))
         );
         assert!(Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "").is_err());
-    }
-
-    #[test]
-    fn adapter_names_cannot_inject_powershell() {
-        let config =
-            Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "1.1.1.1").unwrap();
-        let script = config.script("Ethernet'; exit 99; #");
-        assert!(!script.contains("exit 99"));
-        assert!(script.contains("static 10.0.0.8 255.255.255.0 10.0.0.1"));
     }
 }

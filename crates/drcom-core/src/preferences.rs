@@ -24,11 +24,7 @@ pub struct Preferences {
     pub password_cleared: bool,
     pub auto_login: bool,
     pub auto_reconnect: bool,
-    /// Mirrors the C# client's `MinimizeToTray`, which defaults to `true` and
-    /// governs both the close button and the hide-after-login behaviour: with it
-    /// on, closing hides the window and a successful login tucks the client away
-    /// after a few seconds; with it off, closing the window really exits and the
-    /// window stays put after logging in.
+    /// Close to the notification area, independently of post-login hiding.
     pub minimize_to_tray: bool,
     /// Open the campus portal notice URL in the system browser after login
     /// succeeds (`http://login.jlu.edu.cn/notice.php?id=<account>`).
@@ -43,6 +39,20 @@ pub struct Preferences {
     /// Registered MAC address imported from the campus self-service portal.
     #[serde(default)]
     pub registered_mac: Option<String>,
+    /// Account that owns imported balance and registered-MAC metadata.
+    /// `None` preserves v1 metadata whose account could not be established.
+    #[serde(default)]
+    pub profile_owner: Option<String>,
+    /// Local display timestamp of the last accepted profile import.
+    /// This is display metadata only and never contains credentials.
+    #[serde(default)]
+    pub imported_at: Option<String>,
+    /// Consent is separate from the legacy portal-on-login preference.
+    pub portal_consent: bool,
+    /// Missing on older clients, where both behaviors shared one option.
+    pub hide_after_login: Option<bool>,
+    pub theme: String,
+    pub adapter_id: Option<String>,
 }
 
 impl Default for Preferences {
@@ -58,6 +68,12 @@ impl Default for Preferences {
             disable_ipv6: false,
             balance: None,
             registered_mac: None,
+            profile_owner: None,
+            imported_at: None,
+            portal_consent: false,
+            hide_after_login: None,
+            theme: "auto".into(),
+            adapter_id: None,
         }
     }
 }
@@ -81,7 +97,7 @@ pub fn path() -> io::Result<PathBuf> {
 #[cfg(windows)]
 pub fn load(path: &Path) -> io::Result<Preferences> {
     match std::fs::read(path) {
-        Ok(bytes) => serde_json::from_slice(&crypt(&bytes, false)?).map_err(io::Error::other),
+        Ok(bytes) => decode_windows_preferences(&bytes).map(|(_, prefs)| prefs),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Preferences::default()),
         Err(error) => Err(error),
     }
@@ -100,16 +116,129 @@ static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(windows)]
 fn save_unlocked(path: &Path, prefs: &Preferences) -> io::Result<()> {
-    let bytes = crypt(&serde_json::to_vec(prefs).map_err(io::Error::other)?, true)?;
+    match std::fs::read(path) {
+        Ok(bytes) => {
+            if decode_windows_preferences(&bytes)?.0 == 1 {
+                backup_v1(path, &bytes)?;
+            }
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
+        Err(e) => return Err(e),
+    }
+    let mut value = serde_json::to_value(prefs).map_err(io::Error::other)?;
+    value["format_version"] = 2.into();
+    let bytes = crypt(&serde_json::to_vec(&value).map_err(io::Error::other)?, true)?;
     atomic_write(path, &bytes)
 }
 
-/// Background operations never own credentials or login preferences.
+#[cfg(windows)]
+fn decode_windows_preferences(bytes: &[u8]) -> io::Result<(u32, Preferences)> {
+    let value: serde_json::Value =
+        serde_json::from_slice(&crypt(bytes, false)?).map_err(io::Error::other)?;
+    let version = match value.get("format_version") {
+        None => 1,
+        Some(v) if v == 1 => 1,
+        Some(v) if v == 2 => 2,
+        _ => return Err(io::Error::other("不支持此版本的偏好文件")),
+    };
+    let prefs = serde_json::from_value(value).map_err(io::Error::other)?;
+    Ok((version, prefs))
+}
+
+/// Copy only a protected Windows blob or password-free Unix metadata. Defer
+/// migration to the first successful save so read-only starts never edit files.
+fn backup_v1(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let backup = path.with_extension("v1.bak");
+    if !backup.try_exists()? {
+        atomic_write(&backup, bytes)?;
+    }
+    Ok(())
+}
+
+/// Apply ordinary settings without opening, replacing or deleting a keyring entry.
 #[derive(Default)]
 pub struct MetadataUpdate {
     pub disable_ipv6: Option<bool>,
     pub balance: Option<BalanceRecord>,
     pub registered_mac: Option<String>,
+    /// Required on imports and reminders. Only an import supplies a timestamp.
+    pub profile_owner: Option<String>,
+    pub imported_at: Option<String>,
+    pub portal_consent: Option<bool>,
+    pub hide_after_login: Option<bool>,
+    pub theme: Option<String>,
+    pub adapter_id: Option<Option<String>>,
+    pub auto_login: Option<bool>,
+    pub auto_reconnect: Option<bool>,
+    pub minimize_to_tray: Option<bool>,
+    pub open_portal_on_login: Option<bool>,
+}
+
+impl MetadataUpdate {
+    /// Shared by DPAPI and Unix storage. Reject a delayed reminder before it
+    /// can overwrite a more recent import or change the owner.
+    fn apply(self, prefs: &mut Preferences) -> io::Result<()> {
+        if self.balance.is_some() || self.registered_mac.is_some() {
+            let owner = self.profile_owner.as_deref().unwrap_or_default().trim();
+            if owner.is_empty() {
+                return Err(io::Error::other("请先确认导入资料所属账号"));
+            }
+            if self.imported_at.is_none()
+                && (!prefs.owns_profile(owner)
+                    || !prefs
+                        .balance
+                        .as_ref()
+                        .zip(self.balance.as_ref())
+                        .is_some_and(|(old, new)| {
+                            (old.base_balance, old.recorded_year, old.recorded_month)
+                                == (new.base_balance, new.recorded_year, new.recorded_month)
+                        }))
+            {
+                return Err(io::Error::other("余额记录已更新，请重新同步"));
+            }
+            if !prefs.owns_profile(owner) {
+                prefs.clear_profile_metadata();
+            }
+            prefs.profile_owner = Some(owner.into());
+            if self.imported_at.is_some() && self.balance.is_some() {
+                prefs.imported_at = self.imported_at;
+            }
+            if self.balance.is_some() {
+                prefs.balance = self.balance;
+            }
+            if self.registered_mac.is_some() {
+                prefs.registered_mac = self.registered_mac;
+            }
+        }
+        if let Some(enabled) = self.disable_ipv6 {
+            prefs.disable_ipv6 = enabled;
+        }
+        if let Some(value) = self.hide_after_login {
+            prefs.hide_after_login = Some(value);
+        }
+        if let Some(value) = self.portal_consent {
+            prefs.portal_consent = value;
+        }
+        if let Some(value) = self.theme {
+            prefs.theme = value;
+        }
+        if let Some(value) = self.adapter_id {
+            prefs.adapter_id = value;
+        }
+        if let Some(value) = self.auto_login {
+            prefs.auto_login = value;
+        }
+        if let Some(value) = self.auto_reconnect {
+            prefs.auto_reconnect = value;
+        }
+        if let Some(value) = self.minimize_to_tray {
+            prefs.minimize_to_tray = value;
+        }
+        if let Some(value) = self.open_portal_on_login {
+            prefs.open_portal_on_login = value;
+        }
+        Ok(())
+    }
 }
 
 /// Merge only the fields supplied by an import, reminder or IPv6 operation.
@@ -122,15 +251,7 @@ pub fn update_metadata(path: &Path, update: MetadataUpdate) -> io::Result<()> {
             .lock()
             .map_err(|_| io::Error::other("配置存储锁不可用"))?;
         let mut prefs = load(path)?;
-        if let Some(enabled) = update.disable_ipv6 {
-            prefs.disable_ipv6 = enabled;
-        }
-        if update.balance.is_some() {
-            prefs.balance = update.balance;
-        }
-        if update.registered_mac.is_some() {
-            prefs.registered_mac = update.registered_mac;
-        }
+        update.apply(&mut prefs)?;
         save_unlocked(path, &prefs)
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
@@ -140,6 +261,24 @@ pub fn update_metadata(path: &Path, update: MetadataUpdate) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             "当前平台不支持安全凭据存储",
         ))
+    }
+}
+
+impl Preferences {
+    /// Returns true when metadata belongs to `account`. Comparison trims outer
+    /// whitespace and preserves case, matching account-switch semantics.
+    pub fn owns_profile(&self, account: &str) -> bool {
+        crate::self_service::metadata_owned_by(self.profile_owner.as_deref(), account)
+    }
+
+    /// Drops account-bound metadata while leaving credentials and ordinary
+    /// preferences untouched. Legacy unowned data is intentionally discarded
+    /// only after an explicit account switch.
+    pub fn clear_profile_metadata(&mut self) {
+        self.balance = None;
+        self.registered_mac = None;
+        self.profile_owner = None;
+        self.imported_at = None;
     }
 }
 
@@ -229,7 +368,7 @@ pub(crate) fn atomic_write(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(windows)]
-fn crypt(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
+pub(crate) fn crypt(bytes: &[u8], protect: bool) -> io::Result<Vec<u8>> {
     use windows_sys::Win32::{Foundation::LocalFree, Security::Cryptography::*};
     let input = CRYPT_INTEGER_BLOB {
         cbData: u32::try_from(bytes.len()).map_err(io::Error::other)?,
@@ -459,6 +598,7 @@ mod tests {
                 zero_reminded: false,
             }),
             registered_mac: Some("AA:BB:CC:DD:EE:FF".into()),
+            ..Default::default()
         };
         save(&path, &prefs).unwrap();
         assert!(load(&path).unwrap() == prefs);
@@ -479,6 +619,34 @@ mod tests {
         );
         save(&path, &Preferences::default()).unwrap();
         assert!(load(&path).unwrap() == Preferences::default());
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn first_write_keeps_dpapi_protected_v1_backup() {
+        let path = std::env::temp_dir().join(format!("drcom-v1-test-{}.dat", std::process::id()));
+        let legacy = crypt(br#"{"username":"old","password":"old-secret"}"#, true).unwrap();
+        atomic_write(&path, &legacy).unwrap();
+        update_metadata(
+            &path,
+            MetadataUpdate {
+                portal_consent: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let prefs = load(&path).unwrap();
+        assert_eq!(prefs.password, "old-secret");
+        assert!(prefs.portal_consent);
+        let backup = path.with_extension("v1.bak");
+        assert_eq!(std::fs::read(&backup).unwrap(), legacy);
+        assert_eq!(
+            decode_windows_preferences(&std::fs::read(&path).unwrap())
+                .unwrap()
+                .0,
+            2
+        );
+        std::fs::remove_file(backup).unwrap();
         std::fs::remove_file(path).unwrap();
     }
 

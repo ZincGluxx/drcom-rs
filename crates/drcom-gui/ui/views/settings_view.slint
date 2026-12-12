@@ -1,13 +1,30 @@
 import { Theme } from "../theme.slint";
-import { ActionButton, SwitchRow } from "../components/controls.slint";
+import { ComboBox } from "std-widgets.slint";
+import { ActionButton, SwitchRow, InputField } from "../components/controls.slint";
 import { Card, SectionHeader } from "../components/cards.slint";
 
 export component SettingsView inherits VerticalLayout {
     in property <bool> compact;
+    in property <bool> saving;
     in property <bool> session-active;
     in property <bool> tray-available: true;
-    in property <string> username;
-    in property <string> password;
+    in property <string> saved-account;
+    in property <string> revision;
+    in-out property <bool> hide-after-login;
+    in-out property <int> theme-index;
+    in-out property <int> adapter-index;
+    in property <[string]> adapter-names;
+    in-out property <bool> update-auto;
+    in-out property <bool> update-fallback;
+    in-out property <string> update-mirror;
+    in-out property <bool> update-dialog-visible;
+    in property <string> update-status;
+    in property <int> update-phase;
+    callback save-update-settings();
+    callback check-update();
+    callback save-appearance();
+    callback refresh-adapters();
+    callback save-preferences();
     in-out property <bool> auto-login;
     in-out property <bool> auto-reconnect;
     in-out property <bool> start-with-windows;
@@ -21,7 +38,6 @@ export component SettingsView inherits VerticalLayout {
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
     callback disable-ipv6-toggled(bool);
-    callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
     callback clear-password-requested();
     callback network-settings-requested();
     callback system-network-requested();
@@ -43,7 +59,7 @@ export component SettingsView inherits VerticalLayout {
                 height: root.compact ? 20px : 24px;
                 title: "登录与启动";
                 Text {
-                    text: root.session-active ? "下线后可保存" : "保存后下次启动沿用";
+                    text: root.saved-account == "" ? "设置自动保存" : root.saved-account;
                     color: Theme.muted-text;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -54,6 +70,7 @@ export component SettingsView inherits VerticalLayout {
                 row-height: root.compact ? 28px : 34px;
                 title: "自动登录";
                 checked <=> root.auto-login;
+                toggled(value) => { root.save-preferences(); }
                 enabled: !root.session-active;
             }
 
@@ -61,6 +78,7 @@ export component SettingsView inherits VerticalLayout {
                 row-height: root.compact ? 28px : 34px;
                 title: "自动重连";
                 checked <=> root.auto-reconnect;
+                toggled(value) => { root.save-preferences(); }
                 enabled: !root.session-active;
             }
 
@@ -68,6 +86,7 @@ export component SettingsView inherits VerticalLayout {
                 row-height: root.compact ? 28px : 34px;
                 title: "开机启动";
                 checked <=> root.start-with-windows;
+                toggled(value) => { root.save-preferences(); }
                 enabled: !root.session-active;
             }
 
@@ -75,7 +94,7 @@ export component SettingsView inherits VerticalLayout {
                 height: root.compact ? 16px : 20px;
                 spacing: 8px;
                 Text {
-                    text: "本次立即生效";
+                    text: "应用行为";
                     color: Theme.muted-text;
                     font-size: 12px;
                     vertical-alignment: center;
@@ -95,7 +114,7 @@ export component SettingsView inherits VerticalLayout {
                 row-height: root.compact ? 28px : 34px;
                 title: root.tray-available ? "关闭窗口时收起到托盘" : "关闭窗口后在后台运行";
                 checked <=> root.minimize-to-tray;
-                enabled: true;
+                enabled: !root.saving;
                 toggled(val) => {
                     root.minimize-to-tray-toggled(val);
                 }
@@ -105,7 +124,7 @@ export component SettingsView inherits VerticalLayout {
                 row-height: root.compact ? 28px : 34px;
                 title: "登录后打开校园网之窗";
                 checked <=> root.open-portal-on-login;
-                enabled: true;
+                enabled: !root.saving;
                 toggled(val) => {
                     root.open-portal-on-login-toggled(val);
                 }
@@ -156,6 +175,7 @@ export component SettingsView inherits VerticalLayout {
             spacing: 6px;
             // Keep Cancel in the original spot so a double click cannot confirm.
             clear := ActionButton {
+                enabled: !root.saving;
                 width: 76px;
                 height: 36px;
                 kind: "ghost";
@@ -180,6 +200,7 @@ export component SettingsView inherits VerticalLayout {
                 height: 36px;
                 kind: "danger";
                 text: "确认清除";
+                enabled: !root.saving;
                 clicked => {
                     root.confirm-clear = false;
                     clear.focus();
@@ -195,20 +216,13 @@ export component SettingsView inherits VerticalLayout {
                 text: "退出程序";
                 clicked => { root.quit-requested(); }
             }
-            if !root.confirm-clear : ActionButton {
+            if !root.confirm-clear : Text {
                 horizontal-stretch: 1;
-                height: 36px;
-                kind: "primary";
-                font-size: 13px;
-                text: "保存设置";
-                enabled: !root.session-active && !root.ipv6-busy;
-                clicked => {
-                    root.save-requested(
-                        root.username, root.password, root.auto-login, root.auto-reconnect,
-                        root.start-with-windows, root.minimize-to-tray,
-                        root.open-portal-on-login, root.disable-ipv6
-                    );
-                }
+                text: "偏好自动保存";
+                horizontal-alignment: right;
+                vertical-alignment: center;
+                color: Theme.muted-text;
+                font-size: 12px;
             }
         }
 
@@ -229,6 +243,88 @@ export component SettingsView inherits VerticalLayout {
                 color: Theme.muted-text;
                 font-size: 12px;
             }
+        }
+    }
+
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            SectionHeader { title: "外观与后台"; }
+            SwitchRow {
+                title: "登录成功后自动隐藏";
+                enabled: !root.saving;
+                checked <=> root.hide-after-login;
+                toggled(value) => { root.save-appearance(); }
+            }
+            HorizontalLayout {
+                spacing: 12px;
+                Text { text: "配色"; vertical-alignment: center; color: Theme.body-text; }
+                ComboBox {
+                    horizontal-stretch: 1;
+                    enabled: !root.saving;
+                    model: ["跟随系统", "浅色", "深色"];
+                    current-index <=> root.theme-index;
+                    selected(v) => { root.save-appearance(); }
+                }
+            }
+            SectionHeader {
+                title: "认证网卡";
+                ActionButton { width: 80px; height: 30px; kind: "ghost"; text: "刷新列表"; clicked => {root.refresh-adapters();} }
+            }
+            ComboBox {
+                model: root.adapter-names;
+                current-index <=> root.adapter-index;
+                enabled: !root.session-active && !root.ipv6-busy;
+                selected(v) => { root.save-appearance(); }
+            }
+        }
+    }
+
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 6px;
+            SectionHeader {
+                title: "软件更新";
+                ActionButton {
+                    width: 100px; height: 32px; text: "立即检查";
+                    enabled: root.update-phase != 1 && root.update-phase != 3;
+                    clicked => { root.check-update(); }
+                }
+            }
+            SwitchRow {
+                title: "自动检查稳定版本";
+                checked <=> root.update-auto;
+                toggled(v) => { root.save-update-settings(); }
+            }
+            SwitchRow {
+                title: "GitHub 连接失败后使用镜像";
+                checked <=> root.update-fallback;
+                toggled(v) => { root.save-update-settings(); }
+            }
+            if root.update-fallback : InputField {
+                label: "自定义 HTTPS 镜像前缀";
+                text <=> root.update-mirror;
+                placeholder-text: "留空仅使用 GitHub";
+                trailing-text: "保存";
+                trailing-clicked => { root.save-update-settings(); }
+                accepted => { root.save-update-settings(); }
+            }
+            Text { text: root.update-status; color: root.update-phase == 5 ? Theme.danger-text : Theme.muted-text; wrap: char-wrap; }
+            if root.update-phase >= 2 : ActionButton {
+                text: root.update-phase == 3 ? "查看下载进度" : "查看更新详情";
+                clicked => { root.update-dialog-visible = true; }
+            }
+        }
+    }
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 4px;
+            SectionHeader { title: "关于"; }
+            Text { text: "DrCom 校园网助手  v" + root.app-version; color: Theme.heading-text; }
+            Text { text: root.revision; color: Theme.muted-text; font-size: 12px; }
         }
     }
 }

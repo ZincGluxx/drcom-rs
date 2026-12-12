@@ -1,0 +1,703 @@
+{
+  "mode": "windows-hidden-desktop-visible-isolated",
+  "time_utc": "2026-12-12T05:21:09.348103+00:00",
+  "sha256": "70a104c597613df84317e271a8431f287258817a1fd8f1aeabc894186a1bcd91",
+  "duration_seconds": 60,
+  "sample_interval_seconds": 1,
+  "p95": "nearest rank",
+  "definition": "One DRCOM_GUI_ISOLATED=1 process on a newly created non-input desktop. Each sample verifies the same PID owns a visible, enabled, non-minimized >=200x200 client window and that WM_NULL is dispatched within 1 second.",
+  "network_or_credentials": "ServiceOptions::for_test, no login, no startup probe, no watcher",
+  "measured_duration_seconds": 60.06427,
+  "samples": [
+    {
+      "private_bytes": 4907008,
+      "working_set": 23101440,
+      "handles": 255,
+      "threads": 12,
+      "gdi": 43,
+      "user": 55,
+      "sample": 1,
+      "elapsed_seconds": 0.053485
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29728768,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 2,
+      "elapsed_seconds": 1.054721
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29728768,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 3,
+      "elapsed_seconds": 2.054081
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29728768,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 4,
+      "elapsed_seconds": 3.052078
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29728768,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 5,
+      "elapsed_seconds": 4.054308
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29728768,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 6,
+      "elapsed_seconds": 5.051617
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 7,
+      "elapsed_seconds": 6.052243
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 8,
+      "elapsed_seconds": 7.053623
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 9,
+      "elapsed_seconds": 8.056728
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 10,
+      "elapsed_seconds": 9.053727
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 11,
+      "elapsed_seconds": 10.053089
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 12,
+      "elapsed_seconds": 11.054668
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 13,
+      "elapsed_seconds": 12.054884
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 14,
+      "elapsed_seconds": 13.0526
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 15,
+      "elapsed_seconds": 14.055077
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 16,
+      "elapsed_seconds": 15.055436
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 17,
+      "elapsed_seconds": 16.053237
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 18,
+      "elapsed_seconds": 17.052307
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 19,
+      "elapsed_seconds": 18.055308
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 20,
+      "elapsed_seconds": 19.052544
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 21,
+      "elapsed_seconds": 20.054394
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 22,
+      "elapsed_seconds": 21.055356
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 23,
+      "elapsed_seconds": 22.054591
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 24,
+      "elapsed_seconds": 23.052348
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 25,
+      "elapsed_seconds": 24.0537
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 26,
+      "elapsed_seconds": 25.051784
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 27,
+      "elapsed_seconds": 26.053663
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 28,
+      "elapsed_seconds": 27.056846
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 29,
+      "elapsed_seconds": 28.056046
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 30,
+      "elapsed_seconds": 29.058546
+    },
+    {
+      "private_bytes": 6983680,
+      "working_set": 29818880,
+      "handles": 355,
+      "threads": 20,
+      "gdi": 52,
+      "user": 56,
+      "sample": 31,
+      "elapsed_seconds": 30.050904
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 32,
+      "elapsed_seconds": 31.052371
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 33,
+      "elapsed_seconds": 32.056398
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 34,
+      "elapsed_seconds": 33.051999
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 35,
+      "elapsed_seconds": 34.051891
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 36,
+      "elapsed_seconds": 35.055105
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 37,
+      "elapsed_seconds": 36.054005
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 38,
+      "elapsed_seconds": 37.053449
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 39,
+      "elapsed_seconds": 38.061849
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 40,
+      "elapsed_seconds": 39.054481
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 41,
+      "elapsed_seconds": 40.05381
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 42,
+      "elapsed_seconds": 41.051779
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 43,
+      "elapsed_seconds": 42.057284
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 44,
+      "elapsed_seconds": 43.055756
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 45,
+      "elapsed_seconds": 44.056285
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 46,
+      "elapsed_seconds": 45.053511
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 47,
+      "elapsed_seconds": 46.050327
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 48,
+      "elapsed_seconds": 47.051011
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 49,
+      "elapsed_seconds": 48.049399
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 50,
+      "elapsed_seconds": 49.051572
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 51,
+      "elapsed_seconds": 50.052378
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 52,
+      "elapsed_seconds": 51.050661
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 53,
+      "elapsed_seconds": 52.058476
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 54,
+      "elapsed_seconds": 53.049429
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 55,
+      "elapsed_seconds": 54.051547
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 56,
+      "elapsed_seconds": 55.054923
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 57,
+      "elapsed_seconds": 56.058148
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 58,
+      "elapsed_seconds": 57.062588
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 59,
+      "elapsed_seconds": 58.054391
+    },
+    {
+      "private_bytes": 6955008,
+      "working_set": 29810688,
+      "handles": 346,
+      "threads": 19,
+      "gdi": 52,
+      "user": 55,
+      "sample": 60,
+      "elapsed_seconds": 59.057495
+    },
+    {
+      "private_bytes": 6860800,
+      "working_set": 29765632,
+      "handles": 344,
+      "threads": 16,
+      "gdi": 52,
+      "user": 55,
+      "sample": 61,
+      "elapsed_seconds": 60.064261
+    }
+  ],
+  "statistics": {
+    "private_bytes": {
+      "count": 61,
+      "minimum": 4907008.0,
+      "median": 6955008.0,
+      "p95": 6983680.0,
+      "maximum": 6983680.0,
+      "first": 4907008.0,
+      "last": 6860800.0,
+      "first_10_median": 6983680.0,
+      "last_10_median": 6955008.0
+    },
+    "working_set": {
+      "count": 61,
+      "minimum": 23101440.0,
+      "median": 29810688.0,
+      "p95": 29818880.0,
+      "maximum": 29818880.0,
+      "first": 23101440.0,
+      "last": 29765632.0,
+      "first_10_median": 29728768.0,
+      "last_10_median": 29810688.0
+    },
+    "threads": {
+      "count": 61,
+      "minimum": 12.0,
+      "median": 19.0,
+      "p95": 20.0,
+      "maximum": 20.0,
+      "first": 12.0,
+      "last": 16.0,
+      "first_10_median": 20.0,
+      "last_10_median": 19.0
+    },
+    "handles": {
+      "count": 61,
+      "minimum": 255.0,
+      "median": 346.0,
+      "p95": 355.0,
+      "maximum": 355.0,
+      "first": 255.0,
+      "last": 344.0,
+      "first_10_median": 355.0,
+      "last_10_median": 346.0
+    },
+    "gdi": {
+      "count": 61,
+      "minimum": 43.0,
+      "median": 52.0,
+      "p95": 52.0,
+      "maximum": 52.0,
+      "first": 43.0,
+      "last": 52.0,
+      "first_10_median": 52.0,
+      "last_10_median": 52.0
+    },
+    "user": {
+      "count": 61,
+      "minimum": 55.0,
+      "median": 55.0,
+      "p95": 56.0,
+      "maximum": 56.0,
+      "first": 55.0,
+      "last": 55.0,
+      "first_10_median": 56.0,
+      "last_10_median": 55.0
+    }
+  },
+  "resource_baseline": {
+    "private_bytes": 4907008,
+    "working_set": 23101440,
+    "threads": 12,
+    "handles": 255
+  },
+  "resource_final": {
+    "private_bytes": 6860800,
+    "working_set": 29765632,
+    "threads": 16,
+    "handles": 344
+  }
+}

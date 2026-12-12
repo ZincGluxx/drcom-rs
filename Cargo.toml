@@ -4,6 +4,7 @@
 # 与所有前端（Slint GUI、CLI、常驻 daemon）分属独立 crate，见 crates/。
 #
 #   drcom-core      协议、认证会话、网卡/配置/凭据等无界面能力
+#   drcom-update    签名更新清单、下载与校验（仅 GUI 与 CLI）
 #   drcom-service   前端无关的应用层：状态快照 + 命令 + 通知（供任意前端复用）
 #   drcom-ipc       JSON-lines 前端协议（供非 Rust 前端 / 其他进程接入）
 #   drcom-daemon    无界面后端宿主进程（stdio / TCP 暴露 drcom-ipc）
@@ -14,7 +15,7 @@ resolver = "2"
 members = ["crates/*"]
 
 [workspace.package]
-version = "1.5.1"
+version = "1.6.0"
 edition = "2024"
 license = "AGPL-3.0-or-later"
 repository = "https://github.com/ZincGluxx/drcom-rs"

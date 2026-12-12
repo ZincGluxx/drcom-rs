@@ -1,0 +1,104 @@
+use super::*;
+use reqwest::{
+    blocking::{Client, Response},
+    redirect::Policy,
+};
+use url::Url;
+
+pub(super) enum Source {
+    Github,
+    Mirror(String),
+    #[cfg(test)]
+    Fixture(String),
+}
+impl Source {
+    pub(super) fn label(&self) -> String {
+        match self {
+            Self::Github => "GitHub 官方".into(),
+            Self::Mirror(prefix) => format!("镜像 {}", prefix.trim_start_matches("https://")),
+            #[cfg(test)]
+            Self::Fixture(prefix) => prefix.clone(),
+        }
+    }
+}
+
+pub(super) fn sources(settings: &Settings) -> Result<Vec<Source>> {
+    let mut available = vec![Source::Github];
+    let prefix = settings.mirror.trim().trim_end_matches('/');
+    if !prefix.is_empty() {
+        let url = Url::parse(prefix).map_err(|_| "镜像地址无效")?;
+        if !prefix
+            .strip_prefix("https://")
+            .is_some_and(|host| !host.contains('/'))
+            || url.scheme() != "https"
+            || url.host_str().is_none()
+            || url.query().is_some()
+            || url.fragment().is_some()
+            || url.path() != "/"
+            || !url.username().is_empty()
+            || url.password().is_some()
+            || prefix.contains(['@', '\\', '%'])
+            || prefix.chars().any(|c| c.is_whitespace() || c.is_control())
+        {
+            return Err("请输入不含账号、路径和访问令牌的 HTTPS 镜像地址".into());
+        }
+        if settings.mirrors_enabled {
+            available.push(Source::Mirror(url.origin().ascii_serialization()))
+        }
+    } else if !settings.mirror.is_empty() {
+        return Err("镜像地址无效".into());
+    }
+    Ok(available)
+}
+pub(super) fn check_cancel(cancel: &AtomicBool) -> Result<()> {
+    if cancel.load(std::sync::atomic::Ordering::Acquire) {
+        return Err("已取消更新操作".into());
+    }
+    Ok(())
+}
+pub(super) fn request(source: &Source, original: &str, timeout: Duration) -> Result<Response> {
+    let url = match source {
+        Source::Github => original.to_owned(),
+        Source::Mirror(prefix) => format!("{prefix}/{original}"),
+        #[cfg(test)]
+        Source::Fixture(prefix) => format!("{prefix}/{original}"),
+    };
+    #[cfg(not(test))]
+    let secure = true;
+    #[cfg(test)]
+    let secure = !matches!(source, Source::Fixture(_));
+    let client = Client::builder()
+        .https_only(secure)
+        .redirect(Policy::limited(6))
+        .referer(false)
+        .connect_timeout(Duration::from_secs(5))
+        .timeout(timeout)
+        .user_agent(concat!("DrCom-Campus/", env!("CARGO_PKG_VERSION")))
+        .build()
+        .map_err(|_| "无法初始化 HTTPS 客户端")?;
+    let mut req = client.get(url);
+    if original.ends_with("/update-v1.json") {
+        // Set a wall-clock limit across the entire manifest, including a
+        // slow trickle of body bytes that would evade per-read timeouts.
+        req = req.timeout(timeout);
+    }
+    let response = req.send().map_err(|e| {
+        if e.is_timeout() {
+            "连接超时"
+        } else {
+            "无法建立安全连接"
+        }
+    })?;
+    if !response.status().is_success() {
+        return Err(format!("HTTP {}", response.status().as_u16()));
+    }
+    if response
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v.to_ascii_lowercase().contains("html"))
+    {
+        return Err("更新源返回网页而非发布文件".into());
+    }
+    Ok(response)
+}

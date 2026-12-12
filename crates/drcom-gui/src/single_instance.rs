@@ -29,11 +29,14 @@ use std::{
         net::{UnixListener, UnixStream},
     },
     path::{Path, PathBuf},
-    sync::{
-        Arc, Mutex,
-        atomic::{AtomicBool, Ordering},
-    },
     time::Duration,
+};
+
+use std::sync::Mutex;
+#[cfg(windows)]
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
 };
 
 /// Name shared by every process of this binary. Prefixed `Local\` on Windows so
@@ -81,8 +84,7 @@ pub enum Launch {
     /// Another copy is already running. It has been asked to surface its
     /// window, so this process only has to exit.
     Duplicate,
-    /// Unix guard setup failed. Refuse to start a competing authentication session.
-    #[cfg(unix)]
+    /// Guard setup failed. Refuse to start a competing authentication session.
     Failed(std::io::Error),
 }
 
@@ -95,12 +97,7 @@ pub fn claim(name: &str) -> Launch {
     let event_name = wide(&format!("{name}-Activate"));
     let event = unsafe { CreateEventW(ptr::null(), 0, 0, event_name.as_ptr()) };
     if event.is_null() {
-        // Without the event the handover cannot work. Starting without a guard
-        // is the old behaviour; refusing to start would be worse.
-        return Launch::Primary(PrimaryInstance {
-            mutex: ptr::null_mut(),
-            event: ptr::null_mut(),
-        });
+        return Launch::Failed(std::io::Error::last_os_error());
     }
 
     // `CreateMutexW` reports "already existed" through the last-error slot, so
@@ -121,7 +118,18 @@ pub fn claim(name: &str) -> Launch {
         return Launch::Duplicate;
     }
 
-    Launch::Primary(PrimaryInstance { mutex, event })
+    if mutex.is_null() {
+        let error = std::io::Error::last_os_error();
+        unsafe {
+            CloseHandle(event);
+        }
+        return Launch::Failed(error);
+    }
+    Launch::Primary(PrimaryInstance {
+        mutex,
+        event: Event::new(event),
+        quit: Mutex::new(None),
+    })
 }
 
 /// Claims the session through a Unix domain socket. See the module docs.
@@ -273,27 +281,83 @@ fn is_our_socket(path: &Path) -> bool {
 #[cfg(windows)]
 pub struct PrimaryInstance {
     mutex: *mut c_void,
-    event: *mut c_void,
+    event: Event,
+    quit: Mutex<Option<Event>>,
+}
+
+#[cfg(windows)]
+struct Event {
+    handle: *mut c_void,
+    stop: Arc<AtomicBool>,
+    worker: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+#[cfg(windows)]
+impl Event {
+    fn new(handle: *mut c_void) -> Self {
+        Self {
+            handle,
+            stop: Arc::default(),
+            worker: Mutex::default(),
+        }
+    }
+
+    fn listen(&self, on_signal: impl Fn() + Send + 'static) {
+        let mut slot = self.worker.lock().unwrap();
+        if slot.is_some() {
+            return;
+        }
+        let handle = self.handle as usize;
+        let stop = Arc::clone(&self.stop);
+        // Drop signals the waiter and joins it before closing the handle.
+        *slot = Some(std::thread::spawn(move || {
+            while unsafe { WaitForSingleObject(handle as *mut c_void, INFINITE) } == 0 {
+                if stop.load(Ordering::Acquire) {
+                    return;
+                }
+                on_signal();
+            }
+        }));
+    }
+}
+
+#[cfg(windows)]
+impl Drop for Event {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        unsafe {
+            SetEvent(self.handle);
+        }
+        if let Some(worker) = self.worker.get_mut().unwrap().take() {
+            let _ = worker.join();
+        }
+        unsafe {
+            CloseHandle(self.handle);
+        }
+    }
 }
 
 #[cfg(windows)]
 impl PrimaryInstance {
-    /// Runs `on_activate` on a worker thread whenever another process starts.
-    /// The callback fires on that thread, so an event-loop hop is still needed.
     pub fn listen(&self, on_activate: impl Fn() + Send + 'static) {
-        if self.event.is_null() {
-            return;
+        self.event.listen(on_activate);
+    }
+
+    /// The installer resolves the exact running executable before opening this
+    /// per-process event. No command line, file path or executable is accepted.
+    pub fn listen_for_quit(&self, on_quit: impl Fn() + Send + 'static) -> std::io::Result<()> {
+        let name = wide(&format!(
+            r"Local\DrComCampus-Rust-Quit-{}",
+            std::process::id()
+        ));
+        let handle = unsafe { CreateEventW(ptr::null(), 0, 0, name.as_ptr()) };
+        if handle.is_null() {
+            return Err(std::io::Error::last_os_error());
         }
-        // The handle stays valid for the whole process (`PrimaryInstance` lives
-        // in `main` and the worker never outlives it), so passing it as an
-        // integer is sound as long as the worker only ever waits on it.
-        let event = self.event as usize;
-        std::thread::spawn(move || {
-            loop {
-                unsafe { WaitForSingleObject(event as *mut c_void, INFINITE) };
-                on_activate();
-            }
-        });
+        let event = Event::new(handle);
+        event.listen(on_quit);
+        *self.quit.lock().unwrap() = Some(event);
+        Ok(())
     }
 }
 
@@ -301,12 +365,7 @@ impl PrimaryInstance {
 impl Drop for PrimaryInstance {
     fn drop(&mut self) {
         unsafe {
-            if !self.mutex.is_null() {
-                CloseHandle(self.mutex);
-            }
-            if !self.event.is_null() {
-                CloseHandle(self.event);
-            }
+            CloseHandle(self.mutex);
         }
     }
 }
@@ -322,7 +381,7 @@ pub struct PrimaryInstance {
     listener: Mutex<Option<UnixListener>>,
     /// The socket file this instance created; removed on drop.
     socket: Option<PathBuf>,
-    stop: Arc<AtomicBool>,
+    stop: Mutex<Option<UnixStream>>,
     worker: Mutex<Option<std::thread::JoinHandle<()>>>,
 }
 
@@ -333,7 +392,7 @@ impl PrimaryInstance {
             _lock: lock,
             listener: Mutex::new(Some(listener)),
             socket: Some(socket),
-            stop: Arc::new(AtomicBool::new(false)),
+            stop: Mutex::new(None),
             worker: Mutex::new(None),
         }
     }
@@ -348,16 +407,36 @@ impl PrimaryInstance {
         let Some(listener) = slot.take() else {
             return;
         };
-        // A blocking `accept` would pin the worker forever and `Drop` could not
-        // stop it; poll instead so shutdown is bounded by the poll interval.
+        use std::os::fd::AsRawFd;
+        let Ok((stop, wake)) = UnixStream::pair() else {
+            return;
+        };
         if listener.set_nonblocking(true).is_err() {
             return;
         }
-        let stop = Arc::clone(&self.stop);
+        *self.stop.lock().unwrap() = Some(stop);
         let worker = std::thread::Builder::new()
             .name("drcom-single-instance".into())
             .spawn(move || {
-                while !stop.load(Ordering::SeqCst) {
+                let fd = |fd| libc::pollfd {
+                    fd,
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                let mut events = [fd(listener.as_raw_fd()), fd(wake.as_raw_fd())];
+                loop {
+                    // Closing stop wakes poll even if the socket path was removed.
+                    let rc = unsafe { libc::poll(events.as_mut_ptr(), 2, -1) };
+                    if rc < 0 {
+                        if std::io::Error::last_os_error().kind() == std::io::ErrorKind::Interrupted
+                        {
+                            continue;
+                        }
+                        return;
+                    }
+                    if events[1].revents != 0 || events[0].revents & libc::POLLIN == 0 {
+                        return;
+                    }
                     match listener.accept() {
                         Ok((mut stream, _address)) => {
                             // Reading the duplicate's byte avoids resetting the
@@ -368,9 +447,7 @@ impl PrimaryInstance {
                                 on_activate();
                             }
                         }
-                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
-                            std::thread::sleep(Duration::from_millis(20));
-                        }
+                        Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {}
                         Err(error) if error.kind() == std::io::ErrorKind::Interrupted => {}
                         Err(_) => break,
                     }
@@ -389,7 +466,7 @@ impl Drop for PrimaryInstance {
     fn drop(&mut self) {
         // Stop the poller first: once it has joined, nothing is accepting on the
         // socket any more and unlinking it cannot race with a new connection.
-        self.stop.store(true, Ordering::SeqCst);
+        drop(self.stop.get_mut().unwrap().take());
         if let Ok(mut worker) = self.worker.lock()
             && let Some(worker) = worker.take()
         {
@@ -456,6 +533,34 @@ mod tests {
             signalled.load(Ordering::SeqCst),
             "the duplicate never reached the running instance"
         );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn installer_quit_event_is_per_process_and_stops_waiting_on_drop() {
+        let Launch::Primary(primary) = claim(&test_name("install-quit")) else {
+            panic!("claim failed")
+        };
+        let (tx, rx) = std::sync::mpsc::channel();
+        primary
+            .listen_for_quit(move || {
+                let _ = tx.send(());
+            })
+            .unwrap();
+        let name = wide(&format!(
+            r"Local\DrComCampus-Rust-Quit-{}",
+            std::process::id()
+        ));
+        unsafe {
+            let signal = CreateEventW(ptr::null(), 0, 0, name.as_ptr());
+            assert!(!signal.is_null());
+            assert_eq!(GetLastError(), ERROR_ALREADY_EXISTS);
+            assert_ne!(SetEvent(signal), 0);
+            CloseHandle(signal);
+        }
+        rx.recv_timeout(Duration::from_secs(2)).unwrap();
+        drop(primary);
+        assert!(rx.recv_timeout(Duration::from_millis(100)).is_err());
     }
 
     #[cfg(unix)]

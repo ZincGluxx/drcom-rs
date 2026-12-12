@@ -140,6 +140,10 @@ pub fn existing_host_route(server: Ipv4Addr) -> Option<RoutePlan> {
 /// OS prefers plus that interface's default gateway.
 pub fn plan(server: Ipv4Addr) -> Result<RoutePlan, RouteError> {
     let interface_index = best_interface_index(server).ok_or(RouteError::NoInterface)?;
+    plan_on_interface(server, interface_index)
+}
+
+fn plan_on_interface(server: Ipv4Addr, interface_index: u32) -> Result<RoutePlan, RouteError> {
     let gateway = gateway_for_interface(interface_index).ok_or(RouteError::NoGateway)?;
     Ok(RoutePlan {
         server,
@@ -196,6 +200,17 @@ impl RouteOutcome {
 pub fn install_for(
     servers: &[Ipv4Addr],
     mode: RouteMode,
+    report: impl FnMut(RoutePlan, RouteAction, Result<(), RouteError>),
+) -> RouteOutcome {
+    install_for_interface(servers, mode, None, report)
+}
+
+/// A user-pinned adapter must never install authentication routes on a
+/// different interface just because a VPN changed the system default.
+pub(crate) fn install_for_interface(
+    servers: &[Ipv4Addr],
+    mode: RouteMode,
+    interface: Option<u32>,
     mut report: impl FnMut(RoutePlan, RouteAction, Result<(), RouteError>),
 ) -> RouteOutcome {
     let mut outcome = RouteOutcome::default();
@@ -203,18 +218,27 @@ pub fn install_for(
         return outcome;
     }
     for server in servers {
-        let plan = match plan(*server) {
+        let resolved = match interface {
+            Some(index) => plan_on_interface(*server, index),
+            None => plan(*server),
+        };
+        let plan = match resolved {
             Ok(plan) => plan,
             Err(error) => {
                 outcome.failed.push((*server, error));
                 continue;
             }
         };
-        if existing_host_route(*server).is_some() {
+        if let Some(existing) = existing_host_route(*server) {
+            if interface.is_some_and(|index| existing.interface_index != index) {
+                outcome.failed.push((*server, RouteError::NoInterface));
+                report(existing, RouteAction::Add, Err(RouteError::NoInterface));
+                continue;
+            }
             // Another component already owns this route; leaving it alone keeps
             // removal from tearing down state this process never created.
             outcome.already_present += 1;
-            report(plan, RouteAction::Add, Ok(()));
+            report(existing, RouteAction::Add, Ok(()));
             continue;
         }
         if !mode.applies() {
@@ -371,10 +395,12 @@ mod platform {
     /// `route.exe` fallback, built from the same argument vector the plan
     /// reports so the log line and the executed command cannot drift apart.
     fn route_exe(plan: &RoutePlan, action: RouteAction) -> Result<(), RouteError> {
-        let output = std::process::Command::new("route")
-            .args(plan.arguments(action))
-            .output()
-            .map_err(|_| RouteError::NoInterface)?;
+        let root = std::env::var_os("SystemRoot").ok_or(RouteError::Unsupported)?;
+        let output =
+            std::process::Command::new(std::path::PathBuf::from(root).join(r"System32\route.exe"))
+                .args(plan.arguments(action))
+                .output()
+                .map_err(|_| RouteError::NoInterface)?;
         if output.status.success() {
             return Ok(());
         }

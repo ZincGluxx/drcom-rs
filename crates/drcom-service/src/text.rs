@@ -86,6 +86,7 @@ pub(crate) fn initial_probe() -> ProbeView {
         ipv4_state: 0,
         ipv6_state: 0,
         detail: String::new(),
+        checked_at: None,
     }
 }
 
@@ -382,12 +383,19 @@ pub(crate) fn balance_view(
         return BalanceView::default();
     };
     let est = self_service::estimated_balance(rec, current_year, current_month);
-    let (status, display) = if est <= -20 {
-        (3, format!("预计欠费 {} 元", -est))
+    let (status, display) = if est < 0 {
+        (3, format!("预计欠费 {} 元", est.unsigned_abs()))
     } else if est <= 0 {
-        (2, format!("预计余额 {est} 元"))
+        (2, "预计余额不足".into())
     } else {
-        (1, format!("预计余额 {est} 元"))
+        (
+            1,
+            if (current_year, current_month) == (rec.recorded_year, rec.recorded_month) {
+                format!("最近同步余额 {est} 元")
+            } else {
+                format!("预计余额 {est} 元")
+            },
+        )
     };
     let note = format!(
         "记录于 {:04}-{:02}（{} 元），按每月 20 元估算（2 月/7 月免扣）",
@@ -399,6 +407,13 @@ pub(crate) fn balance_view(
         display,
         note,
         status,
+        account_bound: true,
+        source: if (current_year, current_month) == (rec.recorded_year, rec.recorded_month) {
+            "portal"
+        } else {
+            "estimate"
+        }
+        .into(),
     }
 }
 
@@ -412,7 +427,8 @@ pub(crate) fn balance_reminder_message(
             "当前校园网账户预计余额为 {estimated_yuan} 元（2 月、7 月免扣费），请及时前往自助服务平台充值。"
         )),
         BalanceReminder::EveryLoginArrears => Some(format!(
-            "当前校园网账户预计已欠费（约 {estimated_yuan} 元），请前往自助服务平台缴费。"
+            "当前校园网账户预计欠费 {} 元，请前往自助服务平台核对。",
+            estimated_yuan.unsigned_abs()
         )),
     }
 }
@@ -504,6 +520,7 @@ pub(crate) fn cleared_password_preferences(
         disable_ipv6,
         balance,
         registered_mac,
+        ..Default::default()
     }
 }
 
