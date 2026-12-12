@@ -116,33 +116,94 @@ static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 #[cfg(windows)]
 fn save_unlocked(path: &Path, prefs: &Preferences) -> io::Result<()> {
-    match std::fs::read(path) {
-        Ok(bytes) => {
-            if decode_windows_preferences(&bytes)?.0 == 1 {
-                backup_v1(path, &bytes)?;
-            }
-        }
-        Err(e) if e.kind() == io::ErrorKind::NotFound => (),
-        Err(e) => return Err(e),
+    if prefs.password_cleared && (!prefs.password.is_empty() || prefs.auto_login) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "清除密码时不能同时保存密码或开启自动登录",
+        ));
     }
+    let legacy = match std::fs::read(path) {
+        Ok(bytes) => (decode_windows_preferences(&bytes)?.0 == 1).then_some(bytes),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => None,
+        Err(e) => return Err(e),
+    };
     let mut value = serde_json::to_value(prefs).map_err(io::Error::other)?;
     value["format_version"] = 2.into();
     let bytes = crypt(&serde_json::to_vec(&value).map_err(io::Error::other)?, true)?;
+    if prefs.password_cleared {
+        // Commit the backup first. A failure must leave the primary intact and
+        // report an incomplete clear. Never roll a scrubbed backup back to a
+        // password-bearing copy, even if the primary replacement then fails.
+        clear_windows_backup(path, legacy.as_deref()).map_err(|error| {
+            io::Error::new(
+                error.kind(),
+                format!("无法清理旧版偏好备份：{}", error.kind()),
+            )
+        })?;
+    } else if let Some(legacy) = legacy {
+        backup_v1(path, &legacy)?;
+    }
     atomic_write(path, &bytes)
 }
 
 #[cfg(windows)]
-fn decode_windows_preferences(bytes: &[u8]) -> io::Result<(u32, Preferences)> {
+fn windows_document(bytes: &[u8]) -> io::Result<(u32, serde_json::Value)> {
     let value: serde_json::Value =
         serde_json::from_slice(&crypt(bytes, false)?).map_err(io::Error::other)?;
+    if !value.is_object() {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "偏好文件格式无效",
+        ));
+    }
     let version = match value.get("format_version") {
         None => 1,
         Some(v) if v == 1 => 1,
         Some(v) if v == 2 => 2,
         _ => return Err(io::Error::other("不支持此版本的偏好文件")),
     };
-    let prefs = serde_json::from_value(value).map_err(io::Error::other)?;
-    Ok((version, prefs))
+    Ok((version, value))
+}
+
+#[cfg(windows)]
+fn decode_windows_preferences(bytes: &[u8]) -> io::Result<(u32, Preferences)> {
+    let (version, value) = windows_document(bytes)?;
+    Ok((
+        version,
+        serde_json::from_value(value).map_err(io::Error::other)?,
+    ))
+}
+
+/// Keep the original migration snapshot, including any unrecognized metadata.
+/// On a first-write clear, never copy a credential-bearing v1 blob to disk.
+#[cfg(windows)]
+fn clear_windows_backup(path: &Path, legacy: Option<&[u8]>) -> io::Result<()> {
+    let backup = path.with_extension("v1.bak");
+    let mut document = match std::fs::read(&backup) {
+        Ok(bytes) => {
+            let (_, value) = windows_document(&bytes)?;
+            if value["password"] == ""
+                && value["password_cleared"] == true
+                && value["auto_login"] == false
+            {
+                return Ok(());
+            }
+            value
+        }
+        Err(e) if e.kind() == io::ErrorKind::NotFound => match legacy {
+            Some(bytes) => windows_document(bytes)?.1,
+            None => return Ok(()),
+        },
+        Err(e) => return Err(e),
+    };
+    document["password"] = "".into();
+    document["password_cleared"] = true.into();
+    document["auto_login"] = false.into();
+    let protected = crypt(
+        &serde_json::to_vec(&document).map_err(io::Error::other)?,
+        true,
+    )?;
+    atomic_write(&backup, &protected)
 }
 
 /// Copy only a protected Windows blob or password-free Unix metadata. Defer
@@ -648,6 +709,165 @@ mod tests {
         );
         std::fs::remove_file(backup).unwrap();
         std::fs::remove_file(path).unwrap();
+    }
+
+    struct LegacyFiles {
+        main: PathBuf,
+        backup: PathBuf,
+        legacy: serde_json::Value,
+    }
+
+    impl LegacyFiles {
+        fn new() -> Self {
+            use std::sync::atomic::{AtomicU64, Ordering};
+            static NEXT: AtomicU64 = AtomicU64::new(0);
+            let dir = std::env::temp_dir().join(format!(
+                "drcom-clear-v1-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            std::fs::create_dir(&dir).unwrap();
+            let main = dir.join("preferences.dat");
+            let backup = main.with_extension("v1.bak");
+            let legacy = serde_json::json!({
+                "username": "test-account",
+                "password": "test-legacy-password",
+                "auto_login": true,
+                "auto_reconnect": false,
+                "registered_mac": "02:00:00:00:00:01",
+                "unknown_option": {"enabled": true},
+            });
+            let blob = crypt(&serde_json::to_vec(&legacy).unwrap(), true).unwrap();
+            atomic_write(&main, &blob).unwrap();
+            Self {
+                main,
+                backup,
+                legacy,
+            }
+        }
+
+        fn clear(&self) -> io::Result<()> {
+            let cleared = Preferences {
+                password: String::new(),
+                password_cleared: true,
+                auto_login: false,
+                ..load(&self.main)?
+            };
+            save(&self.main, &cleared)
+        }
+
+        fn assert_cleared(&self) {
+            for path in [&self.main, &self.backup] {
+                let restored = load(path).unwrap();
+                assert!(restored.password.is_empty());
+                assert!(restored.password_cleared);
+                assert!(!restored.auto_login);
+            }
+            let (version, actual) =
+                windows_document(&std::fs::read(&self.backup).unwrap()).unwrap();
+            assert_eq!(version, 1);
+            let mut expected = self.legacy.clone();
+            expected["password"] = "".into();
+            expected["password_cleared"] = true.into();
+            expected["auto_login"] = false.into();
+            assert_eq!(actual, expected);
+        }
+    }
+
+    impl Drop for LegacyFiles {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.main);
+            let _ = std::fs::remove_file(&self.backup);
+            let _ = std::fs::remove_dir(self.main.parent().unwrap());
+        }
+    }
+
+    #[test]
+    fn first_write_clear_creates_only_a_scrubbed_legacy_backup() {
+        let files = LegacyFiles::new();
+        files.clear().unwrap();
+        files.assert_cleared();
+        assert_eq!(load(&files.main).unwrap().username, "test-account");
+    }
+
+    #[test]
+    fn clear_after_metadata_migration_preserves_distinct_main_and_backup_settings() {
+        let files = LegacyFiles::new();
+        update_metadata(
+            &files.main,
+            MetadataUpdate {
+                theme: Some("dark".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(load(&files.backup).unwrap().auto_login);
+        files.clear().unwrap();
+        files.assert_cleared();
+        assert_eq!(load(&files.main).unwrap().theme, "dark");
+        let clean = std::fs::read(&files.backup).unwrap();
+        files.clear().unwrap();
+        assert_eq!(std::fs::read(&files.backup).unwrap(), clean);
+    }
+
+    #[test]
+    fn clear_scrubs_orphaned_backup_without_restoring_old_account() {
+        let files = LegacyFiles::new();
+        std::fs::rename(&files.main, &files.backup).unwrap();
+        files.clear().unwrap();
+        files.assert_cleared();
+        assert!(load(&files.main).unwrap().username.is_empty());
+    }
+
+    #[test]
+    fn failed_backup_replacement_is_reported_before_primary_is_changed() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let files = LegacyFiles::new();
+        update_metadata(&files.main, MetadataUpdate::default()).unwrap();
+        let main = std::fs::read(&files.main).unwrap();
+        let backup = std::fs::read(&files.backup).unwrap();
+        // Block atomic replacement, but allow the clearing operation to read.
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&files.backup)
+            .unwrap();
+        assert!(files.clear().is_err());
+        assert_eq!(std::fs::read(&files.main).unwrap(), main);
+        assert_eq!(std::fs::read(&files.backup).unwrap(), backup);
+        drop(lock);
+        files.clear().unwrap();
+        files.assert_cleared();
+    }
+
+    #[test]
+    fn failed_primary_replacement_does_not_restore_a_scrubbed_secret() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_SHARE_READ;
+        let files = LegacyFiles::new();
+        let lock = std::fs::OpenOptions::new()
+            .read(true)
+            .share_mode(FILE_SHARE_READ)
+            .open(&files.main)
+            .unwrap();
+        assert!(files.clear().is_err());
+        assert!(!load(&files.main).unwrap().password.is_empty());
+        let backup = load(&files.backup).unwrap();
+        assert!(backup.password.is_empty() && backup.password_cleared && !backup.auto_login);
+        drop(lock);
+        files.clear().unwrap();
+        files.assert_cleared();
+    }
+
+    #[test]
+    fn invalid_backup_does_not_silently_complete_clear() {
+        let files = LegacyFiles::new();
+        atomic_write(&files.backup, b"not a DPAPI blob").unwrap();
+        let before = std::fs::read(&files.main).unwrap();
+        assert!(files.clear().is_err());
+        assert_eq!(std::fs::read(&files.main).unwrap(), before);
+        assert_eq!(std::fs::read(&files.backup).unwrap(), b"not a DPAPI blob");
     }
 
     #[test]
