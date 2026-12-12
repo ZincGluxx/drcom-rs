@@ -107,6 +107,7 @@ export component InputField inherits VerticalLayout {
     callback trailing-clicked();
     callback trailing-blurred();
     callback accepted();
+    callback edited();
 
     spacing: 5px;
 
@@ -173,6 +174,7 @@ export component InputField inherits VerticalLayout {
                     vertical-alignment: center;
                     selection-background-color: Theme.accent-soft;
                     selection-foreground-color: Theme.heading-text;
+                    edited => { root.edited(); }
                     accepted => {
                         if root.enabled {
                             root.accepted();

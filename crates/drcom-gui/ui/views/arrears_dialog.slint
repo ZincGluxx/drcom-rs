@@ -48,8 +48,8 @@ export component ArrearsDialog inherits FocusScope {
             spacing: 10px;
 
             Text {
-                text: root.is-zero-reminder ? "余额不足提醒" : "账号已欠费";
-                color: root.is-zero-reminder ? Theme.warning-text : Theme.danger-text;
+                text: root.failure-arrears ? "欠费、停机或服务受限" : root.is-zero-reminder ? "预计余额不足" : "预计欠费";
+                color: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
                 font-size: 17px;
                 font-weight: 700;
             }
@@ -62,7 +62,7 @@ export component ArrearsDialog inherits FocusScope {
             }
 
             Text {
-                text: root.is-zero-reminder ? "请前往自助服务平台及时充值，以免影响后续联网。" : "请前往自助服务平台缴费后重试。";
+                text: root.failure-arrears ? "请前往自助服务平台核对账号状态。" : "金额按本地规则估算，实际费用以自助服务平台为准。";
                 color: Theme.body-text;
                 font-size: 13px;
                 wrap: word-wrap;

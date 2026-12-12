@@ -172,7 +172,7 @@ export component FailureBanner inherits Rectangle {
 
 export component BalancePill inherits Rectangle {
     in property <string> balance-display;
-    in property <int> balance-status: 0; // 0=none, 1=ok, 2=zero, 3=arrears
+    in property <int> balance-status: 0; // 0=none, 1=ok, 2=zero, 3=estimate, 4=server
 
     horizontal-stretch: 0;
     vertical-stretch: 0;
@@ -180,9 +180,9 @@ export component BalancePill inherits Rectangle {
     border-radius: 12px;
     border-width: 1px;
     background: {
-        if root.balance-status == 3 {
+        if root.balance-status == 4 {
             Theme.danger-soft
-        } else if root.balance-status == 2 {
+        } else if root.balance-status == 2 || root.balance-status == 3 {
             Theme.warning-soft
         } else if root.balance-status == 1 {
             Theme.online-soft
@@ -191,9 +191,9 @@ export component BalancePill inherits Rectangle {
         }
     };
     border-color: {
-        if root.balance-status == 3 {
+        if root.balance-status == 4 {
             Theme.danger-border
-        } else if root.balance-status == 2 {
+        } else if root.balance-status == 2 || root.balance-status == 3 {
             Theme.warning-border
         } else {
             Theme.surface-border
@@ -210,9 +210,9 @@ export component BalancePill inherits Rectangle {
             font-weight: 600;
             vertical-alignment: center;
             color: {
-                if root.balance-status == 3 {
+                if root.balance-status == 4 {
                     Theme.danger-text
-                } else if root.balance-status == 2 {
+                } else if root.balance-status == 2 || root.balance-status == 3 {
                     Theme.warning-text
                 } else if root.balance-status == 1 {
                     Theme.online-text
