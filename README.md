@@ -10,11 +10,18 @@
 
 ![DrCom 校园网助手](docs/screenshot.png)
 
+## v1.6.0 使用说明
+
+- [版本说明](docs/release-v1.6.0.md) · [更新与签名](docs/update-system.md) · [网络恢复](docs/network-recovery.md) · [隐私与诊断](docs/privacy.md) · [验证记录](docs/performance-v1.6.0.md)
+- 已安装 v1.5.1 或更早版本的用户需在 v1.6.0 正式发布后手动升级一次。请在 GitHub Releases 选择对应平台的包并核对来源和摘要。当前本地构建没有正式公钥，检查更新会明确提示无法验证。
+- 普通设置自动保存，点击「保存账号」才会保存新密码。导入时先核对预览。资料没有账号时，可单独预填 IP 参数，余额和登记 MAC 须明确绑定当前账号。切换账号会清空旧密码并关闭自动登录。
+- 更新器默认只检查官方 GitHub Releases。镜像需要用户主动输入 HTTPS 根地址，程序不会内置第三方镜像。
+
 ## ✨ 核心特性
 
 - **可调整大小的双主题桌面端**
   - 主窗口使用 Slint 软件渲染，默认客户区为 `400×500` 逻辑像素，最小 `360×410`，最大 `540×700`。内容较长时可纵向滚动。
-  - 「连接 / 网络诊断 / 设置」三个标签页跟随系统浅色与暗色主题，可通过 `DRCOM_THEME=light|dark` 覆盖。
+  - 「连接 / 网络诊断 / 设置」支持跟随系统、浅色或暗色主题，可通过 `DRCOM_THEME=light|dark` 覆盖。关闭到后台与登录后隐藏可分别设置。
   - 支持关闭到后台和单实例唤醒。无托盘时，Windows 和 Linux X11 保留任务栏入口，macOS 保留 Dock 窗口，Linux Wayland 隐藏窗口后可再次启动程序唤回。
   - 使用系统凭据存储（Windows DPAPI / macOS Keychain / Linux Secret Service）。
 - **自助服务平台导入与余额 / MAC 核对**
@@ -25,13 +32,13 @@
   - 逐字节对齐校园网实战协议，支持多认证服务器自动切换、逐网卡源 IP / 出接口绑定（`IP_UNICAST_IF` / `IP_BOUND_IF` / `SO_BINDTODEVICE`）、主机路由管理与长时自动重连保活。
   - 登录被拒绝且识别为欠费或停机时，自动弹出居中欠费提示窗并引导前往自助缴费平台 [`https://ip.jlu.edu.cn/pay/`](https://ip.jlu.edu.cn/pay/)。
 - **可选的登录成功校园网公告弹窗**
-  - 「登录后打开校园网之窗」默认关闭。开启后每次登录成功打开一次，保存设置后下次启动沿用。在线时也可在「连接」页手动打开。优先使用独立浏览器窗口，无法启动时尝试系统默认浏览器。学校公告网址使用 HTTP，查询参数包含当前登录账号。
+  - 「登录后打开校园网之窗」默认关闭，公告网址使用 HTTP 并在查询参数中包含当前登录账号。手动或自动打开前须先同意。开启后每次登录成功打开一次，优先使用独立窗口。
 - **命令行 `drcom-cli` 与无界面 IPC `drcom-daemon`**
   - `drcom-cli` 面向无桌面、SSH 与脚本场景；`drcom-daemon` 通过 JSON-lines（stdio / 回环 TCP）向其他进程或语言暴露与 GUI 相同的状态机服务；Rust 项目也可直接内嵌 `drcom-service`。
 
 ## 📦 全平台下载与发行格式
 
-一套统一代码库通过原生 CI 构建并发布全部桌面安装包与独立命令行压缩包（均附带 `.sha256` 与汇总 `SHA256SUMS`）：
+以下是五个原生构建目标的分发格式。正式发布包含 17 个主资产、各自的 `.sha256`、汇总 `SHA256SUMS` 和签名清单 `update-v1.json`。
 
 | 平台 | 架构 / Target | 桌面端与完整包 | 独立命令行包 |
 | --- | --- | --- | --- |
@@ -41,18 +48,19 @@
 | **Linux** | x64 (`x86_64-unknown-linux-gnu`) | `.deb` / `.rpm` / 便携 `.tar.gz` | `drcom-cli-linux-x86_64-*.tar.gz` |
 | **Linux** | ARM64 (`aarch64-unknown-linux-gnu`) | `.deb` / `.rpm` / 便携 `.tar.gz` | `drcom-cli-linux-aarch64-*.tar.gz` |
 
-> - **macOS**：当前采用 ad-hoc 签名，未经过 Apple 公证；首次打开若受 Gatekeeper 拦截，核验 SHA256 后在「系统设置 → 隐私与安全性」中允许即可。
+> - **macOS**：本地默认采用 ad-hoc 签名，公证状态以对应发布说明为准；首次打开若受 Gatekeeper 拦截，核验 SHA256 后在「系统设置 → 隐私与安全性」中允许即可。
 > - **Linux**：`.tar.gz` 内附 `install.sh`（用户级安装，无需 root），或直接使用 `.deb` / `.rpm`；各平台能力差异与网卡权限说明见 [平台支持说明](docs/platforms.md)。
 
 ## 🚀 快速上手
 
 ### 图形界面 `drcom-campus`
 
-启动 `drcom-campus`（Windows 为 `drcom-campus.exe`），在「连接」页输入校园网账号，按回车跳到密码框，输入密码后再按回车即可连接。也可使用输入框下方的「连接」按钮。需要记住账号、密码和启动偏好时，先点「保存」。
+启动 `drcom-campus`（Windows 为 `drcom-campus.exe`），在「连接」页输入校园网账号，按回车跳到密码框，输入密码后再按回车即可连接。也可使用输入框下方的「连接」按钮。需要记住账号和密码时，点击「保存账号」。普通启动偏好会自动保存。
 
 - **连接** · 在线时可查看当前会话和在线时长，点击「断开」下线。
 - **网络** · 检测校内、外网 IPv4 和 IPv6 连通性，复制或导出诊断结果。网卡信息中可核对 MAC、IP、网关和 DNS。
-- **设置** · 调整自动登录、自动重连和开机启动后，点「保存设置」。要删除已保存的密码，依次点「清除密码」「确认清除」，清除后保留账号并关闭自动登录。
+- **网络恢复** · 修改设置前核对网卡和差异。异常中断后可恢复修改前的配置。恢复期间可能短暂断网。
+- **设置** · 调整自动登录、自动重连和开机启动后会自动保存。要删除已保存的密码，依次点「清除密码」「确认清除」，清除后保留账号并关闭自动登录。
 
 #### 启动参数与配置文件
 
@@ -72,6 +80,7 @@ drcom-cli --user 20230001 --pass secret \
 
 - 可通过环境变量 `DRCOM_PASSWORD` 传递密码，避免明文留在命令行历史中。
 - 默认 `--duration 0` 持续保活（按 Enter 或输入 `q` 退出并下线）；`--once` 认证一次后立即下线；`--auth-route` / `--auth-route-apply` 用于查看或应用认证服务器 `/32` 主机路由；`--verbose` 输出协议详情。
+- 更新命令示例：`drcom-cli update check --json --no-mirror`，或使用 `drcom-cli update download --mirror https://mirror.example`。镜像只接受 HTTPS 根地址。
 
 ### 无界面后端 `drcom-daemon`
 
@@ -124,6 +133,7 @@ drcom-rs/
 └── crates/
     ├── drcom-core/            # Dr.COM 协议、会话、网卡、配置、凭据与网络探针
     ├── drcom-service/         # 前端无关应用层（Command / Snapshot / Notification）
+    ├── drcom-update/          # 签名清单、来源回退、缓存与平台安装交接
     ├── drcom-ipc/             # JSON-lines IPC 协议编解码
     ├── drcom-daemon/          # 无界面后端宿主进程
     ├── drcom-gui/             # Slint 桌面界面、系统托盘与浏览器引导

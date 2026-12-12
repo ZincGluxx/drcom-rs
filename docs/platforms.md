@@ -34,10 +34,12 @@
 | Linux x64 / ARM64 | 在应用的 `PATH` 中查找 `microsoft-edge`、`google-chrome`（含两者的 `-stable` 名称）、`chromium`、`chromium-browser` | Wayland 使用 `wl-paste`，X11 使用 `xclip` 或 `xsel`。文件选择需要 `zenity` 或 `kdialog` | `xdg-utils` 提供的 `xdg-open` |
 
 - 在「网络诊断」选择「从自助平台导入」，在独立浏览器窗口中手动完成登录并点击「信息」。客户端通过本机回环端口读取页面，使用单独的临时浏览器目录。浏览器需允许调试并能访问该目录。沙箱隔离、管理策略或只有 Safari、Firefox 时，请直接选择「剪贴板导入」或「文件导入」。这些入口不依赖 IPv4 编辑器。没有合适的网卡或系统工具时，导入参数可预览，无法直接应用。
-- 「登录后打开校园网之窗」默认关闭，打开开关后在下一次成功登录时生效，同一会话不会因为保活重复打开。选择「保存设置」后下次启动沿用。在线时也能从「连接」页手动打开。公告网址为 `http://login.jlu.edu.cn/notice.php?id=<账号>`，会以明文 HTTP 发送当前账号。
+- 「登录后打开校园网之窗」默认关闭。首次打开须同意通过 HTTP 发送当前登录账号。偏好自动保存，同一会话只自动打开一次。在线时也能从「连接」页手动打开 `http://login.jlu.edu.cn/notice.php?id=<账号>`。
 - 公告优先请求 680×480 独立窗口，只有 Windows 主动计算居中位置。启动失败时依次尝试其他候选和系统默认浏览器。浏览器接受启动请求后，能否加载页面还取决于校园网连接和浏览器的 HTTP 策略。
 
 ## 网络设置与账号保存
+
+修改前请核对网卡、网络服务和参数差异。写入后客户端会读取并验证实际值。异常中断后请按 [网络恢复说明](network-recovery.md) 还原原配置。账户切换和导入前，请查看 [隐私与诊断](privacy.md)。
 
 - 正在应用 IPv4 或 IPv6 配置时，手动连接会提示稍后重试，等待中的自动登录仍受原超时限制。打开 IPv4 编辑器会取消待执行的自动登录。
 - 三个平台都只在 DNS 填入不同地址时写入新的 DNS 列表。留空或保留原值会跳过写入。从 DHCP 改为静态地址后，系统可能不再提供原来的自动 DNS。需要固定地址或配置多个解析器时，请在系统网络设置中确认。
@@ -51,7 +53,7 @@
 
 1. 按 CPU 下载 `macos-aarch64`（M 系列）或 `macos-x86_64`（Intel）的 DMG。
 2. 将 `DrCom Campus.app` 拖入 Applications，再启动和保存自启，避免 LaunchAgent 指向磁盘映像或临时目录。
-3. 下载包为 ad-hoc 签名，**没有 Developer ID 签名、没有 Apple 公证**；Gatekeeper 可能阻止首次打开。核验来源和 SHA256 后按系统提示在“隐私与安全性”单独允许；不要全局关闭 Gatekeeper。
+3. 本地构建默认采用 ad-hoc 签名。受保护的原生构建可另行配置 Developer ID 和 Apple 公证。请核验下载来源和签名状态，再按系统提示打开。
 4. 密码存于登录钥匙串，非敏感选项位于 `~/Library/Application Support/DrComCampusRust/preferences.dat`。钥匙串锁定/授权被拒会明确报错；仍可手动输入密码登录。
 5. 自启条目位于 `~/Library/LaunchAgents/io.github.drcom-campus-rust.plist`，只影响下一次登录，不立即拉起第二个进程。
 
@@ -62,15 +64,15 @@ CLI 示例：
 '/Applications/DrCom Campus.app/Contents/MacOS/drcom-daemon' --help
 ```
 
-「网络诊断 → 编辑 IPv4」使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。IPv6 恢复是恢复自动模式，不等同于还原系统中之前手动配置的 IPv6 地址。
+「网络诊断 → 编辑 IPv4」使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。修改前会读取原模式。无法完整记录手动 IPv6 参数时会停止操作。
 
-关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制走明确恢复路径。请使用设置或菜单栏图标里的“退出程序”先走下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**。此版本不替换或修改 winit 的内部 AppKit delegate。
+关闭到后台和静默启动时保留可从 Dock 恢复的最小化窗口。菜单栏“显示主窗口”和再次执行二进制走明确恢复路径。应用通过原生退出事件请求正常下线，Cmd-Q、Dock 退出和 Finder 重新打开仍需 macOS 实机验收。
 
 ## Linux
 
 ### 依赖和安装
 
-复用已有 Linux 包布局：`drcom-campus-linux-x86_64-v<VERSION>.tar.gz`，根部保留 GUI / CLI / installer，新增 daemon 与全部许可声明。支持 Ubuntu/Debian DEB，其他 glibc 桌面使用 tar 包；**不是静态二进制，也不是 AppImage**。
+Linux 桌面端支持 glibc x86_64 和 aarch64。可选 DEB、RPM 或便携 `drcom-campus-linux-<ARCH>-v<VERSION>.tar.gz`，包含 GUI、CLI、daemon 和许可声明。独立 CLI 另有压缩包。
 
 - 必需枚举工具：iproute2（`ip`）、sysfs；物理接口需要 backing device，不把 VPN / loopback / bridge 冒充校园物理网卡。
 - GUI：GTK3、Ayatana AppIndicator、X11/Wayland、xkbcommon、D-Bus、libxdo、字体。推荐安装 `fonts-noto-cjk` 以显示中文。
@@ -86,7 +88,7 @@ cd drcom-campus-linux-x86_64-v<VERSION>
 bash install.sh
 ```
 
-安装到当前用户目录，不需要 sudo；不启用系统 daemon，不清除账号。若需要一行下载入口，在本分支推送后可下载根 `install.sh`，**先检查脚本再执行**；默认取最新 Release，可传 `--version` 固定版本，强制验证 tar 包 SHA256。旧 linux 分支的下载入口可用 `--version` 取得同名新包（旧入口只安装 GUI/CLI）。
+解压包中的 `install.sh` 安装到当前用户目录。默认不新增自启或系统服务，可选 `--autostart` 或 `--uninstall`，卸载保留账号数据。仓库根目录另有联网下载脚本，先检查脚本来源。它默认访问 GitHub，可用 `--mirror` 添加 HTTPS 回退源。latest 和 v1.6.0 起的版本需要固定公钥、Python 3、OpenSSL 3、签名清单和哈希校验。本地开发脚本未配置公钥时会停止下载。仅明确指定早于 v1.6.0 的版本时使用带警告的 SHA256 校验。
 
 ### 网卡绑定权限
 
@@ -119,9 +121,8 @@ IPC v1 的 `start_with_windows` 字段为了现有前端兼容保留原名字，
 
 完整原生工具和命令见 [packaging/BUILDING.md](../packaging/BUILDING.md)。
 
-1. 将 `macos` 分支提交并推送后自动原生测试和打包出 Artifacts；也可在 Actions 手动运行。分支推送与手动运行都不创建 Release。
-2. 确认 Windows x64、macOS arm64/x64、Linux x64 四个原生 CI 作业的格式、Clippy、tests、打包都通过。
-3. 在校内三端实机验收：连接/下线、拔网重连、无托盘桌面恢复窗口、账号保存/清除、钥匙串锁定错误、自启、静态设置授权取消。
-4. 选择未使用的新版本，更新 workspace version 与 Cargo.lock；推送精确 `v<version>` 标签自动发布全部 8 个资产和 SHA256。不要覆盖旧标签或旧 Release。
+- 非主分支推送运行轻量检查。主分支、PR、手动任务和版本标签执行五目标原生验证，手动任务只生成可下载产物。
+- 校内实机验收应覆盖登录和下线、断网重连、无托盘恢复、系统凭据锁定、自启、权限拒绝及网络恢复。当前结果见 [跨平台记录](cross-platform-validation.md)。
+- 正式发布需要匹配版本的标签、受保护的签名环境和明确授权。校验 17 个主资产、17 个单独摘要、`SHA256SUMS` 和签名清单，共 36 个文件。切勿覆盖旧版本。
 
-本机 Windows 的交叉 `cargo check` 只能证明 Rust 类型/平台分支可编译，不能证明 Mac 原生链接、DMG、公证或 Linux 包运行成功。原生 CI 与校园网实测结果应分别记录，不得混为已验证。
+Windows 上的跨目标静态检查不能代替原生链接、打包、安装和使用验证。

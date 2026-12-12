@@ -1,4 +1,28 @@
-# 三端集成与原生 CI 验证记录
+# 跨平台验证记录
+
+## v1.6.0 本地复核 · 2026-12-12
+
+| 目标 | 已验证 | 待验证 |
+| --- | --- | --- |
+| Windows x64 | 工作区格式、严格 Clippy、332 项单元和集成测试、3 项文档测试、静态 CRT release 构建、隔离托盘采样 | 真实账号认证、UAC 写入与恢复、从旧版本升级 |
+| Linux x86_64 和 aarch64 | 两架构工作区静态 Clippy，WSL 下隔离安装脚本和临时 HTTPS 测试 | 原生链接、桌面与系统凭据、NetworkManager、实际 DEB/RPM 安装、ARM64 执行 |
+| macOS Intel 和 Apple Silicon | 两架构工作区静态 Clippy | 原生链接、DMG、授权、钥匙串、Dock、Cmd-Q、实际签名和公证 |
+
+Windows 主机的四个跨目标工作区检查使用现有 NDK Clang 19 编译 ring。Linux 提供了临时 fontconfig 构建元数据。macOS 缺少 Apple SDK，通过临时 TargetConditionals.h 声明 macOS 和非 iPhone 两个宏。服务、IPC 和 daemon 另行通过无上述附加配置的四目标检查。这些结果只说明静态检查成功。临时配置未写入发布流程。
+
+Windows 和 WSL 各通过 25 项 Python 测试。actionlint、三个脚本的 Bash 语法和 ShellCheck、desktop-file-validate 均通过。WSL x86_64 在临时 HOME 和本地 HTTPS 下测试安装、重复升级、保留自启与账号数据、卸载和篡改拒绝。安装夹具使用替代程序。Windows 主机没有运行 Linux 客户端。
+
+隔离 daemon 接受了 [IPC 文档](ipc-protocol.md) 中的 24 个命令示例，覆盖预览、确认和取消。Python 与 PowerShell 示例正常退出，Rust 接入示例通过类型检查。
+
+使用 Inno Setup 6 生成 Windows x64 安装包，并生成完整便携 ZIP 和独立 CLI ZIP。三项资产的单独摘要与 SHA256SUMS 匹配，两个 ZIP 的 CRC、内含 EXE 和第三方声明复核通过。构建指向本地代码提交 49f7f4e。daemon 报告应用 1.6.0、IPC 1、API 1，CLI 在没有公钥时返回明确错误并退出。
+
+临时 Ed25519 密钥测试覆盖五目标的 17 个主资产和 36 个文件，包含篡改拒绝和缺少密钥时停止。测试数据不能用作发行包。没有触发远程 CI。
+
+[性能报告](performance-v1.6.0.md) 包含采样方法和范围。[发布说明](release-v1.6.0.md) 列出尚未完成的验收项。
+
+---
+
+## 历史记录 · 三端集成与原生 CI 验证
 
 日期：2026-11-17；开发分支：`macos`；基线：workspace `e207997`。
 
