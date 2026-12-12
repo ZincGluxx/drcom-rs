@@ -2,87 +2,48 @@ import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
 import { BalancePill, Card, KeyValueRow, MacMismatchBanner, SectionHeader } from "../components/cards.slint";
 
-component ProbeTile inherits Rectangle {
+component ProbeRow inherits HorizontalLayout {
     in property <string> label;
     in property <int> state: 0;
     in property <string> result;
 
-    horizontal-stretch: 1;
-    border-radius: 8px;
-    border-width: 1px;
-    background: {
-        if root.state == 1 {
-            Theme.online-soft
-        } else if root.state == 2 {
-            Theme.warning-soft
-        } else if root.state == 3 {
-            Theme.danger-soft
-        } else {
-            Theme.surface-subtle
+    private property <color> ink: root.state == 1 ? Theme.online-text
+        : root.state == 2 ? Theme.warning-text
+        : root.state == 3 ? Theme.danger-text : Theme.muted-text;
+
+    spacing: 8px;
+    Rectangle {
+        width: 8px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            height: 8px;
+            width: 8px;
+            border-radius: 4px;
+            background: root.ink;
         }
-    };
-    border-color: root.state == 3 ? Theme.danger-border : Theme.surface-border;
-
-    private property <color> semantic-color: {
-        if root.state == 1 {
-            Theme.online-text
-        } else if root.state == 2 {
-            Theme.warning-text
-        } else if root.state == 3 {
-            Theme.danger-text
-        } else {
-            Theme.muted-text
-        }
-    };
-
-    VerticalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
-        padding-left: 7px;
-        padding-right: 7px;
-        spacing: 3px;
-
-        HorizontalLayout {
-            spacing: 5px;
-
-            Rectangle {
-                width: 7px;
-                background: transparent;
-
-                Rectangle {
-                    width: 7px;
-                    height: 7px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 3.5px;
-                    background: root.semantic-color;
-                }
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                text: root.label;
-                color: Theme.heading-text;
-                font-size: 11px;
-                font-weight: 600;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-        }
-
-        Text {
-            text: root.result;
-            color: root.semantic-color;
-            font-size: 10.5px;
-            font-weight: 500;
-            wrap: word-wrap;
-        }
+    }
+    Text {
+        width: 60px;
+        text: root.label;
+        color: Theme.body-text;
+        vertical-alignment: center;
+    }
+    Text {
+        horizontal-stretch: 1;
+        text: root.result;
+        color: root.ink;
+        min-width: 0px;
+        wrap: char-wrap;
+        horizontal-alignment: right;
     }
 }
 
 export component NetworkView inherits VerticalLayout {
     in property <bool> session-active;
+    in property <bool> compact;
     in property <string> adapter-name;
     in property <string> ipv4-address;
+    in property <string> mac-address;
     in property <string> gateway;
     in property <string> dns;
     in property <string> ipv6;
@@ -107,234 +68,150 @@ export component NetworkView inherits VerticalLayout {
     callback refresh-requested();
     callback network-settings-requested();
     callback import-webview-requested();
+    callback import-clipboard-requested();
+    callback import-file-requested();
     callback probe-requested(int);
     callback copy-requested();
     callback export-requested();
 
     vertical-stretch: 0;
-    spacing: 6px;
+    spacing: 10px;
 
-    // 外网与校内 Card
     Card {
         VerticalLayout {
-            padding-top: 8px;
-            padding-bottom: 8px;
-            padding-left: 11px;
-            padding-right: 11px;
-            spacing: 5px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: root.compact ? 8px : 10px;
+            padding-bottom: root.compact ? 8px : 10px;
+            spacing: root.compact ? 4px : 6px;
 
             SectionHeader {
-                title: "外网与校内";
-
+                title: "网络连通性";
                 ActionButton {
-                    width: 50px;
-                    height: 24px;
+                    width: 98px;
+                    height: 32px;
                     kind: "primary";
-                    font-size: 11px;
-                    text: root.probe-busy ? "检测中" : "检测";
+                    text: root.probe-busy ? "检测中…" : "开始检测";
                     enabled: !root.probe-busy;
-                    clicked => {
-                        root.probe-requested(2);
-                    }
-                }
-
-                ActionButton {
-                    width: 44px;
-                    height: 24px;
-                    kind: "secondary";
-                    font-size: 11px;
-                    text: "复制";
-                    clicked => {
-                        root.copy-requested();
-                    }
-                }
-
-                ActionButton {
-                    width: 44px;
-                    height: 24px;
-                    kind: "secondary";
-                    font-size: 11px;
-                    text: "导出";
-                    clicked => {
-                        root.export-requested();
-                    }
+                    clicked => { root.probe-requested(2); }
                 }
             }
-
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            HorizontalLayout {
-                spacing: 6px;
-
-                ProbeTile {
-                    label: "校内";
-                    state: root.campus-state;
-                    result: root.campus-result;
-                }
-
-                ProbeTile {
-                    label: "IPv4";
-                    state: root.ipv4-state;
-                    result: root.ipv4-result;
-                }
-
-                ProbeTile {
-                    label: "IPv6";
-                    state: root.ipv6-state;
-                    result: root.ipv6-result;
-                }
-            }
+            ProbeRow { label: "校园网"; state: root.campus-state; result: root.campus-result; }
+            ProbeRow { label: "IPv4"; state: root.ipv4-state; result: root.ipv4-result; }
+            ProbeRow { label: "IPv6"; state: root.ipv6-state; result: root.ipv6-result; }
 
             if root.probe-detail != "" : Text {
                 text: root.probe-detail;
                 color: Theme.muted-text;
-                font-size: 10.5px;
-                overflow: elide;
+                font-size: 12px;
+                min-width: 0px;
+                wrap: char-wrap;
+            }
+
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    text: "复制诊断";
+                    clicked => { root.copy-requested(); }
+                }
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 32px;
+                    text: "导出报告";
+                    clicked => { root.export-requested(); }
+                }
             }
         }
     }
 
-    // 当前网卡 Card
     Card {
         VerticalLayout {
-            padding-top: 8px;
-            padding-bottom: 8px;
-            padding-left: 11px;
-            padding-right: 11px;
-            spacing: 4px;
+            padding-left: 14px;
+            padding-right: 14px;
+            padding-top: root.compact ? 8px : 10px;
+            padding-bottom: root.compact ? 8px : 10px;
+            spacing: root.compact ? 4px : 6px;
 
             SectionHeader {
                 title: "当前网卡";
-
                 ActionButton {
-                    width: 46px;
-                    height: 24px;
-                    kind: "secondary";
-                    font-size: 11px;
+                    width: 54px;
+                    height: 30px;
+                    kind: "ghost";
                     text: "刷新";
                     enabled: !root.session-active;
-                    clicked => {
-                        root.refresh-requested();
-                    }
-                }
-
-                ActionButton {
-                    width: 58px;
-                    height: 24px;
-                    kind: "primary";
-                    font-size: 11px;
-                    text: root.self-service-busy ? "导入中…" : "导入配置";
-                    enabled: !root.session-active && !root.self-service-busy;
-                    clicked => {
-                        root.import-webview-requested();
-                    }
-                }
-
-                ActionButton {
-                    width: 58px;
-                    height: 24px;
-                    kind: "secondary";
-                    font-size: 11px;
-                    text: "修改配置";
-                    enabled: !root.session-active;
-                    clicked => {
-                        root.network-settings-requested();
-                    }
+                    clicked => { root.refresh-requested(); }
                 }
             }
 
-            Rectangle {
-                height: 1px;
-                background: Theme.divider;
-            }
-
-            KeyValueRow { label: "网卡"; value: root.adapter-name; label-width: 44px; value-font-size: 11.5px; }
-            KeyValueRow { label: "IPv4"; value: root.ipv4-address; label-width: 44px; value-font-size: 11.5px; }
-            KeyValueRow { label: "网关"; value: root.gateway; label-width: 44px; value-font-size: 11.5px; }
-            KeyValueRow { label: "DNS"; value: root.dns; label-width: 44px; value-font-size: 11.5px; }
-
+            KeyValueRow { label: "名称"; value: root.adapter-name; }
+            KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
             HorizontalLayout {
-                spacing: 6px;
-
-                Text {
-                    width: 44px;
-                    text: "IPv6";
-                    color: Theme.muted-text;
-                    font-size: 11px;
-                    vertical-alignment: top;
-                    overflow: elide;
-                }
-
-                Text {
+                padding-top: 2px;
+                padding-bottom: 2px;
+                spacing: 8px;
+                ActionButton {
                     horizontal-stretch: 1;
-                    text: root.ipv6;
-                    color: root.disable-ipv6 ? Theme.muted-text : Theme.body-text;
-                    font-size: 11.5px;
-                    wrap: word-wrap;
+                    height: 34px;
+                    text: "编辑 IPv4";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.network-settings-requested(); }
                 }
-
-                if root.disable-ipv6 : Rectangle {
-                    height: 18px;
-                    border-radius: 9px;
-                    background: Theme.control-background;
-                    border-width: 1px;
-                    border-color: Theme.surface-border;
-
-                    HorizontalLayout {
-                        padding-left: 6px;
-                        padding-right: 6px;
-
-                        Text {
-                            text: "已禁用";
-                            color: Theme.muted-text;
-                            font-size: 10px;
-                            font-weight: 600;
-                            vertical-alignment: center;
-                        }
-                    }
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 34px;
+                    text: root.self-service-busy ? "正在导入…" : "从自助平台导入";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.import-webview-requested(); }
                 }
             }
-
-            KeyValueRow { label: "网页"; value: root.campus-page-status; label-width: 44px; value-font-size: 11.5px; }
-
-            if root.balance-available : HorizontalLayout {
-                spacing: 6px;
-
-                Text {
-                    width: 44px;
-                    text: "余额";
-                    color: Theme.muted-text;
-                    font-size: 11px;
-                    vertical-alignment: center;
-                    overflow: elide;
+            HorizontalLayout {
+                spacing: 8px;
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    kind: "ghost";
+                    text: "剪贴板导入";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.import-clipboard-requested(); }
                 }
+                ActionButton {
+                    horizontal-stretch: 1;
+                    height: 30px;
+                    kind: "ghost";
+                    text: "文件导入";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.import-file-requested(); }
+                }
+            }
+            Rectangle { height: 1px; background: Theme.divider; }
+            KeyValueRow { label: "网关"; value: root.gateway; }
+            KeyValueRow { label: "DNS"; value: root.dns; }
+            KeyValueRow { label: "IPv6"; value: root.disable-ipv6 ? "已禁用 · " + root.ipv6 : root.ipv6; }
+            KeyValueRow { label: "MAC"; value: root.mac-address; }
+            if root.mac-mismatch-warning != "" : MacMismatchBanner {
+                message: root.mac-mismatch-warning;
+            }
 
+            Rectangle { height: 1px; background: Theme.divider; }
+            KeyValueRow { label: "认证网页"; value: root.campus-page-status; }
+            if root.balance-available : HorizontalLayout {
+                spacing: 8px;
                 BalancePill {
                     balance-display: root.balance-display;
                     balance-status: root.balance-status;
                 }
-
-                if root.balance-note != "" : Text {
+                Text {
                     horizontal-stretch: 1;
                     text: root.balance-note;
                     color: Theme.muted-text;
-                    font-size: 10.5px;
+                    font-size: 12px;
                     vertical-alignment: center;
-                    overflow: elide;
-                }
-
-                if root.balance-note == "" : Rectangle {
-                    horizontal-stretch: 1;
-                    background: transparent;
+                    wrap: word-wrap;
                 }
             }
         }
-    }
-
-    if root.mac-mismatch-warning != "" : MacMismatchBanner {
-        message: root.mac-mismatch-warning;
     }
 }

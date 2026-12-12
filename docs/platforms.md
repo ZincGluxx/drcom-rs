@@ -2,8 +2,7 @@
 
 ## 分支与接入来源
 
-- 本次在独立 `macos` 分支实现，从当前前后端拆分 workspace (`e207997`) 开始；不重写 `main` / `windows` / `linux`。
-- 已有 Linux 来源：`origin/linux` 的 `9735565e89c460b5bbf6e62041eb7095200e0ab2`。
+- Windows、macOS 和 Linux 共用 `main` 分支的工作区，构建时通过 `--platform` 选择目标。早期 Linux 移植基于提交 `9735565e89c460b5bbf6e62041eb7095200e0ab2`，历史版本可通过标签 `v1.2.7` 查看。
 - 复用其 sysfs + `ip -j` 网卡枚举、路由 JSON 解析、nmcli 静态设置、Unix 单实例唤醒、GNOME/KDE 配色探测、无托盘时最小化、`--silent` 与一行安装布局；适配到 `drcom-core` / `drcom-service` / `drcom-gui`。
 - 安全差异：旧 Linux 的 0600 明文密码改为系统 Secret Service；网卡绑定权限失败不再静默降级为仅源地址绑定；已存在路由不作为本客户端新建路由清理。
 
@@ -11,16 +10,38 @@
 
 | 能力 | Windows | macOS | Linux |
 | --- | --- | --- | --- |
-| GUI / CLI / daemon | x64 | Apple Silicon / Intel | x64 |
+| GUI / CLI / daemon | x64 | Apple Silicon / Intel | x64 / ARM64 |
 | 物理网卡 | IP Helper / GUID | hardware ports + getifaddrs / BSD 名 | iproute2 + sysfs 设备 / 接口名 |
 | 认证出口绑定 | IP_UNICAST_IF | IP_BOUND_IF | SO_BINDTODEVICE |
 | 凭据 | DPAPI | 登录 Keychain | Secret Service |
 | 下次登录自启 | HKCU Run | 用户 LaunchAgent | XDG autostart |
-| 静态 IPv4 编辑 | netsh + UAC | 打开系统网络设置 | NetworkManager / polkit |
-| 关闭到后台 | 托盘释放窗口 | 最小化保留 Dock 原生窗口 | 最小化保留任务栏/Dock |
+| 应用内 IPv4 / DNS | netsh + UAC | networksetup + 系统管理员授权 | NetworkManager / polkit |
+| IPv6 切换 | 网卡绑定 | 当前网卡对应服务：关闭 / 自动 | 当前网卡对应连接：关闭 / 自动 |
+| 关闭到后台 | 有托盘时释放窗口 | 保留 Dock 可恢复的最小化窗口 | 有托盘宿主或 Wayland 时隐藏并释放窗口；X11 无托盘时最小化 |
+| 正常退出 | 托盘或设置（无托盘时） | 菜单栏图标或设置 | 托盘或设置（后台模式） |
 | 剪贴板 | Win32 | pbcopy | wl-copy / xclip / xsel |
 
 协议帧沿用已验证的校园部署，不因操作系统变更擅改协议字段。新的 macOS/Linux 环境仍需在具有合法账号的校园网内验证认证、长时保活、断网恢复和睡眠唤醒。
+
+## 自助平台与校园网之窗
+
+五种桌面构建共用以下流程。安装包不附带浏览器。独立 CLI 和 daemon 不显示窗口，IPC 前端可提交 `ImportSelfService` 或处理 `OpenUrl` 通知。
+
+| 桌面系统 | 自动导入所查找的浏览器 | 剪贴板和文件导入 | 公告的默认浏览器回退 |
+| --- | --- | --- | --- |
+| Windows x64 | 两个 Program Files 目录和用户 LocalAppData 下的 Edge、Chrome、Chromium | 系统剪贴板、Windows PowerShell 与 WinForms | 系统 URL 关联 |
+| macOS Intel / Apple Silicon | `/Applications` 和 `~/Applications` 中的 Microsoft Edge、Google Chrome、Chromium | `pbpaste`、`osascript` | `/usr/bin/open` |
+| Linux x64 / ARM64 | 在应用的 `PATH` 中查找 `microsoft-edge`、`google-chrome`（含两者的 `-stable` 名称）、`chromium`、`chromium-browser` | Wayland 使用 `wl-paste`，X11 使用 `xclip` 或 `xsel`。文件选择需要 `zenity` 或 `kdialog` | `xdg-utils` 提供的 `xdg-open` |
+
+- 在「网络诊断」选择「从自助平台导入」，在独立浏览器窗口中手动完成登录并点击「信息」。客户端通过本机回环端口读取页面，使用单独的临时浏览器目录。浏览器需允许调试并能访问该目录。沙箱隔离、管理策略或只有 Safari、Firefox 时，请直接选择「剪贴板导入」或「文件导入」。这些入口不依赖 IPv4 编辑器。没有合适的网卡或系统工具时，导入参数可预览，无法直接应用。
+- 「登录后打开校园网之窗」默认关闭，打开开关后在下一次成功登录时生效，同一会话不会因为保活重复打开。选择「保存设置」后下次启动沿用。在线时也能从「连接」页手动打开。公告网址为 `http://login.jlu.edu.cn/notice.php?id=<账号>`，会以明文 HTTP 发送当前账号。
+- 公告优先请求 680×480 独立窗口，只有 Windows 主动计算居中位置。启动失败时依次尝试其他候选和系统默认浏览器。浏览器接受启动请求后，能否加载页面还取决于校园网连接和浏览器的 HTTP 策略。
+
+## 网络设置与账号保存
+
+- 正在应用 IPv4 或 IPv6 配置时，手动连接会提示稍后重试，等待中的自动登录仍受原超时限制。打开 IPv4 编辑器会取消待执行的自动登录。
+- 三个平台都只在 DNS 填入不同地址时写入新的 DNS 列表。留空或保留原值会跳过写入。从 DHCP 改为静态地址后，系统可能不再提供原来的自动 DNS。需要固定地址或配置多个解析器时，请在系统网络设置中确认。
+- 余额提醒、自助服务导入和 IPv6 设置只更新相应字段。若启动时无法读取凭据，请解锁密钥环后重启，或重新输入密码保存。明确选择“清除密码”才会在读取失败后尝试删除原凭据。
 
 ## Windows
 
@@ -41,9 +62,9 @@ CLI 示例：
 '/Applications/DrCom Campus.app/Contents/MacOS/drcom-daemon' --help
 ```
 
-应用内静态 IP 编辑不支持 macOS，网络设置按钮打开系统网络设置；这是显式能力差异，不是假成功。
+「网络诊断 → 编辑 IPv4」使用与 Windows 相同的 IPv4 / 掩码 / 网关 / DNS 表单。macOS 根据 BSD 接口名查找启用的系统网络服务，名称不唯一或授权期间映射变化时拒绝继续。系统原生授权弹窗保留；IPv4 和 DNS 是两项系统操作，若只有地址生效，界面会明确提示部分应用，不会声称回滚成功。IPv6 恢复是恢复自动模式，不等同于还原系统中之前手动配置的 IPv6 地址。
 
-关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制都走明确恢复路径。退出时建议使用应用菜单栏图标里的“退出程序”，它会先发下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**，需原生实机验收，强制结束后服务器可能等待心跳超时。此版本不替换或修改 winit 的内部 AppKit delegate。
+关闭到后台和静默启动会保留最小化原生窗口，避免 Finder 对已运行应用发送 Reopen 但进程没有新启动时无法恢复。菜单栏“显示主窗口”和再次执行二进制走明确恢复路径。请使用设置或菜单栏图标里的“退出程序”先走下线；**Cmd-Q / Dock Quit 的系统直接终止尚不能保证走服务下线流程**。此版本不替换或修改 winit 的内部 AppKit delegate。
 
 ## Linux
 
@@ -54,9 +75,9 @@ CLI 示例：
 - 必需枚举工具：iproute2（`ip`）、sysfs；物理接口需要 backing device，不把 VPN / loopback / bridge 冒充校园物理网卡。
 - GUI：GTK3、Ayatana AppIndicator、X11/Wayland、xkbcommon、D-Bus、libxdo、字体。推荐安装 `fonts-noto-cjk` 以显示中文。
 - 保存密码：有登录会话 D-Bus 和已解锁的 Secret Service（如 GNOME Keyring；KWallet 需兼容 Secret Service）。不可用时保存明确失败，不写明文。
-- 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`。
-- GNOME 默认没有托盘宿主也能打开窗口；可选 AppIndicator 扩展显示托盘。关闭到后台保留 Dock 可恢复入口，不依赖不存在的托盘。
-- 窗口使用自绘标题栏（客户端装饰）：Linux 下由程序自己画标题栏（图标、标题、连接状态、最小化/关闭），不依赖合成器提供服务端标题栏，因此 Hyprland 等不画服务端边框的桌面上也能看到完整窗口控件。按住标题栏空白处即可拖动窗口（Wayland 走 `xdg_toplevel.move`，无需 Super+拖动）；关闭与最小化仍遵循「关闭到托盘」设置；Linux 下两者都隐藏窗口并释放渲染目标（niri、Hyprland 等 Wayland 合成器不实现最小化请求，原生最小化会让按钮看起来失灵）。托盘可用时从托盘图标唤回，没有托盘时再次启动程序即可重建窗口；最小化/隐藏后重新打开一律重建窗口，避免软件渲染器留下半帧花屏。窗口尺寸继续固定为 360×410，原来的应用内顶部行已并入标题栏，内容区高度不变。
+- 诊断：curl、ping；网络编辑：nmcli + 可用的 NetworkManager/polkit 与 `pkexec`；剪贴板：Wayland `wl-clipboard`，X11 `xclip` / `xsel`；文件导入对话框：`zenity` 或 `kdialog`。
+- Linux 标题栏由应用绘制，可拖动页眉、从边缘缩放、最小化或关闭窗口。
+- 检测到已注册的托盘宿主或处于 Wayland 会话时，关闭到后台、登录后自动隐藏与静默启动会隐藏并释放窗口（避免 niri、Hyprland 等合成器忽略最小化请求），可通过托盘图标或再次启动程序（单实例）唤回；仅在 X11 无托盘宿主时保留任务栏最小化窗口。GNOME 可安装 AppIndicator 扩展以显示状态图标；无托盘环境可通过设置中的“退出程序”安全下线。
 
 解压后安装：
 
@@ -85,6 +106,8 @@ getcap /absolute/path/to/drcom-campus
 
 旧分支可能在 `$XDG_DATA_HOME/drcom-campus/preferences.dat`（默认 `~/.local/share/drcom-campus/preferences.dat`）保存明文密码。
 新实现可读取用户名/非敏感选项，但**不会自动使用或导入旧明文密码**，会提示重新输入并安全保存；新位置是 `$XDG_CONFIG_HOME/DrComCampusRust`（默认 `~/.config/DrComCampusRust`）。旧文件不会擅自删除，请在确认新设置已安全保存后自行移除旧明文文件。旧 `~/.config/drcom-campus/drcom.ini` 仍被搜索。
+
+密钥环依赖升级后，客户端继续按旧版创建的 `target=default`、服务名及账号标识查找凭据，不跨目标盲目匹配。极早期没有 `target` 属性的旧密钥环条目不会自动读取；若提示已保存密码不存在，请重新输入并安全保存。旧条目不会自动删除，可在核实新凭据可用后通过系统密钥环管理器自行处理。
 
 ## 配置、状态与诊断
 

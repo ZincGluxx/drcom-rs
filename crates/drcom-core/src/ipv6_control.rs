@@ -28,16 +28,29 @@ pub fn unsupported_reason() -> Option<&'static str> {
     }
     #[cfg(target_os = "macos")]
     {
-        if crate::adapter::command::system_program("networksetup").is_ok() {
-            None
-        } else {
-            Some("未找到系统 networksetup；请在系统网络设置中调整 IPv6")
-        }
+        crate::static_ipv4::macos::unavailable_reason()
     }
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     {
         Some("当前平台不支持应用内 IPv6 开关；请在系统网络设置中调整")
     }
+}
+
+/// Apply an explicit IPv6 toggle to the captured physical adapter.
+pub fn apply_to_adapter(
+    adapter: &crate::adapter::AdapterInfo,
+    disable: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        use crate::static_ipv4::macos::{self, AdapterSelector, Operation};
+        macos::apply(
+            AdapterSelector::BsdDevice(&adapter.stable_id),
+            Operation::Ipv6 { disable },
+        )
+    }
+    #[cfg(not(target_os = "macos"))]
+    apply(&adapter.friendly_name, disable)
 }
 
 /// Enables or disables IPv6 on `adapter_name` using native platform elevation.
@@ -74,7 +87,7 @@ pub fn apply(adapter_name: &str, disable: bool) -> Result<(), String> {
         network_manager::run_pkexec_nmcli(
             &pkexec,
             &nmcli,
-            &network_manager::activate_arguments(&uuid),
+            &network_manager::activate_arguments(&uuid, adapter_name),
         )
         .map_err(|error| format!("IPv6 配置已保存，但重新激活连接失败：{error}"))?;
         Ok(())
@@ -82,27 +95,11 @@ pub fn apply(adapter_name: &str, disable: bool) -> Result<(), String> {
 
     #[cfg(target_os = "macos")]
     {
-        use std::time::Duration;
-        let services = crate::adapter::command::read("networksetup", &["-listallnetworkservices"])
-            .ok_or_else(|| "无法读取 macOS 网络服务列表".to_string())?;
-        let hardware = crate::adapter::command::read("networksetup", &["-listallhardwareports"])
-            .unwrap_or_default();
-        let service = resolve_macos_service(&services, &hardware, adapter_name)?;
-        let args = macos_arguments(&service, disable);
-        let arg_refs: Vec<&str> = args.iter().map(String::as_str).collect();
-        let output =
-            crate::adapter::command::output("networksetup", &arg_refs, Duration::from_secs(10))
-                .map_err(|error| format!("执行 networksetup 失败：{error}"))?;
-        if output.status.success() {
-            Ok(())
-        } else {
-            let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-            Err(if stderr.is_empty() {
-                format!("networksetup 退出码 {:?}", output.status.code())
-            } else {
-                format!("networksetup 失败：{stderr}")
-            })
-        }
+        use crate::static_ipv4::macos::{self, AdapterSelector, Operation};
+        macos::apply(
+            AdapterSelector::HardwarePortOrBsdDevice(adapter_name),
+            Operation::Ipv6 { disable },
+        )
     }
 
     #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
@@ -159,58 +156,6 @@ pub(crate) fn linux_modify_arguments(uuid: &str, disable: bool) -> Vec<String> {
     ]
 }
 
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn resolve_macos_service(
-    services_output: &str,
-    hardware_ports_output: &str,
-    adapter_name: &str,
-) -> Result<String, String> {
-    let services: Vec<&str> = services_output
-        .lines()
-        .map(str::trim)
-        .filter(|line| {
-            !line.is_empty() && !line.starts_with("An asterisk") && !line.starts_with('*')
-        })
-        .collect();
-
-    if let Some(matched) = services.iter().find(|s| **s == adapter_name) {
-        return Ok((*matched).to_string());
-    }
-
-    // Also allow matching by BSD device name (e.g. "en0") via hardware ports.
-    let mut current_port: Option<&str> = None;
-    for line in hardware_ports_output.lines().map(str::trim) {
-        if let Some(port) = line.strip_prefix("Hardware Port: ") {
-            current_port = Some(port.trim());
-        } else if let Some(device) = line.strip_prefix("Device: ") {
-            if device.trim() == adapter_name
-                && let Some(port) = current_port.take()
-                && let Some(matched) = services.iter().find(|s| **s == port)
-            {
-                return Ok((*matched).to_string());
-            }
-            current_port = None;
-        }
-    }
-
-    Err(format!(
-        "未找到与网卡「{adapter_name}」匹配的 macOS 网络服务"
-    ))
-}
-
-#[cfg(any(target_os = "macos", test))]
-pub(crate) fn macos_arguments(service: &str, disable: bool) -> Vec<String> {
-    vec![
-        if disable {
-            "-setv6off"
-        } else {
-            "-setv6automatic"
-        }
-        .into(),
-        service.into(),
-    ]
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -259,33 +204,6 @@ mod tests {
         assert_eq!(
             linux_modify_arguments(uuid, false),
             vec!["connection", "modify", "uuid", uuid, "ipv6.method", "auto"]
-        );
-    }
-
-    #[test]
-    fn macos_service_resolution_and_arguments() {
-        let services = "An asterisk (*) denotes that a network service is disabled.\nWi-Fi\nUSB 10/100/1000 LAN\n*Disabled Service\n";
-        let hardware = "Hardware Port: Wi-Fi\nDevice: en0\nEthernet Address: aa:bb:cc:dd:ee:ff\n\nHardware Port: USB 10/100/1000 LAN\nDevice: en5\n";
-
-        assert_eq!(
-            resolve_macos_service(services, hardware, "Wi-Fi").unwrap(),
-            "Wi-Fi"
-        );
-        assert_eq!(
-            resolve_macos_service(services, hardware, "en0").unwrap(),
-            "Wi-Fi"
-        );
-        assert_eq!(
-            resolve_macos_service(services, hardware, "en5").unwrap(),
-            "USB 10/100/1000 LAN"
-        );
-        assert!(resolve_macos_service(services, hardware, "Disabled Service").is_err());
-        assert!(resolve_macos_service(services, hardware, "unknown").is_err());
-
-        assert_eq!(macos_arguments("Wi-Fi", true), vec!["-setv6off", "Wi-Fi"]);
-        assert_eq!(
-            macos_arguments("Wi-Fi", false),
-            vec!["-setv6automatic", "Wi-Fi"]
         );
     }
 }

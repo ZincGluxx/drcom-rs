@@ -23,7 +23,7 @@ authors = ["ZincGlux"]
 [workspace.dependencies]
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-base64 = "0.22"
+base64 = "0.23"
 
 # Shipping profile. The defaults (no LTO, 16 codegen units, symbols kept) were
 # leaving ~3.5 MB of the GUI binary on the table: Slint compiles to a wide call

@@ -113,9 +113,17 @@ fn main() -> Result<(), slint::PlatformError> {
     // can only ask for the release on the next turn of the event loop.
     let release_window_later: Rc<dyn Fn()> = {
         let release = Rc::clone(&release_window);
+        let backend = Rc::clone(&backend);
         Rc::new(move || {
             let release = Rc::clone(&release);
-            slint::Timer::single_shot(Duration::ZERO, move || release());
+            let backend = Rc::clone(&backend);
+            slint::Timer::single_shot(Duration::ZERO, move || {
+                // A tray activation may already have consumed the request and
+                // rebuilt the window. Never release that replacement.
+                if backend.take_release_request() {
+                    release();
+                }
+            });
         })
     };
 
@@ -125,18 +133,12 @@ fn main() -> Result<(), slint::PlatformError> {
         let slot = Rc::clone(&window);
         let release = Rc::clone(&release_window);
         let release_after_close = Rc::clone(&release_window_later);
-        let tray_unavailable = tray.is_none();
+        let release_on_hide = platform::can_release_window(tray.is_some());
         Rc::new(move || {
             // Something hid the window and the one-second timer has not picked
             // the request up yet: honour it now, or the window would be taken
             // away again right after being put on screen.
-            if backend.take_full_repaint() {
-                // A minimized window cannot be trusted to repaint completely:
-                // niri and Hyprland ignore the minimize request, and the
-                // software renderer then presents a stale, half-painted
-                // surface. Rebuild instead of unminimizing.
-                release();
-            } else if backend.take_release_request() {
+            if backend.take_release_request() {
                 release();
             } else if let Some(on_screen) = slot
                 .borrow()
@@ -160,23 +162,15 @@ fn main() -> Result<(), slint::PlatformError> {
             };
             built.global::<Theme>().set_scheme_override(scheme_override);
             built.set_custom_chrome(cfg!(target_os = "linux"));
-            #[cfg(target_os = "linux")]
-            {
-                use slint::winit_030::WinitWindowAccessor;
-                let weak = built.as_weak();
-                built.on_drag_window_requested(move || {
-                    if let Some(window) = weak.upgrade() {
-                        let _ = window
-                            .window()
-                            .with_winit_window(|native| native.drag_window());
-                    }
-                });
-            }
-            // Registered on every platform so the callback (and `minimize`) is
-            // not dead code off Linux; the button itself only exists in the
-            // Linux title bar.
-            let minimize_backend = Rc::clone(&backend);
-            built.on_minimize_window_requested(move || minimize_backend.minimize());
+            let minimizing = Rc::clone(&backend);
+            let release = Rc::clone(&release_after_close);
+            built.on_minimize_window_requested(move || {
+                // Minimize never logs out, even when close-to-tray is disabled.
+                minimizing.hide_to_tray("已最小化到后台");
+                if release_on_hide {
+                    release();
+                }
+            });
 
             // Slint's default response to the close button is to hide the window.
             // That is only half of what "关闭到托盘" means, so the decision is taken
@@ -188,7 +182,7 @@ fn main() -> Result<(), slint::PlatformError> {
             let release = Rc::clone(&release_after_close);
             built.window().on_close_requested(move || {
                 if closing.close_to_tray() {
-                    if cfg!(unix) || tray_unavailable {
+                    if !release_on_hide {
                         slint::CloseRequestResponse::KeepWindowShown
                     } else {
                         release();
@@ -251,18 +245,16 @@ fn main() -> Result<(), slint::PlatformError> {
         .any(|arg| matches!(arg.as_str(), "--tray" | "--silent" | "--background" | "-s"))
         || matches!(std::env::var("DRCOM_START_HIDDEN").as_deref(), Ok("1"))
         || std::env::var("DRCOM_SILENT").is_ok_and(|value| !value.is_empty() && value != "0");
-    // Unix retains a native Dock/taskbar window so activation does not depend on
-    // a new executable launch (Finder may send AppKit Reopen instead).
-    if !start_hidden || tray.is_none() || cfg!(unix) {
+    // Keep the same restorable entry for silent start as for close-to-background.
+    if !start_hidden || !platform::can_release_window(tray.is_some()) {
         open();
         if start_hidden && let Some(window) = window.borrow().as_ref() {
             window.window().set_minimized(true);
-            // The first real open must build a fresh window rather than
-            // restoring this minimized surface.
-            backend.request_full_repaint();
         }
     }
-    slint::run_event_loop_until_quit()
+    let result = slint::run_event_loop_until_quit();
+    backend.finish_webview();
+    result
 }
 
 #[cfg(test)]
@@ -301,12 +293,44 @@ mod theme_tests {
     }
 
     #[test]
-    fn custom_chrome_is_opt_in_and_can_be_enabled() {
+    fn linux_title_bar_routes_minimize_and_close_separately_at_both_size_limits() {
+        use slint::platform::{PointerEventButton, WindowEvent};
+        use std::cell::Cell;
+        use std::rc::Rc;
+
         i_slint_backend_testing::init_no_event_loop();
         let app = AppWindow::new().expect("headless Slint component");
         assert!(!app.get_custom_chrome());
         app.set_custom_chrome(true);
-        assert!(app.get_custom_chrome());
+        let minimized = Rc::new(Cell::new(0));
+        let closed = Rc::new(Cell::new(0));
+        let count = Rc::clone(&minimized);
+        app.on_minimize_window_requested(move || count.set(count.get() + 1));
+        let count = Rc::clone(&closed);
+        app.window().on_close_requested(move || {
+            count.set(count.get() + 1);
+            slint::CloseRequestResponse::KeepWindowShown
+        });
+        app.show().unwrap();
+        for (width, height) in [(360., 410.), (540., 700.)] {
+            app.window()
+                .set_size(slint::LogicalSize::new(width, height));
+            let click = |x| {
+                let position = slint::LogicalPosition::new(x, 22.);
+                let button = PointerEventButton::Left;
+                app.window()
+                    .dispatch_event(WindowEvent::PointerPressed { position, button });
+                app.window()
+                    .dispatch_event(WindowEvent::PointerReleased { position, button });
+            };
+            click(width - 68.);
+            assert_eq!(minimized.replace(0), 1);
+            assert_eq!(closed.get(), 0);
+            click(width - 32.);
+            assert_eq!(closed.replace(0), 1);
+            assert_eq!(minimized.get(), 0);
+        }
+        app.hide().unwrap();
     }
 
     #[test]
@@ -348,6 +372,31 @@ mod theme_tests {
                     "primary button",
                     theme.get_accent_primary_bg(),
                     theme.get_primary_button_text(),
+                ),
+                (
+                    "primary hover",
+                    theme.get_accent_hover(),
+                    theme.get_primary_button_text(),
+                ),
+                (
+                    "primary pressed",
+                    theme.get_accent_pressed(),
+                    theme.get_primary_button_text(),
+                ),
+                (
+                    "danger hover",
+                    theme.get_danger_hover(),
+                    theme.get_danger_text(),
+                ),
+                (
+                    "warning banner",
+                    theme.get_warning_soft(),
+                    theme.get_warning_text(),
+                ),
+                (
+                    "secondary action",
+                    theme.get_control_background(),
+                    theme.get_accent(),
                 ),
                 (
                     "danger banner",

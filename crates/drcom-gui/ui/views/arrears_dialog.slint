@@ -2,7 +2,7 @@ import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
 import { Card } from "../components/cards.slint";
 
-export component ArrearsDialog inherits Rectangle {
+export component ArrearsDialog inherits FocusScope {
     in property <string> arrears-message;
     in property <string> arrears-pay-url: "https://ip.jlu.edu.cn/pay/";
     in property <int> balance-status: 0;
@@ -13,40 +13,58 @@ export component ArrearsDialog inherits Rectangle {
     callback dismiss-requested();
     callback open-pay-url-requested();
 
-    background: #00000080;
+    Rectangle { background: #00000080; }
 
     TouchArea {
         // Block pointer events behind the modal backdrop.
     }
 
+    // Focus the safe default, and keep both Tab directions in the overlay.
+    init => { close-button.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.dismiss-requested();
+            return accept;
+        }
+        if event.text == Key.Tab || event.text == Key.Backtab {
+            if close-button.has-focus {
+                pay-button.focus();
+            } else {
+                close-button.focus();
+            }
+            return accept;
+        }
+        return reject;
+    }
+
     Card {
-        width: 300px;
+        width: min(344px, parent.width - 32px);
         height: dialog-content.preferred-height;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
 
         dialog-content := VerticalLayout {
-            padding: 14px;
-            spacing: 8px;
+            padding: 18px;
+            spacing: 10px;
 
             Text {
                 text: root.is-zero-reminder ? "余额不足提醒" : "账号已欠费";
                 color: root.is-zero-reminder ? Theme.warning-text : Theme.danger-text;
-                font-size: 14px;
+                font-size: 17px;
                 font-weight: 700;
             }
 
             if root.arrears-message != "" : Text {
                 text: root.arrears-message;
                 color: Theme.body-text;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
 
             Text {
                 text: root.is-zero-reminder ? "请前往自助服务平台及时充值，以免影响后续联网。" : "请前往自助服务平台缴费后重试。";
                 color: Theme.body-text;
-                font-size: 12px;
+                font-size: 13px;
                 wrap: word-wrap;
             }
 
@@ -63,7 +81,7 @@ export component ArrearsDialog inherits Rectangle {
                     Text {
                         text: root.arrears-pay-url;
                         color: Theme.accent;
-                        font-size: 11px;
+                        font-size: 12px;
                         wrap: word-wrap;
                     }
                 }
@@ -71,24 +89,24 @@ export component ArrearsDialog inherits Rectangle {
 
             HorizontalLayout {
                 padding-top: 2px;
-                spacing: 8px;
+                spacing: 10px;
 
-                ActionButton {
+                close-button := ActionButton {
                     horizontal-stretch: 1;
-                    height: 32px;
+                    height: 38px;
                     kind: "secondary";
-                    font-size: 12px;
+                    font-size: 13px;
                     text: "关闭";
                     clicked => {
                         root.dismiss-requested();
                     }
                 }
 
-                ActionButton {
+                pay-button := ActionButton {
                     horizontal-stretch: 1;
-                    height: 32px;
+                    height: 38px;
                     kind: "primary";
-                    font-size: 12px;
+                    font-size: 13px;
                     text: "前往缴费";
                     clicked => {
                         root.open-pay-url-requested();

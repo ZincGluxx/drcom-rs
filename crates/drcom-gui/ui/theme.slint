@@ -10,29 +10,25 @@ export global Theme {
         || (scheme-override != 1 && Palette.color-scheme == ColorScheme.dark);
 
     // Window & surface hierarchy
-    out property <color> window-background: dark ? #12151c : #f3f5f9;
+    out property <color> window-background: dark ? #12151c : #f4f7fc;
     out property <color> surface-background: dark ? #1a1e28 : #ffffff;
     out property <color> surface-subtle: dark ? #212633 : #f7f9fc;
-    out property <color> surface-border: dark ? #2c3344 : #e2e7f0;
+    out property <color> surface-border: dark ? #2c3344 : #dfe6f1;
     out property <color> hero-background: dark ? #192438 : #edf4ff;
     out property <color> divider: dark ? #282f3f : #e8edf4;
 
     // Typography
-    out property <color> heading-text: dark ? #f1f4f9 : #141821;
+    out property <color> heading-text: dark ? #f1f4f9 : #142036;
     out property <color> body-text: dark ? #c9d1df : #333d4b;
-    out property <color> muted-text: dark ? #94a0b4 : #596577;
+    out property <color> muted-text: dark ? #94a0b4 : #53627a;
 
     // Accent & primary action
-    out property <color> accent: dark ? #6ea8fe : #1d5fd6;
-    out property <color> accent-primary-bg: dark ? #2563eb : #1d5fd6;
-    out property <color> accent-hover: dark ? #3b82f6 : #174fb5;
+    out property <color> accent: dark ? #6ea8fe : #1959cb;
+    out property <color> accent-primary-bg: dark ? #2563eb : #1959cb;
+    out property <color> accent-hover: dark ? #205adc : #174fb5;
     out property <color> accent-pressed: dark ? #1d4ed8 : #124096;
     out property <color> accent-soft: dark ? #1d2d4a : #e8f0fe;
     out property <color> primary-button-text: #ffffff;
-
-    // Brand mark
-    out property <color> brand-mark-background: dark ? #2563eb : #1d5fd6;
-    out property <color> brand-mark-text: #ffffff;
 
     // Semantic statuses
     out property <color> online-text: dark ? #5ee29b : #157347;
@@ -42,6 +38,7 @@ export global Theme {
     out property <color> warning-border: dark ? #5c4618 : #f0cf85;
     out property <color> danger-text: dark ? #f87171 : #c62828;
     out property <color> danger-soft: dark ? #2f1b20 : #fdecec;
+    out property <color> danger-hover: dark ? #421f27 : #ffe1e1;
     out property <color> danger-border: dark ? #5c2b33 : #f6c9c9;
 
     // Inputs & interactive controls

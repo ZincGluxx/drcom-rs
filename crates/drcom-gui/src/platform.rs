@@ -2,7 +2,7 @@
 
 use std::io;
 use std::path::Path;
-use std::process::Command;
+use std::process::{Child, Command};
 
 /// Copy diagnostic text without putting it on the process command line.
 pub fn copy(text: &str) -> io::Result<()> {
@@ -328,28 +328,34 @@ pub(crate) fn validate_http_url(url: &str) -> io::Result<()> {
 /// Opens an `http://` or `https://` URL in the default system browser.
 pub fn open_url(url: &str) -> io::Result<()> {
     validate_http_url(url)?;
-    open_validated_url(url)
+    spawn_url_opener(url).map(detach_browser)
 }
 
-fn open_validated_url(url: &str) -> io::Result<()> {
+fn spawn_url_opener(url: &str) -> io::Result<Child> {
+    use std::process::Stdio;
+
     #[cfg(windows)]
-    {
+    let mut command = {
         use std::os::windows::process::CommandExt;
-        Command::new("rundll32.exe")
-            .args(["url.dll,FileProtocolHandler", url])
-            .creation_flags(0x08000000)
-            .spawn()?;
-        Ok(())
-    }
+        let mut command = Command::new("rundll32.exe");
+        command
+            .arg("url.dll,FileProtocolHandler")
+            .creation_flags(0x08000000);
+        command
+    };
     #[cfg(target_os = "macos")]
-    {
-        Command::new("/usr/bin/open").arg(url).spawn()?;
-        Ok(())
-    }
+    let mut command = Command::new("/usr/bin/open");
     #[cfg(target_os = "linux")]
+    let mut command = Command::new("xdg-open");
+    #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
-        Command::new("xdg-open").arg(url).spawn()?;
-        Ok(())
+        // Opener diagnostics can include the account-bearing URL.
+        command
+            .arg(url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
@@ -357,6 +363,40 @@ fn open_validated_url(url: &str) -> io::Result<()> {
             io::ErrorKind::Unsupported,
             "当前平台不支持打开网页",
         ))
+    }
+}
+
+fn detach_browser(child: Child) {
+    // Never block the frontend on the lifetime of a browser window. Unix
+    // retains the process table entry until its parent reaps the child.
+    #[cfg(unix)]
+    std::thread::spawn(move || {
+        let mut child = child;
+        let _ = child.wait();
+    });
+    #[cfg(not(unix))]
+    drop(child);
+}
+
+/// A running browser or a successful handoff to an existing instance both
+/// count as accepted. A launcher can also start and immediately fail.
+fn check_browser_start(mut child: Child) -> io::Result<()> {
+    use std::time::{Duration, Instant};
+
+    let deadline = Instant::now() + Duration::from_millis(450);
+    loop {
+        if let Some(status) = child.try_wait()? {
+            return if status.success() {
+                Ok(())
+            } else {
+                Err(io::Error::other(format!("浏览器启动失败（{status}）")))
+            };
+        }
+        if Instant::now() >= deadline {
+            detach_browser(child);
+            return Ok(());
+        }
+        std::thread::sleep(Duration::from_millis(20));
     }
 }
 
@@ -395,25 +435,39 @@ const PORTAL_PROFILE_PREFERENCES_JSON: &str = r#"{"https_first_mode_incognito":f
 const PORTAL_HTTP_DISABLE_FEATURES_ARG: &str = "--disable-features=HttpsUpgrades,HttpsFirstModeV2,HttpsFirstModeV2ForEngagedSites,HttpsFirstBalancedModeAutoEnable,EdgeAutomaticHttps";
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
-fn portal_profile_directory() -> std::path::PathBuf {
-    drcom_core::preferences::data_directory()
-        .map(|directory| directory.join("portal-webview"))
-        .unwrap_or_else(|_| std::env::temp_dir().join("drcom-portal-webview"))
+fn portal_profile_directory() -> io::Result<std::path::PathBuf> {
+    drcom_core::preferences::data_directory().map(|directory| directory.join("portal-webview"))
 }
 
 #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
 pub(crate) fn seed_profile_preferences(profile_dir: &Path, json: &str) -> io::Result<()> {
     use std::io::Write;
     let default_dir = profile_dir.join("Default");
-    std::fs::create_dir_all(&default_dir)?;
+    let mut builder = std::fs::DirBuilder::new();
+    builder.recursive(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        builder.mode(0o700);
+    }
+    builder.create(&default_dir)?;
     let prefs_path = default_dir.join("Preferences");
     match std::fs::OpenOptions::new()
         .write(true)
         .create_new(true)
-        .open(prefs_path)
+        .open(&prefs_path)
     {
-        Ok(mut file) => file.write_all(json.as_bytes()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(()),
+        Ok(mut file) => {
+            let result = file.write_all(json.as_bytes());
+            if result.is_err() {
+                drop(file);
+                let _ = std::fs::remove_file(&prefs_path);
+            }
+            result
+        }
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists && prefs_path.is_file() => {
+            Ok(())
+        }
         Err(error) => Err(error),
     }
 }
@@ -510,24 +564,23 @@ fn launch_chromium_app(
     program: &std::ffi::OsStr,
     url: &str,
     position: Option<(i32, i32)>,
-) -> io::Result<()> {
-    let profile_dir = portal_profile_directory();
-    let _ = seed_portal_profile_preferences(&profile_dir);
-    let _child = spawn_chromium_app(
+) -> io::Result<Child> {
+    let profile_dir = portal_profile_directory()?;
+    seed_portal_profile_preferences(&profile_dir)?;
+    spawn_chromium_app(
         program,
         url,
         (PORTAL_WINDOW_WIDTH, PORTAL_WINDOW_HEIGHT),
         position,
         &profile_dir,
         &[],
-    )?;
-    Ok(())
+    )
 }
 
 #[cfg(windows)]
 fn windows_portal_browsers() -> Vec<std::path::PathBuf> {
     let mut candidates = Vec::new();
-    let roots: Vec<std::path::PathBuf> = ["ProgramFiles(x86)", "ProgramFiles"]
+    let roots: Vec<std::path::PathBuf> = ["ProgramFiles(x86)", "ProgramFiles", "LOCALAPPDATA"]
         .into_iter()
         .filter_map(std::env::var_os)
         .map(std::path::PathBuf::from)
@@ -538,21 +591,23 @@ fn windows_portal_browsers() -> Vec<std::path::PathBuf> {
     for root in &roots {
         candidates.push(root.join(r"Google\Chrome\Application\chrome.exe"));
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA").map(std::path::PathBuf::from) {
-        candidates.push(local.join(r"Google\Chrome\Application\chrome.exe"));
+    for root in &roots {
+        candidates.push(root.join(r"Chromium\Application\chrome.exe"));
     }
     candidates
 }
 
 #[cfg(target_os = "macos")]
 fn macos_portal_browsers() -> Vec<std::path::PathBuf> {
-    let mut candidates = vec![
-        std::path::PathBuf::from("/Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"),
-        std::path::PathBuf::from("/Applications/Google Chrome.app/Contents/MacOS/Google Chrome"),
-    ];
-    if let Some(home) = std::env::var_os("HOME").map(std::path::PathBuf::from) {
-        candidates.push(home.join("Applications/Microsoft Edge.app/Contents/MacOS/Microsoft Edge"));
-        candidates.push(home.join("Applications/Google Chrome.app/Contents/MacOS/Google Chrome"));
+    use std::path::PathBuf;
+
+    let user_apps = std::env::var_os("HOME").map(|home| PathBuf::from(home).join("Applications"));
+    let system_apps = PathBuf::from("/Applications");
+    let mut candidates = Vec::new();
+    for browser in ["Microsoft Edge", "Google Chrome", "Chromium"] {
+        for root in std::iter::once(&system_apps).chain(user_apps.as_ref()) {
+            candidates.push(root.join(format!("{browser}.app/Contents/MacOS/{browser}")));
+        }
     }
     candidates
 }
@@ -586,33 +641,44 @@ pub(crate) fn chromium_browser_candidates() -> Vec<std::ffi::OsString> {
     }
 }
 
-/// Finds the first available Chromium-based browser executable on this platform.
-pub(crate) fn find_chromium_browser() -> Option<std::ffi::OsString> {
-    chromium_browser_candidates().into_iter().next()
-}
-
 #[cfg(target_os = "linux")]
 fn find_linux_chromium_browsers() -> Vec<std::ffi::OsString> {
-    use std::os::unix::fs::PermissionsExt;
-
     let Some(path_var) = std::env::var_os("PATH") else {
         return Vec::new();
     };
     let dirs: Vec<std::path::PathBuf> = std::env::split_paths(&path_var).collect();
+    linux_chromium_browsers_in(&dirs)
+}
+
+#[cfg(target_os = "linux")]
+fn linux_chromium_browsers_in(dirs: &[std::path::PathBuf]) -> Vec<std::ffi::OsString> {
+    use std::os::unix::fs::PermissionsExt;
+
     let mut found = Vec::new();
+    let mut seen = std::collections::HashSet::new();
     for program in [
         "microsoft-edge",
+        "microsoft-edge-stable",
         "google-chrome",
+        "google-chrome-stable",
         "chromium",
         "chromium-browser",
     ] {
-        for dir in &dirs {
+        for dir in dirs {
             let candidate = dir.join(program);
             if candidate.is_file()
                 && let Ok(meta) = std::fs::metadata(&candidate)
                 && (meta.permissions().mode() & 0o111) != 0
             {
-                found.push(candidate.into_os_string());
+                // Stable and unversioned commands may point to the same binary.
+                // Launch the original path so wrapper scripts keep their name.
+                if seen.insert(
+                    candidate
+                        .canonicalize()
+                        .unwrap_or_else(|_| candidate.clone()),
+                ) {
+                    found.push(candidate.into_os_string());
+                }
                 break;
             }
         }
@@ -640,23 +706,35 @@ pub(crate) fn centered_window_position_for_size(width: i32, height: i32) -> Opti
     }
 }
 
-/// Opens the post-login portal URL in a standalone chromeless WebView-style app
-/// window (centered on Windows), falling back to the default system browser.
+fn launch_portal_with_fallback(
+    candidates: Vec<std::ffi::OsString>,
+    mut launch: impl FnMut(&std::ffi::OsStr) -> io::Result<Child>,
+    fallback: impl FnOnce() -> io::Result<Child>,
+) -> io::Result<()> {
+    for candidate in candidates {
+        if launch(&candidate).and_then(check_browser_start).is_ok() {
+            return Ok(());
+        }
+    }
+    fallback().and_then(check_browser_start)
+}
+
+/// Opens the post-login portal in a Chromium app window or the default
+/// browser. Call from a worker thread because checking startup takes time.
 pub fn open_portal_window(url: &str) -> io::Result<()> {
     validate_http_url(url)?;
     #[cfg(any(windows, target_os = "macos", target_os = "linux"))]
     {
         let position = centered_window_position_for_size(PORTAL_WINDOW_WIDTH, PORTAL_WINDOW_HEIGHT);
-        for candidate in chromium_browser_candidates() {
-            if launch_chromium_app(candidate.as_os_str(), url, position).is_ok() {
-                return Ok(());
-            }
-        }
-        open_validated_url(url)
+        launch_portal_with_fallback(
+            chromium_browser_candidates(),
+            |program| launch_chromium_app(program, url, position),
+            || spawn_url_opener(url),
+        )
     }
     #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
     {
-        open_validated_url(url)
+        open_url(url)
     }
 }
 
@@ -670,8 +748,76 @@ pub fn font_family() -> &'static str {
     }
 }
 
-/// Reused from the Linux branch. No watcher (e.g. stock GNOME) must not mean
-/// an inaccessible hidden window. The caller minimizes to the dock instead.
+/// Returns whether a tray icon is exposed to the user as the primary
+/// background restore/quit control.
+///
+/// macOS keeps the Settings inline quit button and "关闭到后台" copy even when
+/// a menu bar item exists, so users never lose an obvious quit action if the
+/// status item is hidden by notch/menu-bar clutter.
+pub fn has_tray_ui(has_tray: bool) -> bool {
+    has_tray_ui_for(cfg!(target_os = "macos"), has_tray)
+}
+
+fn has_tray_ui_for(is_macos: bool, has_tray: bool) -> bool {
+    has_tray && !is_macos
+}
+
+#[cfg(any(target_os = "linux", test))]
+fn is_wayland_env(wayland_display: Option<&str>, xdg_session_type: Option<&str>) -> bool {
+    wayland_display.is_some_and(|display| !display.is_empty())
+        || xdg_session_type.is_some_and(|session| session.eq_ignore_ascii_case("wayland"))
+}
+
+#[cfg(target_os = "linux")]
+fn is_wayland_session() -> bool {
+    let wayland_display = std::env::var("WAYLAND_DISPLAY").ok();
+    let xdg_session_type = std::env::var("XDG_SESSION_TYPE").ok();
+    is_wayland_env(wayland_display.as_deref(), xdg_session_type.as_deref())
+}
+
+/// Returns whether hiding the window to the tray or background should hide and
+/// release the Slint component rather than calling `set_minimized(true)`.
+///
+/// - Windows releases when a tray icon exists so single-instance/tray reopen
+///   builds a fresh render target.
+/// - macOS keeps the native minimized Dock window because Finder sends AppKit
+///   Reopen instead of launching a second executable.
+/// - Linux releases whenever a tray icon exists (on both X11 and Wayland) or
+///   under Wayland, because compositors such as niri and Hyprland ignore
+///   `set_minimized(true)` outright; users can restore via tray or single-instance
+///   relaunch, and quit via tray or Settings' inline quit button.
+pub fn can_release_window(has_tray: bool) -> bool {
+    #[cfg(target_os = "linux")]
+    let is_wayland = is_wayland_session();
+    #[cfg(not(target_os = "linux"))]
+    let is_wayland = false;
+    can_release_window_for(
+        cfg!(windows),
+        cfg!(target_os = "linux"),
+        has_tray,
+        is_wayland,
+    )
+}
+
+fn can_release_window_for(
+    is_windows: bool,
+    is_linux: bool,
+    has_tray: bool,
+    is_wayland: bool,
+) -> bool {
+    if is_linux {
+        has_tray || is_wayland
+    } else if is_windows {
+        has_tray
+    } else {
+        // Finder sends Reopen to a running application rather than starting a
+        // second process. Retain the native window so the Dock can restore it.
+        false
+    }
+}
+
+/// A watcher alone is not enough: a desktop must have an active host that
+/// will render the tray icon. If the check fails, keep the window restorable.
 pub fn tray_available() -> bool {
     #[cfg(target_os = "linux")]
     {
@@ -679,31 +825,38 @@ pub fn tray_available() -> bool {
             .args([
                 "--user",
                 "--timeout=2",
-                "status",
+                "get-property",
                 "org.kde.StatusNotifierWatcher",
+                "/StatusNotifierWatcher",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
             ])
             .output()
+            && output.status.success()
         {
-            return output.status.success();
+            return output.stdout.trim_ascii() == b"b true";
         }
-        if let Ok(output) = Command::new("gdbus")
+        Command::new("gdbus")
             .args([
                 "call",
                 "--session",
+                "--timeout",
+                "2",
                 "--dest",
-                "org.freedesktop.DBus",
-                "--object-path",
-                "/org/freedesktop/DBus",
-                "--method",
-                "org.freedesktop.DBus.NameHasOwner",
                 "org.kde.StatusNotifierWatcher",
+                "--object-path",
+                "/StatusNotifierWatcher",
+                "--method",
+                "org.freedesktop.DBus.Properties.Get",
+                "org.kde.StatusNotifierWatcher",
+                "IsStatusNotifierHostRegistered",
             ])
             .output()
-        {
-            return output.status.success()
-                && String::from_utf8_lossy(&output.stdout).contains("true");
-        }
+            .is_ok_and(|output| {
+                output.status.success() && output.stdout.trim_ascii() == b"(<true>,)"
+            })
     }
+    #[cfg(not(target_os = "linux"))]
     true
 }
 
@@ -767,6 +920,81 @@ pub fn scheme_hint() -> Option<i32> {
 #[cfg(test)]
 mod tests {
     use super::{centered_window_position, open_portal_window, validate_http_url};
+
+    // Use a local process that exits immediately, without reading a user
+    // profile, launching a browser or navigating to a URL.
+    fn launcher(success: bool) -> std::io::Result<std::process::Child> {
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            std::process::Command::new("cmd.exe")
+                .args(["/D", "/C", if success { "exit 0" } else { "exit 7" }])
+                .creation_flags(0x08000000)
+                .spawn()
+        }
+        #[cfg(unix)]
+        {
+            std::process::Command::new(if success {
+                "/usr/bin/true"
+            } else {
+                "/usr/bin/false"
+            })
+            .spawn()
+        }
+    }
+
+    #[test]
+    fn failed_browser_retries_next_candidate_and_accepts_successful_handoff() {
+        let mut calls = Vec::new();
+        super::launch_portal_with_fallback(
+            vec!["first".into(), "second".into(), "third".into()],
+            |program| {
+                calls.push(program.to_string_lossy().into_owned());
+                launcher(program == std::ffi::OsStr::new("second"))
+            },
+            || panic!("successfully handed off to the second browser"),
+        )
+        .unwrap();
+        assert_eq!(calls, ["first", "second"]);
+    }
+
+    #[test]
+    fn startup_errors_reach_system_browser_and_report_opener_failure() {
+        let mut fallback_used = false;
+        let result = super::launch_portal_with_fallback(
+            vec!["unavailable".into(), "failed".into()],
+            |program| {
+                if program == std::ffi::OsStr::new("unavailable") {
+                    Err(std::io::Error::other("profile unavailable"))
+                } else {
+                    launcher(false)
+                }
+            },
+            || {
+                fallback_used = true;
+                launcher(false)
+            },
+        );
+        assert!(fallback_used);
+        assert!(result.is_err());
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_discovery_accepts_stable_names_and_deduplicates_aliases() {
+        use std::os::unix::fs::symlink;
+        let dir = std::env::temp_dir().join(format!("drcom-browser-test-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let edge = dir.join("microsoft-edge-stable");
+        let chrome = dir.join("google-chrome-stable");
+        let alias = dir.join("chromium");
+        symlink("/usr/bin/true", &edge).unwrap();
+        symlink("/usr/bin/false", &chrome).unwrap();
+        symlink(&chrome, &alias).unwrap();
+        let found = super::linux_chromium_browsers_in(std::slice::from_ref(&dir));
+        std::fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(found, [edge.into_os_string(), chrome.into_os_string()]);
+    }
 
     #[test]
     fn open_url_validation_allows_http_https_and_rejects_other_schemes() {
@@ -858,6 +1086,44 @@ mod tests {
             std::fs::read_to_string(&prefs_path).expect("should keep existing Preferences");
         assert_eq!(preserved, "{\"custom\":true}");
 
+        // A non-directory parent cannot be an initialized browser profile.
+        assert!(seed_portal_profile_preferences(&prefs_path).is_err());
+
         let _ = std::fs::remove_dir_all(&temp_dir);
+    }
+
+    #[test]
+    fn wayland_detection_recognizes_wayland_display_and_session_type() {
+        use super::is_wayland_env;
+
+        assert!(is_wayland_env(Some("wayland-0"), Some("x11")));
+        assert!(is_wayland_env(None, Some("wayland")));
+        assert!(is_wayland_env(Some(""), Some("Wayland")));
+        assert!(!is_wayland_env(Some(""), Some("x11")));
+        assert!(!is_wayland_env(None, None));
+    }
+
+    #[test]
+    fn release_window_policy_preserves_hide_on_wayland_and_tray_platforms() {
+        use super::{can_release_window_for, has_tray_ui_for};
+
+        // Linux: release whenever tray is present (X11 or Wayland) or on Wayland without tray.
+        assert!(can_release_window_for(false, true, true, false));
+        assert!(can_release_window_for(false, true, true, true));
+        assert!(can_release_window_for(false, true, false, true));
+        assert!(!can_release_window_for(false, true, false, false));
+
+        // Windows: release only when tray is present.
+        assert!(can_release_window_for(true, false, true, false));
+        assert!(!can_release_window_for(true, false, false, false));
+
+        // macOS: keep native minimized Dock window even with menu bar item.
+        assert!(!can_release_window_for(false, false, true, false));
+        assert!(!can_release_window_for(false, false, false, false));
+
+        // Tray UI label/inline-quit exposure: Windows/Linux follow tray presence; macOS keeps inline quit.
+        assert!(has_tray_ui_for(false, true));
+        assert!(!has_tray_ui_for(false, false));
+        assert!(!has_tray_ui_for(true, true));
     }
 }

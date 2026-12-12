@@ -1,6 +1,6 @@
 import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { StatusPill, SegmentedTabs } from "components/controls.slint";
+import { ActionButton, StatusPill, SegmentedTabs } from "components/controls.slint";
 import { ConnectView } from "views/connect_view.slint";
 import { NetworkView } from "views/network_view.slint";
 import { SettingsView } from "views/settings_view.slint";
@@ -8,6 +8,13 @@ import { NetworkEditorView } from "views/network_editor.slint";
 import { ArrearsDialog } from "views/arrears_dialog.slint";
 
 export { Theme } from "theme.slint";
+
+export struct EditorFields {
+    ip: string,
+    mask: string,
+    gateway: string,
+    dns: string,
+}
 
 export component AppTray inherits SystemTrayIcon {
     // Declared here rather than assigned to the builtin `tooltip` from Rust: a
@@ -31,22 +38,24 @@ export component AppTray inherits SystemTrayIcon {
 export component AppWindow inherits Window {
     title: "DrCom 校园网助手";
     icon: @image-url("../assets/icon-128.png");
-    preferred-width: 360px;
-    preferred-height: 410px;
+    preferred-width: 400px;
+    preferred-height: 500px;
     min-width: 360px;
     min-height: 410px;
-    max-width: 360px;
-    max-height: 410px;
+    max-width: 540px;
+    max-height: 700px;
     in property <bool> custom-chrome: false;
     no-frame: root.custom-chrome;
-    callback drag-window-requested();
+    resize-border-width: root.custom-chrome ? 5px : 0px;
     callback minimize-window-requested();
     in-out property <string> ui-font-family;
     in-out property <bool> tray-available: true;
     default-font-family: ui-font-family;
-    default-font-size: 12px;
+    default-font-size: 13px;
     background: Theme.window-background;
 
+    private property <bool> compact: root.height < 470px;
+    in-out property <string> session-username;
     in-out property <string> username;
     in-out property <string> password;
     in-out property <string> connection-state: "未连接";
@@ -85,11 +94,26 @@ export component AppWindow inherits Window {
     in-out property <string> config-status: "未保存";
     in-out property <bool> session-active: false;
     in-out property <bool> online: false;
-    private property <bool> show-password: false;
+    out property <bool> show-password: false;
+    out property <string> notice: "";
+
+    public function notify(message: string) {
+        root.notice = message;
+        notice-timer.restart();
+    }
+
+    notice-timer := Timer {
+        running: root.notice != "";
+        interval: 6s;
+        triggered => { root.notice = ""; }
+    }
+
     in-out property <bool> network-editor-visible: false;
     in-out property <bool> network-busy: false;
     in-out property <bool> self-service-busy: false;
     in-out property <string> edit-adapter-name;
+    // Last values supplied by the backend, independent of the editable draft.
+    in-out property <EditorFields> editor-seed;
     in-out property <string> edit-ip;
     in-out property <string> edit-mask;
     in-out property <string> edit-gateway;
@@ -132,105 +156,105 @@ export component AppWindow inherits Window {
     callback import-file-requested();
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
+    callback open-portal-requested();
     callback disable-ipv6-toggled(bool);
     callback open-pay-url-requested();
     callback dismiss-arrears-dialog-requested();
+    callback quit-requested();
+
+    // The compact window shares one viewport. Never carry the scroll offset
+    // of a longer page into a different tab or into/out of the editor.
+    function reset-view() {
+        content.content-y = 0px;
+        root.show-password = false;
+    }
+    changed active-tab => { root.reset-view(); }
+    changed network-editor-visible => { root.reset-view(); }
+    changed arrears-dialog-visible => { root.show-password = false; }
+    changed session-active => {
+        if root.active-tab == 0 { root.reset-view(); }
+    }
 
     VerticalLayout {
-        padding-top: root.custom-chrome ? 0px : 8px;
-        spacing: 6px;
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: root.height;
+        padding-top: root.compact ? 6px : 12px;
+        spacing: root.compact ? 6px : 10px;
 
-        if root.custom-chrome : HorizontalLayout {
-            height: 34px;
-            padding-left: 10px;
-            spacing: 6px;
-            Rectangle {
+        // The same header serves as a title bar on Linux, including compositors
+        // without server-side decorations. Keep the buttons outside the drag area.
+        HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            height: 30px;
+            spacing: 8px;
+
+            WindowMoveArea {
                 horizontal-stretch: 1;
-                background: transparent;
-                TouchArea {
-                    pointer-event(event) => {
-                        if event.button == PointerEventButton.left && event.kind == PointerEventKind.down {
-                            root.drag-window-requested();
+                enabled: root.custom-chrome;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Rectangle {
+                        width: 26px;
+                        Image {
+                            width: 26px;
+                            height: 26px;
+                            y: (parent.height - self.height) / 2;
+                            source: @image-url("../assets/icon-32.png");
+                        }
+                    }
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: root.title;
+                        color: Theme.heading-text;
+                        font-size: root.custom-chrome ? 14px : 16px;
+                        font-weight: 700;
+                        vertical-alignment: center;
+                        overflow: elide;
+                    }
+                    Rectangle {
+                        width: pill.preferred-width;
+                        pill := StatusPill {
+                            y: (parent.height - self.height) / 2;
+                            connection-phase: root.connection-phase;
+                            text: root.connection-state;
                         }
                     }
                 }
-                HorizontalLayout {
-                    spacing: 6px;
-                    Image { width: 20px; height: 20px; source: @image-url("../assets/icon-32.png"); }
-                    Text {
-                        horizontal-stretch: 1;
-                        text: "DrCom 校园网助手";
-                        color: Theme.heading-text;
-                        vertical-alignment: center;
-                        font-size: 12px;
-                        overflow: elide;
-                    }
-                    StatusPill { connection-phase: root.connection-phase; text: root.connection-state; }
+            }
+
+            if root.custom-chrome : HorizontalLayout {
+                spacing: 4px;
+                ActionButton {
+                    width: 32px;
+                    height: 30px;
+                    kind: "ghost";
+                    ghost-text-color: Theme.heading-text;
+                    font-size: 18px;
+                    text: "−";
+                    accessible-label: "最小化";
+                    clicked => { root.minimize-window-requested(); }
                 }
-            }
-            Rectangle {
-                width: 34px;
-                background: minimize-touch.has-hover ? Theme.control-hover : transparent;
-                accessible-role: button;
-                accessible-label: "最小化";
-                minimize-touch := TouchArea { clicked => { root.minimize-window-requested(); } }
-                Text { text: "−"; color: Theme.heading-text; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-            }
-            Rectangle {
-                width: 34px;
-                background: close-touch.has-hover ? Theme.danger-soft : transparent;
-                accessible-role: button;
-                accessible-label: "关闭";
-                close-touch := TouchArea { clicked => { root.close(); } }
-                Text { text: "×"; color: Theme.heading-text; font-size: 18px; horizontal-alignment: center; vertical-alignment: center; }
-            }
-        }
-
-        // Top Header
-        if !root.custom-chrome : HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
-            height: 26px;
-            spacing: 6px;
-
-            Rectangle {
-                width: 20px;
-                background: transparent;
-
-                Image {
-                    width: 20px;
-                    height: 20px;
-                    y: (parent.height - self.height) / 2;
-                    source: @image-url("../assets/icon-32.png");
-                }
-            }
-
-            Text {
-                horizontal-stretch: 1;
-                text: "DrCom";
-                color: Theme.heading-text;
-                font-size: 13px;
-                font-weight: 700;
-                vertical-alignment: center;
-                overflow: elide;
-            }
-
-            Rectangle {
-                width: pill.preferred-width;
-                background: transparent;
-
-                pill := StatusPill {
-                    y: (parent.height - self.height) / 2;
-                    connection-phase: root.connection-phase;
-                    text: root.online ? ("已连接 · " + root.duration) : root.connection-state;
+                ActionButton {
+                    width: 32px;
+                    height: 30px;
+                    kind: "ghost";
+                    ghost-text-color: Theme.heading-text;
+                    font-size: 18px;
+                    text: "×";
+                    accessible-label: "关闭";
+                    clicked => { root.close(); }
                 }
             }
         }
 
         // 3-Tab Segmented Bar
         if !root.network-editor-visible : HorizontalLayout {
-            padding-left: 10px;
-            padding-right: 10px;
+            padding-left: 16px;
+            padding-right: 16px;
 
             SegmentedTabs {
                 active-tab <=> root.active-tab;
@@ -238,15 +262,20 @@ export component AppWindow inherits Window {
         }
 
         // Main Scrollable Content
-        ScrollView {
+        content := ScrollView {
             vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
 
             VerticalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                padding-bottom: 6px;
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: root.compact ? 6px : 12px;
 
                 if !root.network-editor-visible && root.active-tab == 0 : ConnectView {
+                    network-busy: root.network-busy || root.ipv6-busy;
+                    compact: root.compact;
+                    session-username: root.session-username;
                     connection-state: root.connection-state;
                     status-detail: root.status-detail;
                     online: root.online;
@@ -283,15 +312,18 @@ export component AppWindow inherits Window {
 
                     connect-requested(u, p, ar) => { root.connect-requested(u, p, ar); }
                     disconnect-requested() => { root.disconnect-requested(); }
+                    open-portal-requested() => { root.open-portal-requested(); }
                     refresh-requested() => { root.refresh-requested(); }
                     save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     open-pay-url-requested() => { root.open-pay-url-requested(); }
                 }
 
                 if !root.network-editor-visible && root.active-tab == 1 : NetworkView {
-                    session-active: root.session-active;
+                    compact: root.compact;
+                    session-active: root.session-active || root.ipv6-busy || root.network-busy;
                     adapter-name: root.adapter-name;
                     ipv4-address: root.ipv4-address;
+                    mac-address: root.mac-address;
                     gateway: root.gateway;
                     dns: root.dns;
                     ipv6: root.ipv6;
@@ -315,6 +347,8 @@ export component AppWindow inherits Window {
                     refresh-requested() => { root.refresh-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
                     import-webview-requested() => { root.import-webview-requested(); }
+                    import-clipboard-requested() => { root.import-clipboard-requested(); }
+                    import-file-requested() => { root.import-file-requested(); }
                     probe-requested(k) => { root.probe-requested(k); }
                     copy-requested() => { root.copy-requested(); }
                     export-requested() => { root.export-requested(); }
@@ -322,6 +356,7 @@ export component AppWindow inherits Window {
 
                 if !root.network-editor-visible && root.active-tab == 2 : SettingsView {
                     session-active: root.session-active;
+                    compact: root.compact;
                     tray-available: root.tray-available;
                     username: root.username;
                     password: root.password;
@@ -340,6 +375,7 @@ export component AppWindow inherits Window {
                     disable-ipv6-toggled(v) => { root.disable-ipv6-toggled(v); }
                     save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
                     clear-password-requested() => { root.clear-password-requested(); }
+                    quit-requested() => { root.quit-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
                     system-network-requested() => { root.system-network-requested(); }
                 }
@@ -369,6 +405,43 @@ export component AppWindow inherits Window {
                     vertical-stretch: 1;
                     min-height: 0px;
                     background: transparent;
+                }
+            }
+        }
+
+        // Reserve space while feedback is visible so it never covers a control.
+        if root.notice != "" && !root.arrears-dialog-visible : VerticalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            padding-bottom: 10px;
+            Rectangle {
+                background: Theme.accent-soft;
+                border-radius: 10px;
+                HorizontalLayout {
+                    padding: 8px;
+                    spacing: 6px;
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.notice;
+                        wrap: char-wrap;
+                        max-lines: 5;
+                        overflow: elide;
+                        color: Theme.body-text;
+                        vertical-alignment: center;
+                        font-size: 12px;
+                    }
+                    Text {
+                        width: 38px;
+                        min-height: 26px;
+                        text: "关闭";
+                        color: Theme.accent;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { root.notice = ""; }
+                        }
+                    }
                 }
             }
         }

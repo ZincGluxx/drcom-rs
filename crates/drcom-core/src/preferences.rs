@@ -89,8 +89,58 @@ pub fn load(path: &Path) -> io::Result<Preferences> {
 
 #[cfg(windows)]
 pub fn save(path: &Path, prefs: &Preferences) -> io::Result<()> {
+    let _guard = WRITE_LOCK
+        .lock()
+        .map_err(|_| io::Error::other("配置存储锁不可用"))?;
+    save_unlocked(path, prefs)
+}
+
+#[cfg(windows)]
+static WRITE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(windows)]
+fn save_unlocked(path: &Path, prefs: &Preferences) -> io::Result<()> {
     let bytes = crypt(&serde_json::to_vec(prefs).map_err(io::Error::other)?, true)?;
     atomic_write(path, &bytes)
+}
+
+/// Background operations never own credentials or login preferences.
+#[derive(Default)]
+pub struct MetadataUpdate {
+    pub disable_ipv6: Option<bool>,
+    pub balance: Option<BalanceRecord>,
+    pub registered_mac: Option<String>,
+}
+
+/// Merge only the fields supplied by an import, reminder or IPv6 operation.
+pub fn update_metadata(path: &Path, update: MetadataUpdate) -> io::Result<()> {
+    #[cfg(any(target_os = "macos", target_os = "linux"))]
+    return secure::update_metadata(path, update);
+    #[cfg(windows)]
+    {
+        let _guard = WRITE_LOCK
+            .lock()
+            .map_err(|_| io::Error::other("配置存储锁不可用"))?;
+        let mut prefs = load(path)?;
+        if let Some(enabled) = update.disable_ipv6 {
+            prefs.disable_ipv6 = enabled;
+        }
+        if update.balance.is_some() {
+            prefs.balance = update.balance;
+        }
+        if update.registered_mac.is_some() {
+            prefs.registered_mac = update.registered_mac;
+        }
+        save_unlocked(path, &prefs)
+    }
+    #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
+    {
+        let _ = (path, update);
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "当前平台不支持安全凭据存储",
+        ))
+    }
 }
 
 /// Explicit recovery API: read settings without accessing a failed/locked Unix
@@ -412,6 +462,21 @@ mod tests {
         };
         save(&path, &prefs).unwrap();
         assert!(load(&path).unwrap() == prefs);
+        update_metadata(
+            &path,
+            MetadataUpdate {
+                disable_ipv6: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert!(
+            load(&path).unwrap()
+                == Preferences {
+                    disable_ipv6: false,
+                    ..prefs
+                }
+        );
         save(&path, &Preferences::default()).unwrap();
         assert!(load(&path).unwrap() == Preferences::default());
         std::fs::remove_file(path).unwrap();

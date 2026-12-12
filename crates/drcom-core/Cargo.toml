@@ -19,7 +19,7 @@ socket2 = "0.6"
 
 # Native platform services; Windows retains DPAPI and the IP Helper APIs.
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.52", features = [
+windows-sys = { version = "0.101", features = [
     "Win32_Foundation",
     # MultiByteToWideChar, used to turn the GBK text the authentication server
     # sends back into something a Chinese Windows user can read.
@@ -39,10 +39,12 @@ libc = "0.2"
 encoding_rs = "0.8"
 
 [target.'cfg(target_os = "macos")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["apple-native"] }
+keyring-core = "1"
+apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
 [target.'cfg(target_os = "linux")'.dependencies]
-keyring = { version = "3.6.3", default-features = false, features = ["sync-secret-service", "crypto-rust"] }
+keyring-core = "1"
+zbus-secret-service-keyring-store = { version = "1", features = ["crypto-rust"] }
 
 [dev-dependencies]
 serde_json = { workspace = true }

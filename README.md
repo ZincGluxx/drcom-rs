@@ -12,17 +12,20 @@
 
 ## ✨ 核心特性
 
-- **极简双主题桌面端（`360×410`）**
-  - 「连接 / 网络 / 设置」三标签页卡片式布局，自动跟随系统浅色与暗色主题（可通过 `DRCOM_THEME=light|dark` 覆盖）。
-  - 支持系统托盘最小化（无托盘宿主环境保留可恢复任务栏/Dock 入口）、单实例唤醒与跨平台安全凭据存储（Windows DPAPI / macOS Keychain / Linux Secret Service）。
+- **可调整大小的双主题桌面端**
+  - 主窗口使用 Slint 软件渲染，默认客户区为 `400×500` 逻辑像素，最小 `360×410`，最大 `540×700`。内容较长时可纵向滚动。
+  - 「连接 / 网络诊断 / 设置」三个标签页跟随系统浅色与暗色主题，可通过 `DRCOM_THEME=light|dark` 覆盖。
+  - 支持关闭到后台和单实例唤醒。无托盘时，Windows 和 Linux X11 保留任务栏入口，macOS 保留 Dock 窗口，Linux Wayland 隐藏窗口后可再次启动程序唤回。
+  - 使用系统凭据存储（Windows DPAPI / macOS Keychain / Linux Secret Service）。
 - **自助服务平台导入与余额 / MAC 核对**
-  - 支持一键拉起轻量 WebView 登录校园网自助服务平台（`https://ip.jlu.edu.cn/pay/info.php`），手动完成密码与验证码登录后点击「信息」即可直接抓取网页结果并自动导入账号、绑定 MAC、静态 IPv4 参数与当前余额（同时保留剪贴板与网页保存文件导入作为回退方式）。
-  - 按每月 20 元（2 月、7 月寒暑假免扣费）本地估算校园网余额，在「连接 / 网络」页展示状态徽标，并在余额归零（首次）或预计欠费（每次登录）时弹窗提醒前往缴费；当本机物理网卡 MAC 与登记 MAC 不一致时自动发出警告。
+  - 断开连接后，在「网络诊断」点「从自助平台导入」。客户端会调用本机 Edge、Chrome 或 Chromium 打开独立窗口。手动登录并点击「信息」后，可导入账号、登记 MAC、IPv4 参数和余额。请核对参数后再应用网络设置。
+  - 没有兼容浏览器或无法读取页面时，可用其他浏览器访问[自助平台](https://ip.jlu.edu.cn/pay/info.php)，复制信息页文字或保存网页，再在「网络诊断」选择「剪贴板导入」或「文件导入」。[各平台所需工具](docs/platforms.md#自助平台与校园网之窗)
+  - 按每月 20 元（2 月、7 月寒暑假免扣费）本地估算校园网余额，在「连接 / 网络诊断」页展示状态徽标，并在余额归零（首次）或预计欠费（每次登录）时弹窗提醒前往缴费；当本机物理网卡 MAC 与登记 MAC 不一致时自动发出警告。
 - **原生认证保活与欠费弹窗引导**
   - 逐字节对齐校园网实战协议，支持多认证服务器自动切换、逐网卡源 IP / 出接口绑定（`IP_UNICAST_IF` / `IP_BOUND_IF` / `SO_BINDTODEVICE`）、主机路由管理与长时自动重连保活。
   - 登录被拒绝且识别为欠费或停机时，自动弹出居中欠费提示窗并引导前往自助缴费平台 [`https://ip.jlu.edu.cn/pay/`](https://ip.jlu.edu.cn/pay/)。
 - **可选的登录成功校园网公告弹窗**
-  - 设置页提供「登录后打开网页」开关（**默认关闭**）。开启后，认证成功时将在独立居中的轻量 WebView 窗口（`680×480` 无地址栏应用窗口，若环境无 Edge/Chrome/Chromium 运行时则自动回退系统默认浏览器）打开 `http://login.jlu.edu.cn/notice.php?id=<账号>`。
+  - 「登录后打开校园网之窗」默认关闭。开启后每次登录成功打开一次，保存设置后下次启动沿用。在线时也可在「连接」页手动打开。优先使用独立浏览器窗口，无法启动时尝试系统默认浏览器。学校公告网址使用 HTTP，查询参数包含当前登录账号。
 - **命令行 `drcom-cli` 与无界面 IPC `drcom-daemon`**
   - `drcom-cli` 面向无桌面、SSH 与脚本场景；`drcom-daemon` 通过 JSON-lines（stdio / 回环 TCP）向其他进程或语言暴露与 GUI 相同的状态机服务；Rust 项目也可直接内嵌 `drcom-service`。
 
@@ -45,7 +48,13 @@
 
 ### 图形界面 `drcom-campus`
 
-启动 `drcom-campus`（Windows 为 `drcom-campus.exe`），填写校园网账号和密码后点击「连接」即可。
+启动 `drcom-campus`（Windows 为 `drcom-campus.exe`），在「连接」页输入校园网账号，按回车跳到密码框，输入密码后再按回车即可连接。也可使用输入框下方的「连接」按钮。需要记住账号、密码和启动偏好时，先点「保存」。
+
+- **连接** · 在线时可查看当前会话和在线时长，点击「断开」下线。
+- **网络** · 检测校内、外网 IPv4 和 IPv6 连通性，复制或导出诊断结果。网卡信息中可核对 MAC、IP、网关和 DNS。
+- **设置** · 调整自动登录、自动重连和开机启动后，点「保存设置」。要删除已保存的密码，依次点「清除密码」「确认清除」，清除后保留账号并关闭自动登录。
+
+#### 启动参数与配置文件
 
 - 常用启动参数：`--tray` / `--silent` / `--background`（静默启动到托盘/后台），再次运行会唤醒已有实例。
 - 可选配置文件 `drcom.ini`（模板见 [drcom.ini.example](drcom.ini.example)），按以下优先级查找首个存在的文件：
@@ -78,7 +87,16 @@ drcom-daemon --listen 127.0.0.1:47800 --no-auto-login
 需要 **Rust 1.98+**（edition 2024）与 **Python 3.11+**（打包脚本仅依赖标准库）；Linux 需安装 GTK3 / AppIndicator / D-Bus / X11 & Wayland 开发包（完整清单见 [packaging/BUILDING.md](packaging/BUILDING.md)）。
 
 ```bash
-# 编译 GUI、CLI 与 daemon 三个发布产物
+# 使用 --platform 一键编译（默认发布模式；支持 windows-x64 / macos-arm64 / macos-x64 / linux-x64 / linux-arm64 / host）
+python3 scripts/build.py --platform host
+
+# 编译并直接打包当前平台发行产物（输出到 dist/）
+python3 scripts/build.py --platform host --package
+
+# 对全部五个目标执行离线/锁定跨端类型检查（不可替代原生链接与真机运行）
+python3 scripts/build.py --platform all --check
+
+# 或直接使用原生 Cargo 命令
 cargo build --locked --release --workspace --bins
 
 # 运行格式、Lint 与全量测试
@@ -86,11 +104,11 @@ cargo fmt --all -- --check
 cargo clippy --locked --workspace --all-targets -- -D warnings
 cargo test --locked --workspace --all-targets
 
-# 使用脚本打包当前平台发行产物（输出到 dist/）
-python3 scripts/package.py package --target <target-triple> --bin-dir target/release
+# 单独打包已编译产物（支持 --platform 或 --target）
+python3 scripts/package.py package --platform windows-x64
 ```
 
-Windows 若需与 CI 一致内嵌静态 CRT，请在编译前设置 `RUSTFLAGS="-C target-feature=+crt-static"`。
+`scripts/build.py` 在编译 `windows-x64` 时默认注入与 CI 一致的 `RUSTFLAGS="-C target-feature=+crt-static"`（可通过 `--no-crt-static` 关闭）；跨系统原生链接仍需对应平台的工具链与系统库（或由 [原生 CI](.github/workflows/native.yml) 分发构建）。
 
 ## 📂 项目结构
 
@@ -101,14 +119,14 @@ drcom-rs/
 ├── drcom.ini.example          # 可选 INI 配置模板
 ├── install.sh                 # Linux 在线安装入口
 ├── packaging/                 # 桌面入口、本地安装脚本与构建说明
-├── scripts/package.py         # 全平台零外部依赖打包与校验工具
+├── scripts/                   # 全平台 --platform 编译（build.py）与打包校验（package.py）
 ├── docs/                      # 截图、平台差异、架构 / 前端 / IPC 文档
 └── crates/
     ├── drcom-core/            # Dr.COM 协议、会话、网卡、配置、凭据与网络探针
     ├── drcom-service/         # 前端无关应用层（Command / Snapshot / Notification）
     ├── drcom-ipc/             # JSON-lines IPC 协议编解码
     ├── drcom-daemon/          # 无界面后端宿主进程
-    ├── drcom-gui/             # Slint 桌面界面、系统托盘与独立 WebView 引导
+    ├── drcom-gui/             # Slint 桌面界面、系统托盘与浏览器引导
     └── drcom-cli/             # 命令行客户端
 ```
 

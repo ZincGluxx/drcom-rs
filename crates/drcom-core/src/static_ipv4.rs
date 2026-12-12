@@ -4,12 +4,13 @@
 #[cfg(any(windows, test))]
 use base64::{Engine, engine::general_purpose::STANDARD};
 use std::net::Ipv4Addr;
+#[cfg(any(target_os = "macos", test))]
+pub(crate) mod macos;
 #[cfg(any(target_os = "linux", test))]
 pub(crate) mod network_manager;
 
-/// Whether this platform implements static IPv4 editing. Linux additionally
-/// requires nmcli at a trusted system location; macOS must hide/disable the UI.
-/// This does not claim permission to apply: UAC/polkit still authorizes changes.
+/// Whether this platform implements static IPv4 editing and has the required
+/// system utilities. This does not grant permission to change network settings.
 pub fn is_supported() -> bool {
     unsupported_reason().is_none()
 }
@@ -19,7 +20,9 @@ pub fn unsupported_reason() -> Option<&'static str> {
     return None;
     #[cfg(target_os = "linux")]
     return network_manager::unavailable_reason();
-    #[cfg(not(any(windows, target_os = "linux")))]
+    #[cfg(target_os = "macos")]
+    return macos::unavailable_reason();
+    #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
     Some("当前平台不支持应用内静态 IPv4 设置；请在系统网络设置中配置")
 }
 
@@ -28,11 +31,38 @@ pub struct Configuration {
     address: Ipv4Addr,
     mask: Ipv4Addr,
     gateway: Ipv4Addr,
-    dns: Ipv4Addr,
+    dns: Option<Ipv4Addr>,
 }
 
 impl Configuration {
     pub fn parse(address: &str, mask: &str, gateway: &str, dns: &str) -> Result<Self, String> {
+        Self::parse_fields(address, mask, gateway, Some(dns))
+    }
+
+    /// Only a changed, nonempty DNS field requests replacement of the resolver list.
+    /// An existing resolver may be a local stub or there may be no IPv4 resolver.
+    pub fn parse_edit(
+        address: &str,
+        mask: &str,
+        gateway: &str,
+        dns: &str,
+        original_dns: &str,
+    ) -> Result<Self, String> {
+        let dns = dns.trim();
+        Self::parse_fields(
+            address,
+            mask,
+            gateway,
+            (!dns.is_empty() && dns != original_dns).then_some(dns),
+        )
+    }
+
+    fn parse_fields(
+        address: &str,
+        mask: &str,
+        gateway: &str,
+        dns: Option<&str>,
+    ) -> Result<Self, String> {
         fn parse(value: &str, label: &str) -> Result<Ipv4Addr, String> {
             let trimmed = value.trim();
             if trimmed.is_empty() {
@@ -54,7 +84,7 @@ impl Configuration {
             address: parse(address, "IPv4 地址")?,
             mask: parse(mask, "子网掩码")?,
             gateway: parse(gateway, "网关")?,
-            dns: parse(dns, "DNS")?,
+            dns: dns.map(|value| parse(value, "DNS")).transpose()?,
         };
         let mask = u32::from(config.mask);
         let prefix = mask.leading_ones();
@@ -64,11 +94,10 @@ impl Configuration {
                 config.mask
             ));
         }
-        for (ip, label) in [
-            (config.address, "IPv4 地址"),
-            (config.gateway, "网关"),
-            (config.dns, "DNS"),
-        ] {
+        for (ip, label) in [(config.address, "IPv4 地址"), (config.gateway, "网关")]
+            .into_iter()
+            .chain(config.dns.map(|ip| (ip, "DNS")))
+        {
             if !unicast(ip) {
                 return Err(format!("{label}「{ip}」必须是有效单播 IPv4 地址"));
             }
@@ -105,19 +134,38 @@ impl Configuration {
     #[cfg(any(windows, test))]
     fn script(&self, adapter_name: &str) -> String {
         let adapter = STANDARD.encode(adapter_name.as_bytes());
-        format!(
+        let mut script = format!(
             r#"$ErrorActionPreference = 'Stop'
 $adapter = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('{adapter}'))
 & "$env:SystemRoot\System32\netsh.exe" interface ipv4 set address "name=$adapter" static {} {} {} 1
-if ($LASTEXITCODE -ne 0) {{ exit 10 }}
-& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers "name=$adapter" static {} primary validate=no
-if ($LASTEXITCODE -ne 0) {{ exit 11 }}
-exit 0"#,
-            self.address, self.mask, self.gateway, self.dns
-        )
+if ($LASTEXITCODE -ne 0) {{ exit 10 }}"#,
+            self.address, self.mask, self.gateway
+        );
+        if let Some(dns) = self.dns {
+            script.push_str(&format!(r#"
+& "$env:SystemRoot\System32\netsh.exe" interface ipv4 set dnsservers "name=$adapter" static {dns} primary validate=no
+if ($LASTEXITCODE -ne 0) {{ exit 11 }}"#));
+        }
+        script.push_str("\nexit 0");
+        script
     }
 
+    /// Apply only in response to an explicit action, using the captured physical adapter.
+    pub fn apply_to_adapter(&self, adapter: &crate::adapter::AdapterInfo) -> Result<(), String> {
+        #[cfg(target_os = "macos")]
+        return macos::apply(
+            macos::AdapterSelector::BsdDevice(&adapter.stable_id),
+            macos::Operation::Ipv4(self),
+        );
+        #[cfg(not(target_os = "macos"))]
+        self.apply(&adapter.friendly_name)
+    }
+
+    /// Apply by name. Prefer `apply_to_adapter` when the physical adapter is available.
     pub fn apply(&self, adapter_name: &str) -> Result<(), String> {
+        if adapter_name.trim().is_empty() || adapter_name.chars().any(char::is_control) {
+            return Err("网卡名称无效，未修改任何 IPv4 设置".into());
+        }
         #[cfg(windows)]
         {
             match crate::system::run_elevated_powershell(&self.script(adapter_name))? {
@@ -133,9 +181,15 @@ exit 0"#,
         {
             network_manager::apply(self, adapter_name)
         }
-        #[cfg(not(any(windows, target_os = "linux")))]
+        #[cfg(target_os = "macos")]
         {
-            let _ = adapter_name;
+            macos::apply(
+                macos::AdapterSelector::HardwarePortOrBsdDevice(adapter_name),
+                macos::Operation::Ipv4(self),
+            )
+        }
+        #[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
+        {
             Err(unsupported_reason()
                 .unwrap_or("当前平台不支持静态 IPv4 设置")
                 .into())
@@ -167,6 +221,31 @@ mod tests {
         let empty = Configuration::parse("", "255.255.255.0", "10.0.0.1", "1.1.1.1").unwrap_err();
         assert!(empty.contains("IPv4 地址") && empty.contains("不能为空"));
     }
+    #[test]
+    fn editing_an_address_leaves_unchanged_resolvers_alone() {
+        let edit = |value, original| {
+            Configuration::parse_edit("10.0.0.8", "255.255.255.0", "10.0.0.1", value, original)
+        };
+        for (value, original) in [
+            ("", ""),
+            ("", "1.1.1.1"),
+            (" 1.1.1.1 ", "1.1.1.1"),
+            ("127.0.0.53", "127.0.0.53"),
+        ] {
+            let config = edit(value, original).unwrap();
+            assert!(config.dns.is_none());
+            assert!(!config.script("Ethernet").contains("set dnsservers"));
+        }
+        assert!(edit("bad", "1.1.1.1").is_err());
+        assert!(
+            edit("8.8.8.8", "1.1.1.1")
+                .unwrap()
+                .script("Ethernet")
+                .contains("static 8.8.8.8 primary")
+        );
+        assert!(Configuration::parse("10.0.0.8", "255.255.255.0", "10.0.0.1", "").is_err());
+    }
+
     #[test]
     fn adapter_names_cannot_inject_powershell() {
         let config =

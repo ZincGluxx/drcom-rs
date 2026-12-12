@@ -1,5 +1,6 @@
 """Portable unit tests: fake executable headers, real archives, no native tools needed."""
 from pathlib import Path
+import json
 import plistlib
 import struct
 import tempfile
@@ -38,6 +39,18 @@ class PackageTests(unittest.TestCase):
             extension = ""
         for binary in package.BINS:
             (self.binaries / (binary + extension)).write_bytes(data)
+
+    def test_cargo_target_directory_never_falls_back_to_stale_binaries(self):
+        target = "aarch64-apple-darwin"
+        env = {"CARGO_TARGET_DIR": "custom"}
+        with patch.object(package.subprocess, "run") as run:
+            run.return_value.stdout = json.dumps({"target_directory": str(self.binaries)})
+            self.assertEqual(package.release_dir(target, env), self.binaries / target / "release")
+            self.assertEqual(run.call_args.kwargs["cwd"], package.ROOT)
+            self.assertEqual(run.call_args.kwargs["env"], env)
+            run.return_value.stdout = "{}"
+            with self.assertRaisesRegex(ValueError, "target_directory"):
+                package.release_dir(target)
 
     def test_workspace_version_and_tag_guard(self):
         value = package.version()
@@ -163,7 +176,9 @@ class PackageTests(unittest.TestCase):
         self.assertIn("drcom-campus-1.2.3~rc.1-1.aarch64.rpm", {p.name for p in assets})
         self.assertIn("drcom-campus_1.2.3~rc.1_arm64.deb", {p.name for p in assets})
         self.assertIn("drcom-cli-windows-x86_64-v1.2.3-rc.1.zip", {p.name for p in assets})
-        package.write_checksums(assets, out)
+        with patch.object(package, "checksum", wraps=package.checksum) as digest:
+            package.write_checksums(assets, out)
+            self.assertEqual(digest.call_count, len(assets))
         package.verify_release(out, ver)
         self.assertEqual(len((out / "SHA256SUMS").read_text().splitlines()), 17)
         extra = out / "unexpected.sha256"
@@ -213,6 +228,10 @@ class PackageTests(unittest.TestCase):
             self.assertIn("libc6 (>= 2.34)", control)
             self.assertIn("libdbus-1-3", control)
             self.assertIn("gnome-keyring | keepassxc", control)
+            self.assertIn("fonts-noto-cjk, zenity | kdialog, xdg-utils", control)
+            self.assertIn("libcap2-bin, chromium", control)
+            self.assertIn("network-manager, pkexec | policykit-1", control)
+            self.assertIn("wl-clipboard, xclip | xsel", control)
             self.assertIn("libcap2-bin", control)
             for binary in package.BINS:
                 self.assertTrue((stage / "deb/usr/bin" / binary).is_file())
@@ -223,6 +242,8 @@ class PackageTests(unittest.TestCase):
             self.assertIn("Version:        1.2.3~beta.1", spec)
             self.assertIn("Release:        1", spec)
             self.assertIn("AutoReqProv:    no", spec)
+            self.assertIn("Recommends:     xdg-utils", spec)
+            self.assertIn("Suggests:       chromium, zenity, kdialog, wl-clipboard, xclip, xsel", spec)
             for expected_file in (
                 "/usr/bin/drcom-campus",
                 "/usr/bin/drcom-cli",
@@ -249,6 +270,14 @@ class PackageTests(unittest.TestCase):
     def test_missing_binary_fails(self):
         with self.assertRaises(FileNotFoundError):
             package.stage_binaries(self.root / "stage", self.binaries, "x86_64-unknown-linux-gnu")
+
+    def test_platform_alias_resolution(self):
+        self.assertEqual(package.resolve_target(platform_name="windows-x64"), "x86_64-pc-windows-msvc")
+        self.assertEqual(package.resolve_target(platform_name="macos-arm64"), "aarch64-apple-darwin")
+        self.assertEqual(package.resolve_target(platform_name="macos-x64"), "x86_64-apple-darwin")
+        self.assertEqual(package.resolve_target(platform_name="linux-x64"), "x86_64-unknown-linux-gnu")
+        self.assertEqual(package.resolve_target(platform_name="linux-arm64"), "aarch64-unknown-linux-gnu")
+        self.assertEqual(package.resolve_target(target="x86_64-pc-windows-msvc"), "x86_64-pc-windows-msvc")
 
 
 if __name__ == "__main__":

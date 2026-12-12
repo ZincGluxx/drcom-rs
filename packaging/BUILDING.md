@@ -29,9 +29,23 @@ architecture, copies legal notices/config template, then emits checksums.
 
 ## Local builds
 
-Run at the workspace root; build and package with the **same target triple**:
+Run at the workspace root. You can use the unified `--platform` wrapper (which maps
+friendly names to Cargo `--target` triples and sets `+crt-static` for Windows MSVC
+by default) or invoke Cargo and `scripts/package.py` directly with the **same target
+triple**:
 
 ```sh
+# Unified --platform build (+ --package to invoke scripts/package.py):
+python3 scripts/build.py --platform windows-x64 --package
+python3 scripts/build.py --platform macos-arm64 --package
+python3 scripts/build.py --platform macos-x64 --package
+python3 scripts/build.py --platform linux-x64 --package
+python3 scripts/build.py --platform linux-arm64 --package
+
+# Cross-target type checking only (no linking):
+python3 scripts/build.py --platform all --check
+
+# Direct Cargo + package.py commands (--platform is also accepted by package.py):
 cargo build --locked --release --workspace --bins --target x86_64-pc-windows-msvc
 python scripts/package.py package --target x86_64-pc-windows-msvc
 
@@ -48,6 +62,9 @@ cargo build --locked --release --workspace --bins --target aarch64-unknown-linux
 python3 scripts/package.py package --target aarch64-unknown-linux-gnu
 ```
 
+Both scripts use `cargo metadata` to locate release binaries, including
+`CARGO_TARGET_DIR` and Cargo configuration overrides. Pass an explicit
+`--bin-dir` to `package.py package` to package without Cargo installed.
 Use `--bin-dir target/release` for an ordinary local release build without
 `--target`. `--out DIRECTORY` changes output (default `dist/`). `--revision SHA`
 records source provenance. Optional `--tag v1.2.3` rejects workspace/tag mismatch.
@@ -121,7 +138,7 @@ trusting a third-party mirror for both script/assets and sums is a trust choice.
 ## Self-tests
 
 ```sh
-python -m unittest discover -s scripts -p 'test_package*.py' -v
+python -m unittest discover -s scripts -p 'test_*.py' -v
 for script in install.sh packaging/install.sh scripts/package-linux.sh; do bash -n "$script"; done
 shellcheck install.sh packaging/install.sh scripts/package-linux.sh
 # Linux only, isolated temporary HOME and localhost HTTP server; no real accounts:

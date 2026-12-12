@@ -7,6 +7,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform as sys_platform
 import plistlib
 import re
 import shutil
@@ -29,7 +30,73 @@ TARGETS = {
     "x86_64-unknown-linux-gnu": "linux-x86_64",
     "aarch64-unknown-linux-gnu": "linux-aarch64",
 }
+PLATFORM_ALIASES = {
+    "windows-x64": "x86_64-pc-windows-msvc",
+    "windows-x86_64": "x86_64-pc-windows-msvc",
+    "windows": "x86_64-pc-windows-msvc",
+    "win64": "x86_64-pc-windows-msvc",
+    "macos-arm64": "aarch64-apple-darwin",
+    "macos-aarch64": "aarch64-apple-darwin",
+    "darwin-arm64": "aarch64-apple-darwin",
+    "macos-x64": "x86_64-apple-darwin",
+    "macos-x86_64": "x86_64-apple-darwin",
+    "darwin-x64": "x86_64-apple-darwin",
+    "linux-x64": "x86_64-unknown-linux-gnu",
+    "linux-x86_64": "x86_64-unknown-linux-gnu",
+    "linux": "x86_64-unknown-linux-gnu",
+    "linux-arm64": "aarch64-unknown-linux-gnu",
+    "linux-aarch64": "aarch64-unknown-linux-gnu",
+}
+CANONICAL_PLATFORMS = ("windows-x64", "macos-arm64", "macos-x64", "linux-x64", "linux-arm64")
 SEMVER = re.compile(r"(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-([0-9A-Za-z.-]+))?(?:\+([0-9A-Za-z.-]+))?\Z")
+
+
+def detect_host_target() -> str:
+    """Map the current OS and CPU architecture to a supported Cargo target triple."""
+    system = sys_platform.system().lower()
+    machine = sys_platform.machine().lower()
+    is_arm64 = machine in {"arm64", "aarch64"}
+    is_x64 = machine in {"x86_64", "amd64"}
+    if system == "windows" and is_x64:
+        return "x86_64-pc-windows-msvc"
+    if system == "darwin" and is_arm64:
+        return "aarch64-apple-darwin"
+    if system == "darwin" and is_x64:
+        return "x86_64-apple-darwin"
+    if system == "linux" and is_x64:
+        return "x86_64-unknown-linux-gnu"
+    if system == "linux" and is_arm64:
+        return "aarch64-unknown-linux-gnu"
+    raise ValueError(f"Unsupported host platform: {system}/{machine}")
+
+
+def resolve_target(target: str | None = None, platform_name: str | None = None) -> str:
+    """Resolve a Cargo target triple from either --target or --platform."""
+    if target is not None:
+        if target not in TARGETS:
+            raise ValueError(f"Unsupported target: {target!r}")
+        return target
+    key = (platform_name or "host").strip().lower()
+    if key == "host":
+        return detect_host_target()
+    if key in TARGETS:
+        return key
+    if key in PLATFORM_ALIASES:
+        return PLATFORM_ALIASES[key]
+    supported = ", ".join((*CANONICAL_PLATFORMS, "host"))
+    raise ValueError(f"Unsupported platform: {platform_name!r}. Supported: {supported} (or a Cargo target triple)")
+
+
+def release_dir(target: str, env: dict[str, str] | None = None) -> Path:
+    """Ask Cargo to resolve environment and workspace target-dir overrides."""
+    result = subprocess.run(
+        ["cargo", "metadata", "--locked", "--no-deps", "--format-version", "1"],
+        cwd=ROOT, env=env, check=True, stdout=subprocess.PIPE,
+    )
+    directory = json.loads(result.stdout).get("target_directory")
+    if not directory or not Path(directory).is_absolute():
+        raise ValueError("Cargo did not report an absolute target_directory. Specify --bin-dir.")
+    return Path(directory) / target / "release"
 
 
 def version(root: Path = ROOT, tag: str | None = None) -> str:
@@ -135,9 +202,12 @@ def checksum(path: Path) -> str:
 
 
 def write_checksums(assets: list[Path], output: Path) -> None:
-    for asset in assets:
-        write_text(Path(str(asset) + ".sha256"), f"{checksum(asset)}  {asset.name}\n")
-    write_text(output / "SHA256SUMS", "".join(f"{checksum(p)}  {p.name}\n" for p in sorted(assets)))
+    lines = []
+    for asset in sorted(assets):
+        line = f"{checksum(asset)}  {asset.name}\n"
+        write_text(Path(str(asset) + ".sha256"), line)
+        lines.append(line)
+    write_text(output / "SHA256SUMS", "".join(lines))
 
 
 def windows_package(stage: Path, out: Path, binary_dir: Path, ver: str, target: str,
@@ -272,6 +342,8 @@ Summary:        Dr.COM campus network client (Rust + Slint)
 License:        AGPL-3.0-or-later
 URL:            https://github.com/ZincGluxx/drcom-rs
 AutoReqProv:    no
+Recommends:     xdg-utils
+Suggests:       chromium, zenity, kdialog, wl-clipboard, xclip, xsel
 
 %description
 Dr.COM campus network authentication client (GUI, CLI and headless daemon).
@@ -350,8 +422,8 @@ Architecture: {deb_arch}
 Maintainer: ZincGluxx <noreply@github.com>
 Homepage: https://github.com/ZincGluxx/drcom-rs
 Depends: {deps}
-Recommends: gnome-keyring | keepassxc, iproute2, iputils-ping, curl
-Suggests: network-manager, wl-clipboard, xclip, gnome-shell-extension-appindicator, libcap2-bin
+Recommends: gnome-keyring | keepassxc, iproute2, iputils-ping, curl, fonts-noto-cjk, zenity | kdialog, xdg-utils
+Suggests: network-manager, pkexec | policykit-1, wl-clipboard, xclip | xsel, gnome-shell-extension-appindicator, libcap2-bin, chromium
 Description: Dr.COM campus network client (Rust + Slint)
  GUI, CLI and headless daemon. Credentials use the desktop Secret Service.
  No service is enabled and no credentials are removed during install or uninstall.
@@ -419,8 +491,13 @@ def main() -> None:
     ver = commands.add_parser("version", help="Print workspace version; optionally verify v* tag")
     ver.add_argument("--tag")
     package = commands.add_parser("package", help="Package already-built native binaries (does not compile)")
-    package.add_argument("--target", choices=TARGETS, required=True)
-    package.add_argument("--bin-dir", type=Path, help="Default: target/<triple>/release")
+    target_group = package.add_mutually_exclusive_group(required=True)
+    target_group.add_argument("--target", choices=TARGETS)
+    target_group.add_argument(
+        "--platform",
+        help=f"Friendly platform name ({', '.join((*CANONICAL_PLATFORMS, 'host'))})",
+    )
+    package.add_argument("--bin-dir", type=Path, help="Default: Cargo target directory/<triple>/release")
     package.add_argument("--out", type=Path, default=ROOT / "dist")
     package.add_argument("--revision", default="")
     package.add_argument("--tag")
@@ -435,18 +512,19 @@ def main() -> None:
     elif args.command == "verify-release":
         verify_release(args.out.resolve(), release_version)
     else:
+        target = resolve_target(target=args.target, platform_name=args.platform)
         out = args.out.resolve()
         out.mkdir(parents=True, exist_ok=True)
-        binary_dir = (args.bin_dir or ROOT / "target" / args.target / "release").resolve()
+        binary_dir = (args.bin_dir or release_dir(target)).resolve()
         # Only a newly-created temporary directory is cleaned; never recursively delete user paths.
         with tempfile.TemporaryDirectory(prefix=".package-", dir=out) as temp:
             stage = Path(temp)
-            if "windows" in args.target:
-                assets = windows_package(stage, out, binary_dir, release_version, args.target, args.revision, args.iscc)
-            elif "apple" in args.target:
-                assets = macos_package(stage, out, binary_dir, release_version, args.target, args.revision)
+            if "windows" in target:
+                assets = windows_package(stage, out, binary_dir, release_version, target, args.revision, args.iscc)
+            elif "apple" in target:
+                assets = macos_package(stage, out, binary_dir, release_version, target, args.revision)
             else:
-                assets = linux_package(stage, out, binary_dir, release_version, args.target, args.revision)
+                assets = linux_package(stage, out, binary_dir, release_version, target, args.revision)
             write_checksums(assets, out)
             for asset in assets:
                 print(f"{asset} ({asset.stat().st_size} bytes)")

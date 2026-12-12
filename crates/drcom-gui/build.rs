@@ -13,7 +13,10 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
-    slint_build::compile("ui/app.slint").expect("compile Slint UI");
+    // Preserve the Windows baseline for the standard ScrollView and Palette too.
+    // The app's theme can still follow the OS; this only fixes the widget style.
+    let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
+    slint_build::compile_with_config("ui/app.slint", config).expect("compile Slint UI");
     embed_icon();
 }
 
