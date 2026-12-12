@@ -238,6 +238,37 @@ impl Shared {
         self.probe = initial_probe();
     }
 
+    fn finish_probe(
+        &mut self,
+        generation: u64,
+        campus: Option<ProbeReport>,
+        ipv4: Option<ProbeReport>,
+        ipv6: Option<ProbeReport>,
+    ) {
+        if self.probe_generation != generation || self.quitting {
+            return;
+        }
+        // The IPC view has one timestamp. Every displayed group and its
+        // explanation must belong to this run, even for partial probes.
+        let mut next = initial_probe();
+        next.detail = summarize_probe_detail(campus.as_ref(), ipv4.as_ref(), ipv6.as_ref());
+        if let Some(report) = campus {
+            next.campus_state = report.state as u8;
+            next.campus = report.summary;
+        }
+        if let Some(report) = ipv4 {
+            next.ipv4_state = report.state as u8;
+            next.ipv4 = report.summary;
+        }
+        if let Some(report) = ipv6 {
+            next.ipv6_state = report.state as u8;
+            next.ipv6 = report.summary;
+        }
+        next.checked_at = Some(event_log::timestamp());
+        self.probe = next;
+        self.last_probe = Some(Instant::now());
+    }
+
     fn network_busy(&self) -> bool {
         self.editor.busy || self.ipv6_busy
     }
@@ -1597,31 +1628,7 @@ impl Service {
                     event_log::record(&format!("{label}：{}｜{}", report.summary, report.detail));
                 }
             }
-            let combined_detail =
-                summarize_probe_detail(campus.as_ref(), ipv4.as_ref(), ipv6.as_ref());
-            backend.with_state(|shared| {
-                if shared.probe_generation != generation || shared.quitting {
-                    return;
-                }
-                shared.probe.busy = false;
-                shared.probe.checked_at = Some(event_log::timestamp());
-                shared.last_probe = Some(Instant::now());
-                if let Some(report) = campus {
-                    shared.probe.campus_state = report.state as u8;
-                    shared.probe.campus = report.summary;
-                }
-                if let Some(report) = ipv4 {
-                    shared.probe.ipv4_state = report.state as u8;
-                    shared.probe.ipv4 = report.summary;
-                }
-                if let Some(report) = ipv6 {
-                    shared.probe.ipv6_state = report.state as u8;
-                    shared.probe.ipv6 = report.summary;
-                }
-                if !combined_detail.is_empty() {
-                    shared.probe.detail = combined_detail;
-                }
-            });
+            backend.with_state(|s| s.finish_probe(generation, campus, ipv4, ipv6));
             backend.publish();
         });
         snapshot
@@ -3640,6 +3647,41 @@ mod tests {
                 .iter()
                 .any(|n| matches!(n, Notification::OpenUrl { .. }))
         );
+    }
+
+    #[test]
+    fn partial_probe_never_refreshes_stale_groups_or_their_explanation() {
+        let service = service_with_preferences(None, None);
+        let report = || ProbeReport {
+            state: ProbeState::Ok,
+            summary: "成功".into(),
+            detail: String::new(),
+        };
+        service.with_state(|s| {
+            s.finish_probe(0, Some(report()), Some(report()), Some(report()));
+            s.probe.detail = "旧诊断".into();
+            s.last_probe = Some(Instant::now() - Duration::from_secs(301));
+        });
+        service.process_network_events();
+        service.with_state(|s| {
+            assert!(s.probe.checked_at.as_deref().unwrap().contains("已过期"));
+            s.probe.busy = true;
+            s.finish_probe(0, Some(report()), None, None);
+            assert_eq!(s.probe.campus_state, 1);
+            assert_eq!((s.probe.ipv4_state, s.probe.ipv6_state), (0, 0));
+            assert_eq!(s.probe.ipv4, "未检测");
+            assert_eq!(s.probe.ipv6, "未检测");
+            assert!(s.probe.detail.is_empty());
+            assert!(!s.probe.busy && s.last_probe.is_some());
+            assert!(!s.probe.checked_at.as_deref().unwrap().contains("已过期"));
+            s.finish_probe(0, None, Some(report()), Some(report()));
+            assert_eq!(s.probe.campus_state, 0);
+            assert_eq!(s.probe.campus, "未检测");
+            assert_eq!((s.probe.ipv4_state, s.probe.ipv6_state), (1, 1));
+            s.invalidate_probe();
+            s.finish_probe(0, Some(report()), None, None);
+            assert_eq!(s.probe, initial_probe());
+        });
     }
 
     #[test]
