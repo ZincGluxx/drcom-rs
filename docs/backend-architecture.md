@@ -22,7 +22,7 @@
 | `drcom-daemon` | 持有单个 `Service`，驱动定时任务并通过标准流或回环 TCP 提供 IPC |
 | `drcom-gui` | Slint 窗口、托盘、单实例与受控退出。`ui_backend.rs` 与 `ui_backend/` 管理表单草稿、系统对话框和命令映射。`updater.rs` 驱动桌面更新 |
 | `drcom-cli` | 直接驱动 `drcom_core::session::LoginSession`，向脚本提供逐阶段 `SessionEvent`。还提供更新子命令 |
-| `drcom-update` | GUI 与 CLI 共用的稳定版检查、发布签名和下载内容校验、安装准备 |
+| `drcom-update` | GUI 与 CLI 共用的GitHub 稳定版检查、下载内容校验、安装准备 |
 
 `drcom-core` 不依赖服务层或 UI。`drcom-service` 的运行时依赖是 `drcom-core` 与 `serde`。窗口、剪贴板、导出、系统浏览器、更新交互由宿主负责。GUI 也直接使用 core 的平台辅助能力。daemon 直接依赖服务和 IPC 库。用 `cargo tree -p drcom-service` 检查依赖方向。
 

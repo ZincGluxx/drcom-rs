@@ -210,7 +210,7 @@ fn main() -> PreviewResult {
             app.set_active_tab(2);
             app.set_update_dialog_visible(true);
             app.set_update_phase(2);
-            app.set_update_status("v1.6.0 → v1.6.1 · 发布者签名已验证".into());
+            app.set_update_status("v1.6.0 → v1.6.1 · GitHub 稳定版".into());
             app.set_update_details(
                 "Linux x86_64 · 12.4 MiB · GitHub\n修复网络恢复和自助导入".into(),
             );

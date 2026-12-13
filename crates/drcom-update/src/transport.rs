@@ -76,12 +76,7 @@ pub(super) fn request(source: &Source, original: &str, timeout: Duration) -> Res
         .user_agent(concat!("DrCom-Campus/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "无法初始化 HTTPS 客户端")?;
-    let mut req = client.get(url);
-    if original.ends_with("/update-v1.json") {
-        // Set a wall-clock limit across the entire manifest, including a
-        // slow trickle of body bytes that would evade per-read timeouts.
-        req = req.timeout(timeout);
-    }
+    let req = client.get(url).timeout(timeout);
     let response = req.send().map_err(|e| {
         if e.is_timeout() {
             "连接超时"

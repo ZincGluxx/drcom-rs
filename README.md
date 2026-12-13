@@ -12,8 +12,8 @@
 
 ## v1.6.0 使用说明
 
-- [版本说明](docs/release-v1.6.0.md) · [更新与签名](docs/update-system.md) · [网络恢复](docs/network-recovery.md) · [隐私与诊断](docs/privacy.md) · [验证记录](docs/performance-v1.6.0.md)
-- 已安装 v1.5.1 或更早版本的用户需在 v1.6.0 正式发布后手动升级一次。请在 GitHub Releases 选择对应平台的包并核对来源和摘要。当前本地构建没有正式公钥，检查更新会明确提示无法验证。
+- [版本说明](docs/release-v1.6.0.md) · [更新与校验](docs/update-system.md) · [网络恢复](docs/network-recovery.md) · [隐私与诊断](docs/privacy.md) · [验证记录](docs/performance-v1.6.0.md)
+- 已安装 v1.5.1 或更早版本的用户需在 v1.6.0 正式发布后手动升级一次。请在 GitHub Releases 选择对应平台的包并核对来源和摘要。此后客户端直接检查 GitHub Releases 的最新稳定版，确认下载后校验文件大小和 SHA256。
 - 普通设置自动保存，点击「保存账号」才会保存新密码。导入时先核对预览。资料没有账号时，可单独预填 IP 参数，余额和登记 MAC 须明确绑定当前账号。切换账号会清空旧密码并关闭自动登录。
 - 更新器默认只检查官方 GitHub Releases。镜像需要用户主动输入 HTTPS 根地址，程序不会内置第三方镜像。
 
@@ -38,7 +38,7 @@
 
 ## 📦 全平台下载与发行格式
 
-以下是五个原生构建目标的分发格式。正式发布包含 17 个主资产、各自的 `.sha256`、汇总 `SHA256SUMS` 和签名清单 `update-v1.json`。
+以下是五个原生构建目标的分发格式。正式发布包含 17 个主资产、各自的 `.sha256`和汇总 `SHA256SUMS`，共 35 个文件。
 
 | 平台 | 架构 / Target | 桌面端与完整包 | 独立命令行包 |
 | --- | --- | --- | --- |
@@ -133,7 +133,7 @@ drcom-rs/
 └── crates/
     ├── drcom-core/            # Dr.COM 协议、会话、网卡、配置、凭据与网络探针
     ├── drcom-service/         # 前端无关应用层（Command / Snapshot / Notification）
-    ├── drcom-update/          # 签名清单、来源回退、缓存与平台安装交接
+    ├── drcom-update/          # GitHub 版本检查、下载回退、缓存与平台安装交接
     ├── drcom-ipc/             # JSON-lines IPC 协议编解码
     ├── drcom-daemon/          # 无界面后端宿主进程
     ├── drcom-gui/             # Slint 桌面界面、系统托盘与浏览器引导

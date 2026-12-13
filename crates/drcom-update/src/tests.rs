@@ -1,162 +1,285 @@
 use super::*;
-use base64::{Engine as _, engine::general_purpose::STANDARD};
-use ring::signature::{Ed25519KeyPair, KeyPair};
-use serde_json::{Value, json};
-use std::{net::TcpListener, sync::atomic::Ordering, thread};
+use serde_json::json;
+use std::{net::TcpListener, sync::atomic::AtomicBool, thread};
 use tempfile::TempDir;
 
 const PAYLOAD: &[u8] = b"synthetic package";
-fn client() -> (TempDir, UpdateClient, Ed25519KeyPair) {
-    let dir = tempfile::tempdir().unwrap();
-    let mut c = UpdateClient::new(dir.path().into(), Settings::default()).unwrap();
-    let pair = Ed25519KeyPair::from_seed_unchecked(&[7; 32]).unwrap();
-    c.key = Some(pair.public_key().as_ref().to_vec());
-    (dir, c, pair)
-}
 
-fn release(version: &str) -> Value {
-    use InstallKind::*;
-    let mut assets = vec![];
-    for target in [
-        "x86_64-pc-windows-msvc",
-        "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
-        "x86_64-unknown-linux-gnu",
-        "aarch64-unknown-linux-gnu",
-    ] {
-        for kind in [Setup, Portable, Deb, Rpm, TarGz, Dmg, AppTarGz, Cli] {
-            if let Some(filename) = kind.filename(target, version) {
-                assets.push(json!({"target":target,"filename":filename,"kind":kind,"size":PAYLOAD.len(),"sha256":hex(&Sha256::digest(PAYLOAD))}))
-            }
-        }
-    }
-    assert_eq!(assets.len(), 17);
-    json!({"version":version,"channel":"stable","repository":REPO,"published_at":"2026-12-12T00:00:00Z","revision":"1".repeat(40),"release_notes":"notes","assets":assets})
-}
-fn envelope(pair: &Ed25519KeyPair, m: Value) -> Value {
-    let payload = serde_json::to_vec_pretty(&m).unwrap();
-    json!({"key_id":"release-2026-01","schema":1,"payload":STANDARD.encode(&payload),"signature":STANDARD.encode(pair.sign(&payload).as_ref())})
-}
-fn server(status: &str, body: &[u8]) -> String {
+// Serve one response per expected URL. An unexpected request fails the client.
+fn fixture(responses: Vec<(String, Vec<u8>)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
-    let response = format!(
-        "HTTP/1.1 {status}\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
-        body.len()
-    );
-    let bytes = body.to_owned();
     thread::spawn(move || {
-        let (mut stream, _) = listener.accept().unwrap();
-        let mut input = [0; 4096];
-        let n = stream.read(&mut input).unwrap();
-        assert!(
-            String::from_utf8_lossy(&input[..n])
-                .starts_with(&format!("GET /https://github.com/{REPO}/releases/"))
-        );
-        stream.write_all(response.as_bytes()).unwrap();
-        let _ = stream.write_all(&bytes);
+        for (path, body) in responses {
+            let (mut stream, _) = listener.accept().unwrap();
+            let mut input = [0; 8192];
+            let n = stream.read(&mut input).unwrap();
+            assert!(String::from_utf8_lossy(&input[..n]).starts_with(&format!("GET /{path} ")));
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                body.len()
+            );
+            stream.write_all(head.as_bytes()).unwrap();
+            let _ = stream.write_all(&body);
+        }
     });
     format!("http://{address}")
 }
-fn ok(bytes: &[u8]) -> String {
-    server("200 OK", bytes)
+
+fn api() -> String {
+    format!("https://api.github.com/repos/{REPO}/releases/latest")
+}
+
+fn asset() -> String {
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    format!("https://github.com/{REPO}/releases/download/v9.8.7/{filename}")
+}
+
+fn metadata(body: Vec<u8>) -> String {
+    fixture(vec![(api(), body)])
+}
+
+fn binary(bytes: &[u8]) -> String {
+    fixture(vec![(asset(), bytes.to_vec())])
+}
+
+fn release(version: &str, filename: &str) -> Vec<u8> {
+    json!({
+        "tag_name": format!("v{version}"),
+        "draft": false,
+        "prerelease": false,
+        "body": "notes",
+        "assets": [{
+            "name": filename,
+            "size": PAYLOAD.len(),
+            "digest": format!("sha256:{}", hex(&Sha256::digest(PAYLOAD)))
+        }]
+    })
+    .to_string()
+    .into_bytes()
+}
+
+fn client() -> (TempDir, UpdateClient) {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().to_owned();
+    (dir, UpdateClient::new(path, Settings::default()).unwrap())
 }
 
 #[test]
-fn falls_back_independently_and_rechecks_cached_file_before_launch() {
-    let (dir, mut c, pair) = client();
-    let cancel = AtomicBool::new(false);
-    let signed = envelope(&pair, release("9.8.7"));
-    c.endpoints = vec![
-        server("429 Too Many Requests", b""),
-        ok(b"<html>"),
-        ok(signed.to_string().as_bytes()),
-    ];
-    let candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
-    assert_eq!(candidate.source, c.endpoints[2]);
-    c.endpoints = vec![ok(&[0; PAYLOAD.len()]), ok(PAYLOAD)];
-    let mut last = 0;
-    let downloaded = c.download(&candidate, &cancel, |n, _, _| last = n).unwrap();
-    assert_eq!(last, PAYLOAD.len() as u64);
-    assert_eq!(downloaded.source, c.endpoints[1]);
-    c.endpoints.clear();
+fn checks_github_release_without_a_signature() {
+    let (dir, mut client) = client();
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    client.endpoints = vec![metadata(release("9.8.7", &filename))];
+    let candidate = client
+        .check(InstallKind::Cli, &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    assert_eq!(candidate.package.sha256, hex(&Sha256::digest(PAYLOAD)));
+    assert!(!candidate.from_cache);
+    assert_eq!(candidate.source, client.endpoints[0]);
+    assert!(dir.path().join("update-state.json").exists());
+}
+
+#[test]
+fn downloads_and_rejects_tampering() {
+    let (dir, mut client) = client();
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    client.endpoints = vec![metadata(release("9.8.7", &filename))];
+    let candidate = client
+        .check(InstallKind::Cli, &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    client.endpoints = vec![binary(&[0; PAYLOAD.len()]), binary(PAYLOAD)];
+    let download = client
+        .download(&candidate, &AtomicBool::new(false), |_, _, _| {})
+        .unwrap();
+    assert_eq!(download.source, client.endpoints[1]);
+    assert_eq!(std::fs::read(&download.path).unwrap(), PAYLOAD);
+    std::fs::write(&download.path, b"tampered").unwrap();
+    assert!(client.verify_download(&download).is_err());
     assert_eq!(
-        c.cached(InstallKind::Cli).unwrap().unwrap().path,
-        downloaded.path
+        std::fs::read_dir(dir.path().join("updates"))
+            .unwrap()
+            .count(),
+        1
     );
-    assert!(c.cached(InstallKind::available()[0]).unwrap().is_none());
-    assert_eq!(fs::read_dir(dir.path().join("updates")).unwrap().count(), 1);
-    fs::write(&downloaded.path, vec![0; PAYLOAD.len()]).unwrap();
-    assert!(c.verify_download(&downloaded).is_err());
-    assert!(c.cached(InstallKind::Cli).is_err());
 }
 
 #[test]
-fn cleanup_on_cancel_digest_error_and_all_sources_failed() {
-    let (dir, mut c, pair) = client();
+fn cached_packages_require_a_fresh_github_check_before_install() {
+    let (_dir, mut client) = client();
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    client.endpoints = vec![metadata(release("9.8.7", &filename))];
+    let candidate = client
+        .check(InstallKind::Cli, &AtomicBool::new(false))
+        .unwrap()
+        .unwrap();
+    client.endpoints = vec![binary(PAYLOAD)];
+    let download = client
+        .download(&candidate, &AtomicBool::new(false), |_, _, _| {})
+        .unwrap();
+    let mut restarted = UpdateClient::new(client.dir.clone(), Settings::default()).unwrap();
+    restarted.endpoints = vec![metadata(release("9.8.7", &filename))];
+    let cached = restarted.cached(InstallKind::Cli).unwrap().unwrap();
+    assert!(cached.candidate.from_cache);
+    assert!(restarted.launch(&cached).is_err());
+    let fresh = restarted
+        .prepare_install(cached, &AtomicBool::new(false))
+        .unwrap();
+    assert!(!fresh.candidate.from_cache);
+    assert_eq!(fresh.path, download.path);
+}
+
+#[test]
+fn rejects_unstable_versions_and_invalid_sizes() {
+    let (_dir, mut client) = client();
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    let mut draft: serde_json::Value =
+        serde_json::from_slice(&release("9.8.7", &filename)).unwrap();
+    draft["draft"] = json!(true);
+    for body in [
+        draft.to_string().into_bytes(),
+        release(
+            "9.8.7-beta.1",
+            &InstallKind::Cli.filename(TARGET, "9.8.7-beta.1").unwrap(),
+        ),
+        release(
+            "9.8.7+build",
+            &InstallKind::Cli.filename(TARGET, "9.8.7+build").unwrap(),
+        ),
+    ] {
+        client.endpoints = vec![metadata(body)];
+        assert!(
+            client
+                .check(InstallKind::Cli, &AtomicBool::new(false))
+                .is_err()
+        );
+    }
+    draft["draft"] = json!(false);
+    for size in [0, 512 * 1024 * 1024 + 1] {
+        draft["assets"][0]["size"] = json!(size);
+        client.endpoints = vec![metadata(draft.to_string().into_bytes())];
+        assert!(
+            client
+                .check(InstallKind::Cli, &AtomicBool::new(false))
+                .is_err()
+        );
+    }
+}
+
+#[test]
+fn stale_cached_package_is_not_silently_replaced_at_install() {
+    let (_dir, mut c) = client();
     let cancel = AtomicBool::new(false);
-    c.endpoints = vec![ok(envelope(&pair, release("9.8.7")).to_string().as_bytes())];
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    c.endpoints = vec![metadata(release("9.8.7", &filename))];
     let candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
-    c.endpoints = vec![ok(&[0; PAYLOAD.len()]), server("500 Error", b"")];
+    c.endpoints = vec![binary(PAYLOAD)];
+    c.download(&candidate, &cancel, |_, _, _| {}).unwrap();
+    let cached = c.cached(InstallKind::Cli).unwrap().unwrap();
+    let newer = InstallKind::Cli.filename(TARGET, "9.9.0").unwrap();
+    c.endpoints = vec![metadata(release("9.9.0", &newer))];
+    assert!(c.prepare_install(cached, &cancel).is_err());
+    assert!(c.cached(InstallKind::Cli).unwrap().is_none());
+}
+
+#[test]
+fn fallback_digest_is_bound_to_the_official_filename() {
+    let (_dir, mut c) = client();
+    let name = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    let mut data: serde_json::Value = serde_json::from_slice(&release("9.8.7", &name)).unwrap();
+    data["assets"][0]["digest"] = json!(null);
+    for file in ["evil.zip", &name] {
+        let line = format!("{}  {file}", hex(&Sha256::digest(PAYLOAD)));
+        c.endpoints = vec![fixture(vec![
+            (api(), data.to_string().into_bytes()),
+            (format!("{}.sha256", asset()), line.into_bytes()),
+        ])];
+        let result = c.check(InstallKind::Cli, &AtomicBool::new(false));
+        assert_eq!(result.is_ok(), file == name);
+    }
+}
+
+#[test]
+fn invalid_official_metadata_never_falls_back_to_a_mirror() {
+    let (_dir, mut c) = client();
+    let name = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    let original: serde_json::Value = serde_json::from_slice(&release("9.8.7", &name)).unwrap();
+    let mut bad = original.clone();
+    bad["assets"][0]["digest"] = json!("sha256:broken");
+    let mut duplicate = original.clone();
+    duplicate["assets"]
+        .as_array_mut()
+        .unwrap()
+        .push(original["assets"][0].clone());
+    let mut prerelease = original.clone();
+    prerelease["prerelease"] = json!(true);
+    for body in [
+        b"<html>".to_vec(),
+        release("9.8.7", "../wrong.zip"),
+        duplicate.to_string().into_bytes(),
+        prerelease.to_string().into_bytes(),
+        bad.to_string().into_bytes(),
+    ] {
+        c.endpoints = vec![metadata(body), "http://127.0.0.1:0".into()];
+        let error = c
+            .check(InstallKind::Cli, &AtomicBool::new(false))
+            .unwrap_err();
+        assert!(!error.contains(&c.endpoints[1]));
+    }
+    assert!(c.state().unwrap().highest.is_empty());
+}
+
+#[test]
+fn handles_newer_local_build_and_pins_version_and_hash_across_restart() {
+    let (dir, mut c) = client();
+    let cancel = AtomicBool::new(false);
+    for version in ["1.0.0", env!("CARGO_PKG_VERSION")] {
+        c.endpoints = vec![metadata(release(version, "legacy.zip"))];
+        assert!(c.check(InstallKind::Cli, &cancel).unwrap().is_none());
+    }
+    let name = InstallKind::Cli.filename(TARGET, "9.10.0").unwrap();
+    c.endpoints = vec![metadata(release("9.10.0", &name))];
+    let mut candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
+    candidate.filename = "../outside.dat".into();
     assert!(c.download(&candidate, &cancel, |_, _, _| {}).is_err());
-    c.endpoints = vec![ok(PAYLOAD)];
+    let mut restarted = UpdateClient::new(dir.path().into(), Settings::default()).unwrap();
+    let mut changed: serde_json::Value = serde_json::from_slice(&release("9.10.0", &name)).unwrap();
+    changed["assets"][0]["digest"] = json!(format!("sha256:{}", "a".repeat(64)));
+    for body in [
+        release(
+            "9.9.9",
+            &InstallKind::Cli.filename(TARGET, "9.9.9").unwrap(),
+        ),
+        changed.to_string().into_bytes(),
+    ] {
+        restarted.endpoints = vec![metadata(body)];
+        assert!(restarted.check(InstallKind::Cli, &cancel).is_err());
+    }
+}
+
+#[test]
+fn cancelled_or_corrupt_download_leaves_no_partial_file() {
+    let (dir, mut c) = client();
+    let cancel = AtomicBool::new(false);
+    let name = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    c.endpoints = vec![metadata(release("9.8.7", &name))];
+    let candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
+    c.endpoints = vec![binary(&[0; PAYLOAD.len()])];
+    assert!(c.download(&candidate, &cancel, |_, _, _| {}).is_err());
+    c.endpoints = vec![binary(PAYLOAD)];
     assert!(
         c.download(&candidate, &cancel, |_, _, _| cancel
-            .store(true, Ordering::Release))
+            .store(true, std::sync::atomic::Ordering::Release))
             .unwrap_err()
             .contains("取消")
     );
     assert_eq!(fs::read_dir(dir.path().join("updates")).unwrap().count(), 0);
-    assert!(
-        c.check(InstallKind::Cli, &cancel)
-            .unwrap_err()
-            .contains("取消")
-    );
-}
-
-#[test]
-fn verifies_raw_signature_before_parsing_and_pins_release_contents() {
-    let (_dir, mut c, pair) = client();
-    let cancel = AtomicBool::new(false);
-    let valid = envelope(&pair, release("9.8.7"));
-    let mut bad = valid.clone();
-    bad["payload"] = json!(STANDARD.encode(b"not a JSON document"));
-    c.endpoints = vec![ok(bad.to_string().as_bytes())];
-    assert!(
-        c.check(InstallKind::Cli, &cancel)
-            .unwrap_err()
-            .contains("签名")
-    );
-    assert!(c.state().unwrap().last_signature_failure.is_some());
-    let mut wrong = release("9.8.7");
-    wrong["assets"][0]["target"] = json!("aarch64-unknown-linux-gnu");
-    let mut wrong_name = release("9.8.7");
-    wrong_name["assets"][1]["filename"] = json!("../bad.zip");
-    let mut bad_time = release("9.8.7");
-    bad_time["published_at"] = json!("not-a-timestamp");
-    for m in [
-        wrong,
-        wrong_name,
-        bad_time,
-        release("1.0.0"),
-        release("9.8.9-beta.1"),
-    ] {
-        c.endpoints = vec![ok(envelope(&pair, m).to_string().as_bytes())];
-        assert!(c.check(InstallKind::Cli, &cancel).is_err());
-    }
-    c.endpoints = vec![ok(valid.to_string().as_bytes())];
-    assert!(c.check(InstallKind::Cli, &cancel).unwrap().is_some());
-    let mut altered = release("9.8.7");
-    altered["release_notes"] = json!("different");
-    for m in [altered, release("9.8.6")] {
-        c.endpoints = vec![ok(envelope(&pair, m).to_string().as_bytes())];
-        assert!(c.check(InstallKind::Cli, &cancel).is_err());
-    }
 }
 
 #[test]
 fn only_opted_in_https_mirrors_and_no_secrets() {
-    let (dir, mut c, _pair) = client();
+    let (dir, mut c) = client();
     for mirror in [
         "http://a",
         "https://mirror.example/token/..",
@@ -177,56 +300,8 @@ fn only_opted_in_https_mirrors_and_no_secrets() {
 }
 
 #[test]
-fn semantic_versions_and_signature_key_selection_survive_restart() {
-    let (dir, mut c, pair) = client();
-    let cancel = AtomicBool::new(false);
-    let current = envelope(&pair, release(env!("CARGO_PKG_VERSION")));
-    c.endpoints = vec![ok(current.to_string().as_bytes())];
-    assert!(c.check(InstallKind::Cli, &cancel).unwrap().is_none());
-    let signed = envelope(&pair, release("9.10.0"));
-    let mut unknown = signed.clone();
-    unknown["key_id"] = json!("attacker");
-    c.endpoints = vec![ok(unknown.to_string().as_bytes())];
-    assert!(c.check(InstallKind::Cli, &cancel).is_err());
-    c.endpoints = vec![ok(signed.to_string().as_bytes())];
-    let candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
-    let mut fresh = UpdateClient::new(dir.path().into(), Settings::default()).unwrap();
-    fresh.key = c.key.clone();
-    fresh.endpoints = vec![ok(envelope(&pair, release("9.9.9")).to_string().as_bytes())];
-    assert!(fresh.check(InstallKind::Cli, &cancel).is_err());
-    let mut unsafe_candidate = candidate;
-    unsafe_candidate.filename = "../outside.dat".into();
-    assert!(
-        fresh
-            .download(&unsafe_candidate, &cancel, |_, _, _| {})
-            .is_err()
-    );
-    assert!(!dir.path().join("outside.dat").exists());
-}
-
-#[test]
-fn rejects_incomplete_release_and_invalid_digests_before_download() {
-    let (_dir, mut c, pair) = client();
-    let mut incomplete = release("9.8.7");
-    incomplete["assets"].as_array_mut().unwrap().pop();
-    let mut duplicate = release("9.8.7");
-    duplicate["assets"][0] = duplicate["assets"][1].clone();
-    let mut digest = release("9.8.7");
-    digest["assets"][0]["sha256"] = json!("z".repeat(64));
-    let mut zero = release("9.8.7");
-    zero["assets"][0]["size"] = json!(0);
-    let mut foreign = release("9.8.7");
-    foreign["repository"] = json!("other/repo");
-    for m in [incomplete, duplicate, zero, digest, foreign] {
-        c.endpoints = vec![ok(envelope(&pair, m).to_string().as_bytes())];
-        assert!(c.check(InstallKind::Cli, &AtomicBool::new(false)).is_err());
-    }
-    assert!(c.state().unwrap().highest.is_empty());
-}
-
-#[test]
 fn scheduler_honors_disable_and_backoff() {
-    let (_dir, mut c, _pair) = client();
+    let (_dir, mut c) = client();
     assert_eq!(c.auto_delay().unwrap().as_secs(), 30);
     for n in [1800, 7200, 21600, 86400] {
         c.record_attempt(n == 86400).unwrap();

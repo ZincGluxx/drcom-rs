@@ -299,7 +299,7 @@ export component SettingsView inherits VerticalLayout {
                 toggled(v) => { root.save-update-settings(); }
             }
             SwitchRow {
-                title: "GitHub 连接失败后使用镜像";
+                title: "安装包下载失败后使用镜像";
                 checked <=> root.update-fallback;
                 toggled(v) => { root.save-update-settings(); }
             }

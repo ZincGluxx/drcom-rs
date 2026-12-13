@@ -121,7 +121,7 @@ impl State {
         self.prompted.clone_from(&c.version);
         self.phase = 2;
         self.message = format!(
-            "v{} → v{}  ·  发布者签名已验证",
+            "v{} → v{}  ·  GitHub 稳定版",
             env!("CARGO_PKG_VERSION"),
             c.version
         );
@@ -139,7 +139,7 @@ impl State {
         self.phase = 4;
         self.progress = 100;
         self.dialog = dialog;
-        self.message = format!("v{} 已通过签名和 SHA256 校验", package.candidate.version);
+        self.message = format!("v{} 已通过大小和 SHA256 校验", package.candidate.version);
         self.details = format!(
             "{}  ·  {}\n{}",
             package.candidate.kind.label(),
@@ -271,7 +271,6 @@ impl Updater {
             if s.closing
                 || s.worker.is_some()
                 || s.dialog
-                || s.package.is_some()
                 || s.due.is_none_or(|due| Instant::now() < due)
             {
                 return;
@@ -332,6 +331,16 @@ impl Updater {
                         if !cancel.load(Ordering::Acquire) {
                             client.record_attempt(result.is_ok())?;
                         }
+                        // A pending package must not suppress future version checks.
+                        // Reuse it only after a fresh check and local verification.
+                        if let Ok(Some(candidate)) = &result
+                            && let Ok(Some(mut p)) = client.cached(kind)
+                            && p.candidate.filename == candidate.filename
+                        {
+                            p.candidate = candidate.clone();
+                            client.verify_download(&p)?;
+                            return Ok(Outcome::Ready(p));
+                        }
                         result.map(Outcome::Release)
                     }
                     Job::Download(c) => {
@@ -368,8 +377,8 @@ impl Updater {
                             .map(Outcome::Ready)
                     }
                     Job::Install(p) => {
-                        client.verify_download(&p)?;
-                        Ok(Outcome::Install(client, *p))
+                        let verified = client.prepare_install(*p, &cancel)?;
+                        Ok(Outcome::Install(client, verified))
                     }
                 }
             });
@@ -410,7 +419,7 @@ impl Updater {
                     s.candidate = None;
                     s.package = None;
                 }
-                Ok(Outcome::Ready(p)) => s.ready(p, true),
+                Ok(Outcome::Ready(p)) => s.ready(p, !automatic),
                 Ok(Outcome::Install(client, p)) => {
                     if let Some(window) = s.window.upgrade() {
                         s.handoff = Some((client, p));
@@ -419,6 +428,11 @@ impl Updater {
                         return;
                     }
                     s.ready(p, false);
+                }
+                Err(_) if automatic && s.package.is_some() => {
+                    if let Some(p) = s.package.clone() {
+                        s.ready(p, false);
+                    }
                 }
                 Err(e) => {
                     s.phase = 5;

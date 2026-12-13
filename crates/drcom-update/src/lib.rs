@@ -1,11 +1,11 @@
 #![deny(unsafe_code)]
 //! No account or network-session dependencies. Blocking I/O belongs on a worker.
-mod manifest;
 mod package;
+mod release;
 mod transport;
-use manifest::{Envelope, release_key, verified_release};
 pub use package::InstallKind;
 use package::TARGET;
+use release::Package;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::{
@@ -13,13 +13,12 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::AtomicBool,
-    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 use transport::{check_cancel, request, sources};
 
 type Result<T> = std::result::Result<T, String>;
 const REPO: &str = "ZincGluxx/drcom-rs";
-const MAX_MANIFEST: u64 = 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
@@ -60,9 +59,9 @@ pub struct Candidate {
     pub kind: InstallKind,
     pub filename: String,
     #[serde(skip)]
-    envelope: Envelope,
+    package: Package,
     #[serde(skip)]
-    sha256: String,
+    from_cache: bool,
 }
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Download {
@@ -75,11 +74,9 @@ pub struct Download {
 #[serde(default)]
 struct State {
     highest: String,
-    payload_sha256: String,
     retry_at: u64,
     failures: u32,
-    last_signature_failure: Option<u64>,
-    envelope: Option<Envelope>,
+    packages: std::collections::BTreeMap<String, Package>,
     sources: std::collections::BTreeMap<String, String>,
 }
 
@@ -127,8 +124,6 @@ pub struct UpdateClient {
     dir: PathBuf,
     settings: Settings,
     #[cfg(test)]
-    key: Option<Vec<u8>>,
-    #[cfg(test)]
     endpoints: Vec<String>,
 }
 
@@ -138,8 +133,6 @@ impl UpdateClient {
         Ok(Self {
             dir,
             settings,
-            #[cfg(test)]
-            key: None,
             #[cfg(test)]
             endpoints: Vec::new(),
         })
@@ -194,54 +187,46 @@ impl UpdateClient {
         })
     }
 
-    fn key(&self, id: &str) -> Result<Vec<u8>> {
-        #[cfg(test)]
-        if let Some(k) = &self.key
-            && id == manifest::PRIMARY
-        {
-            return Ok(k.clone());
-        }
-        release_key(id)
-    }
-
     pub fn check(&self, kind: InstallKind, cancel: &AtomicBool) -> Result<Option<Candidate>> {
-        // Development binaries without a trust root never contact a source.
-        self.key(manifest::PRIMARY)?;
-        let deadline = Instant::now() + Duration::from_secs(45);
-        self.fallback(cancel, |source| {
-            let url = format!("https://github.com/{REPO}/releases/latest/download/update-v1.json");
-            let timeout = deadline
-                .saturating_duration_since(Instant::now())
-                .min(Duration::from_secs(10));
-            if timeout.is_zero() {
-                return Err("检查更新超时".into());
-            }
-            let response = request(source, &url, timeout)?;
-            let mut raw = Vec::new();
-            response
-                .take(MAX_MANIFEST + 1)
-                .read_to_end(&mut raw)
-                .map_err(io)?;
+        // Metadata and checksums always come from GitHub, even if the user
+        // opted into a binary download mirror.
+        #[cfg(not(test))]
+        let origin = transport::Source::Github;
+        #[cfg(test)]
+        let origin = self.source_list()?.remove(0);
+        let Some(candidate) = release::latest(&origin, kind, cancel)? else {
+            return Ok(None);
+        };
+        self.modify(|state| {
             check_cancel(cancel)?;
-            if raw.len() as u64 > MAX_MANIFEST || Instant::now() > deadline {
-                return Err("更新清单过大或超时".into());
+            if !state.highest.is_empty()
+                && state
+                    .highest
+                    .parse::<semver::Version>()
+                    .map_err(|_| "更新版本记录损坏")?
+                    > candidate
+                        .version
+                        .parse::<semver::Version>()
+                        .map_err(|_| "发布版本号无效")?
+            {
+                return Err("GitHub 最新版本低于已检查的版本".into());
             }
-            let envelope: Envelope =
-                serde_json::from_slice(&raw).map_err(|_| "更新源未返回有效的 JSON 清单")?;
-            let key = self.key(&envelope.key_id)?;
-            let result = self.modify(|state| {
-                check_cancel(cancel)?;
-                verified_release(envelope, &key, state, kind, &source.label())
-            });
-            // Retain a security event even if a later source succeeds. Do not
-            // persist a remote error body, request URL or any credentials.
-            if result.as_ref().is_err_and(|e| e == manifest::BAD_SIGNATURE) {
-                self.modify(|state| {
-                    state.last_signature_failure = Some(now());
-                    Ok(())
-                })?;
+            if state.highest != candidate.version {
+                state.sources.clear();
+                state.packages.clear();
+                state.highest.clone_from(&candidate.version);
             }
-            result
+            if state
+                .packages
+                .get(&candidate.filename)
+                .is_some_and(|old| old != &candidate.package)
+            {
+                return Err("相同版本的安装包已发生变化".into());
+            }
+            state
+                .packages
+                .insert(candidate.filename.clone(), candidate.package.clone());
+            Ok(Some(candidate))
         })
     }
     fn fallback<T>(
@@ -273,16 +258,13 @@ impl UpdateClient {
         sources(&self.settings)
     }
 
-    fn validate(&self, candidate: &Candidate) -> Result<()> {
-        let mut state = self.state()?;
-        let expected = verified_release(
-            candidate.envelope.clone(),
-            &self.key(&candidate.envelope.key_id)?,
-            &mut state,
-            candidate.kind,
-            &candidate.source,
-        )?;
-        if expected.as_ref() != Some(candidate) {
+    fn validate(state: &State, c: &Candidate) -> Result<()> {
+        if c.version != state.highest
+            || !c.package.matches(&c.version)
+            || c.size != c.package.size
+            || c.kind.filename(TARGET, &c.version).as_ref() != Some(&c.filename)
+            || state.packages.get(&c.filename) != Some(&c.package)
+        {
             return Err("更新信息已变化，请重新检查".into());
         }
         Ok(())
@@ -293,13 +275,16 @@ impl UpdateClient {
         cancel: &AtomicBool,
         mut progress: impl FnMut(u64, u64, &str),
     ) -> Result<Download> {
-        self.validate(candidate)?;
+        if candidate.from_cache {
+            return Err("请先从 GitHub 重新检查更新".into());
+        }
+        Self::validate(&self.state()?, candidate)?;
         let dir = self.dir.join("updates");
         private_dir(&dir)?;
         let path = dir.join(&candidate.filename);
         let url = format!(
-            "https://github.com/{REPO}/releases/download/v{}/{}",
-            candidate.version, candidate.filename
+            "https://github.com/{REPO}/releases/download/{}/{}",
+            candidate.package.tag, candidate.filename
         );
         self.fallback(cancel, |source| {
             let response = request(source, &url, Duration::from_secs(30))?;
@@ -325,7 +310,7 @@ impl UpdateClient {
             tmp.as_file().sync_all().map_err(io)?;
             self.modify(|state| {
                 check_cancel(cancel)?;
-                self.validate(candidate)?;
+                Self::validate(state, candidate)?;
                 tmp.persist(&path).map_err(|e| io(e.error))?;
                 state
                     .sources
@@ -341,18 +326,35 @@ impl UpdateClient {
     }
 
     pub fn cached(&self, kind: InstallKind) -> Result<Option<Download>> {
-        let mut state = self.state()?;
-        let Some(envelope) = state.envelope.clone() else {
+        let state = self.state()?;
+        if state.highest.is_empty()
+            || state
+                .highest
+                .parse::<semver::Version>()
+                .map_err(|_| "更新版本记录损坏")?
+                <= release::current()?
+        {
+            return Ok(None);
+        }
+        let Some(filename) = kind.filename(TARGET, &state.highest) else {
             return Ok(None);
         };
-        let key = self.key(&envelope.key_id)?;
-        let Some(mut candidate) = verified_release(envelope, &key, &mut state, kind, "")? else {
+        let Some(package) = state.packages.get(&filename).cloned() else {
             return Ok(None);
         };
-        let Some(source) = state.sources.get(&candidate.filename).cloned() else {
+        let Some(source) = state.sources.get(&filename).cloned() else {
             return Ok(None);
         };
-        candidate.source = source.clone();
+        let candidate = Candidate {
+            version: state.highest,
+            notes: String::new(),
+            size: package.size,
+            source: source.clone(),
+            kind,
+            filename,
+            package,
+            from_cache: true,
+        };
         let path = self.dir.join("updates").join(&candidate.filename);
         if !path.try_exists().map_err(io)? {
             return Ok(None);
@@ -367,7 +369,7 @@ impl UpdateClient {
     }
     pub fn verify_download(&self, download: &Download) -> Result<()> {
         let candidate = &download.candidate;
-        self.validate(candidate)?;
+        Self::validate(&self.state()?, candidate)?;
         if download.path != self.dir.join("updates").join(&candidate.filename)
             || !fs::symlink_metadata(&download.path)
                 .map_err(io)?
@@ -382,7 +384,27 @@ impl UpdateClient {
             |_, _| Ok(()),
         )
     }
+    // Local state alone cannot authorize launching a downloaded installer.
+    pub fn prepare_install(&self, mut download: Download, cancel: &AtomicBool) -> Result<Download> {
+        check_cancel(cancel)?;
+        if download.candidate.from_cache {
+            let fresh = self
+                .check(download.candidate.kind, cancel)?
+                .filter(|c| {
+                    c.filename == download.candidate.filename
+                        && c.package == download.candidate.package
+                })
+                .ok_or("GitHub 发布内容已变化，请重新检查更新")?;
+            download.candidate = fresh;
+        }
+        self.verify_download(&download)?;
+        check_cancel(cancel)?;
+        Ok(download)
+    }
     pub fn launch(&self, download: &Download) -> Result<()> {
+        if download.candidate.from_cache {
+            return Err("请先通过 GitHub 复核缓存的安装包".into());
+        }
         // Keep Windows setup immutable while the shell is handling UAC.
         #[cfg(windows)]
         let _guard = {
@@ -413,12 +435,12 @@ fn stream(
         }
         total += n as u64;
         if total > candidate.size {
-            return Err("更新包超过已签名大小".into());
+            return Err("更新包超过GitHub 标注的大小".into());
         }
         hash.update(&buf[..n]);
         accept(&buf[..n], total)?;
     }
-    if total != candidate.size || hex(&hash.finalize()) != candidate.sha256 {
+    if total != candidate.size || hex(&hash.finalize()) != candidate.package.sha256 {
         return Err("安装包大小或 SHA256 校验失败".into());
     }
     Ok(())

@@ -5,13 +5,10 @@ edition.workspace = true
 license.workspace = true
 repository.workspace = true
 authors.workspace = true
-description = "Signed release update discovery and download for DrCom Campus"
+description = "GitHub release update discovery and download for DrCom Campus"
 
 [dependencies]
-base64 = { workspace = true }
-chrono = { version = "0.4", default-features = false, features = ["std"] }
 reqwest = { version = "0.12", default-features = false, features = ["blocking", "rustls-tls"] }
-ring = "0.17"
 semver = "1"
 serde = { workspace = true }
 serde_json = { workspace = true }
