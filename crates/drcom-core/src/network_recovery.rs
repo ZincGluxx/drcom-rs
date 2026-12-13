@@ -61,6 +61,24 @@ struct Target {
     profile: String,
 }
 
+/// A preview is valid only for this persistent profile and its original settings.
+/// Keep this in memory, never accept identity or baseline fields from IPC.
+pub struct TargetIdentity {
+    target: Target,
+    before: Snapshot,
+    backup: Option<Backup>,
+}
+
+impl TargetIdentity {
+    pub fn description(&self) -> String {
+        if self.target.device == self.target.profile {
+            self.target.device.clone()
+        } else {
+            format!("{} · {}", self.target.device, self.target.profile)
+        }
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 struct V4 {
     dhcp: bool,
@@ -330,6 +348,19 @@ fn transaction(
     target: Target,
     operation: Change<'_>,
 ) -> Result<bool, String> {
+    checked_transaction(platform, dir, target, operation, None)
+}
+
+fn checked_transaction(
+    platform: &impl Backend,
+    dir: &Path,
+    target: Target,
+    operation: Change<'_>,
+    expected: Option<&TargetIdentity>,
+) -> Result<bool, String> {
+    if expected.is_some_and(|e| e.target != target) {
+        return Err("网卡或网络连接已变化，请重新确认".into());
+    }
     if target.mac == 0
         || target.mac > 0xffff_ffff_ffff
         || target.device.is_empty()
@@ -376,6 +407,9 @@ fn transaction(
     }
     let old = platform.read(&target)?;
     old.validate()?;
+    if expected.is_some_and(|e| e.before != old || e.backup != previous) {
+        return Err("网络设置或恢复记录已变化，请重新预览后确认".into());
+    }
     let mut requested = old.clone();
     let mut original_ipv6 = prior.and_then(|r| r.original_ipv6.clone());
     let mut restoring_ipv6 = false;
@@ -485,15 +519,43 @@ fn transaction(
 }
 
 pub fn preview(adapter: &AdapterInfo, config: &Configuration) -> Result<String, String> {
-    let target = native::identify(adapter)?;
-    let current = native::Platform.read(&target)?;
-    current.validate()?;
-    Ok(format!(
-        "{}\n当前 {}\n应用后 {}",
-        adapter.friendly_name,
-        current.v4.describe(),
-        current.v4.edit(config).describe()
+    preview_with_target(adapter, config).map(|(summary, _)| summary)
+}
+
+/// Preview a static IPv4 change and retain the exact persistent target for a
+/// later confirmation. The returned identity must be supplied to the apply
+/// operation so an interface/profile switch is rejected.
+pub fn preview_with_target(
+    adapter: &AdapterInfo,
+    config: &Configuration,
+) -> Result<(String, TargetIdentity), String> {
+    let identity = target_for(adapter)?;
+    let current = &identity.before;
+    Ok((
+        format!(
+            "{} · {}\n当前 {}\n应用后 {}",
+            adapter.friendly_name,
+            identity.description(),
+            current.v4.describe(),
+            current.v4.edit(config).describe()
+        ),
+        identity,
     ))
+}
+
+fn capture(platform: &impl Backend, dir: &Path, target: Target) -> Result<TargetIdentity, String> {
+    let before = platform.read(&target)?;
+    before.validate()?;
+    let backup = load(&target.file(dir))?;
+    Ok(TargetIdentity {
+        target,
+        before,
+        backup,
+    })
+}
+
+pub fn target_for(adapter: &AdapterInfo) -> Result<TargetIdentity, String> {
+    capture(&native::Platform, &directory()?, native::identify(adapter)?)
 }
 
 pub(crate) fn apply_static(adapter: &AdapterInfo, config: &Configuration) -> Result<(), String> {
@@ -505,12 +567,42 @@ pub(crate) fn apply_static(adapter: &AdapterInfo, config: &Configuration) -> Res
     )
     .map(|_| ())
 }
+
+pub fn apply_static_with_target(
+    adapter: &AdapterInfo,
+    config: &Configuration,
+    expected: &TargetIdentity,
+) -> Result<(), String> {
+    checked_transaction(
+        &native::Platform,
+        &directory()?,
+        native::identify(adapter)?,
+        Change::Static(config),
+        Some(expected),
+    )
+    .map(|_| ())
+}
 pub(crate) fn toggle_ipv6(adapter: &AdapterInfo, disable: bool) -> Result<(), String> {
     transaction(
         &native::Platform,
         &directory()?,
         native::identify(adapter)?,
         Change::Toggle(disable),
+    )
+    .map(|_| ())
+}
+
+pub fn toggle_ipv6_with_target(
+    adapter: &AdapterInfo,
+    disable: bool,
+    expected: &TargetIdentity,
+) -> Result<(), String> {
+    checked_transaction(
+        &native::Platform,
+        &directory()?,
+        native::identify(adapter)?,
+        Change::Toggle(disable),
+        Some(expected),
     )
     .map(|_| ())
 }
@@ -553,15 +645,54 @@ pub fn restore_for(
     mode: RestoreMode,
 ) -> Result<bool, String> {
     let dir = directory()?;
-    let target = if let Some(adapter) = adapter {
+    let target = resolve_restore(&dir, adapter, pinned_id, mode)?;
+    transaction(&native::Platform, &dir, target, Change::Restore(mode))
+}
+
+fn resolve_restore(
+    dir: &Path,
+    adapter: Option<&AdapterInfo>,
+    pinned_id: Option<&str>,
+    mode: RestoreMode,
+) -> Result<Target, String> {
+    if let Some(adapter) = adapter {
         if pinned_id.is_some_and(|id| !same_id(id, &adapter.stable_id)) {
             return Err("已选择的网卡发生变化，请重新确认恢复目标".into());
         }
-        native::identify(adapter)?
+        native::identify(adapter)
     } else {
-        recoverable_target(&dir, pinned_id, mode)?
-    };
-    transaction(&native::Platform, &dir, target, Change::Restore(mode))
+        recoverable_target(dir, pinned_id, mode)
+    }
+}
+
+pub fn restore_target(
+    adapter: Option<&AdapterInfo>,
+    pinned_id: Option<&str>,
+    mode: RestoreMode,
+) -> Result<TargetIdentity, String> {
+    let dir = directory()?;
+    capture(
+        &native::Platform,
+        &dir,
+        resolve_restore(&dir, adapter, pinned_id, mode)?,
+    )
+}
+
+pub fn restore_for_target(
+    adapter: Option<&AdapterInfo>,
+    pinned_id: Option<&str>,
+    mode: RestoreMode,
+    expected: &TargetIdentity,
+) -> Result<bool, String> {
+    let dir = directory()?;
+    let target = resolve_restore(&dir, adapter, pinned_id, mode)?;
+    checked_transaction(
+        &native::Platform,
+        &dir,
+        target,
+        Change::Restore(mode),
+        Some(expected),
+    )
 }
 
 #[cfg(any(windows, target_os = "linux", target_os = "macos"))]

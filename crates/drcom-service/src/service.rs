@@ -18,6 +18,8 @@
 mod account;
 mod imports;
 mod network;
+use drcom_core::network_recovery::{self, TargetIdentity};
+pub use network::NetworkConfirmation;
 mod report;
 
 use crate::api::{ImportPreview, RecoveryMode, UpdateView};
@@ -549,7 +551,7 @@ impl Service {
                 mask,
                 gateway,
                 dns,
-            } => CommandOutcome::Snapshot(self.apply_network(&ip, &mask, &gateway, &dns)),
+            } => CommandOutcome::Snapshot(self.apply_network(&ip, &mask, &gateway, &dns, None)),
             Command::SaveAccount { username, password } => {
                 return completed(self.save_account(username, password));
             }
@@ -599,7 +601,7 @@ impl Service {
                 CommandOutcome::Snapshot(self.cancel_import(task_id))
             }
             Command::RestoreNetwork { mode } => {
-                CommandOutcome::Snapshot(self.restore_network(mode))
+                CommandOutcome::Snapshot(self.restore_network(mode, None))
             }
             Command::SaveAppearance {
                 theme,
@@ -666,7 +668,7 @@ impl Service {
                 CommandOutcome::Snapshot(self.set_open_portal_on_login(enabled))
             }
             Command::SetDisableIpv6 { enabled } => {
-                CommandOutcome::Snapshot(self.set_disable_ipv6(enabled))
+                CommandOutcome::Snapshot(self.set_disable_ipv6(enabled, None))
             }
             Command::ImportSelfService {
                 raw_text,
@@ -1657,7 +1659,14 @@ impl Service {
         self.publish_snapshot()
     }
 
-    fn apply_network(&self, ip: &str, mask: &str, gateway: &str, dns: &str) -> Snapshot {
+    fn apply_network(
+        &self,
+        ip: &str,
+        mask: &str,
+        gateway: &str,
+        dns: &str,
+        preview: Option<(TargetIdentity, String)>,
+    ) -> Snapshot {
         let (blocked, edit_adapter, original_dns) = self.with_state(|shared| {
             (
                 !shared.can_start(),
@@ -1667,6 +1676,13 @@ impl Service {
         });
         if blocked {
             return self.snapshot();
+        }
+        if preview
+            .as_ref()
+            .is_some_and(|(_, before_dns)| *before_dns != original_dns)
+        {
+            self.with_state(|s| s.editor.message = "原 DNS 已变化，请重新预览".into());
+            return self.publish_snapshot();
         }
         let config =
             match static_ipv4::Configuration::parse_edit(ip, mask, gateway, dns, &original_dns) {
@@ -1717,7 +1733,12 @@ impl Service {
         let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
-            let result = config.apply_to_adapter(&found);
+            let result = match preview {
+                Some((target, _)) => {
+                    network_recovery::apply_static_with_target(&found, &config, &target)
+                }
+                None => config.apply_to_adapter(&found),
+            };
             // Keep the busy flag raised until every visible field is final, so a
             // shutdown that races this thread can only observe "still applying".
             backend.refresh_after_write();
@@ -1830,7 +1851,7 @@ impl Service {
 
     /// Applies the "禁用 IPv6" toggle via platform elevation on a background
     /// thread and persists `disable_ipv6` only when the OS change succeeds.
-    fn set_disable_ipv6(&self, enabled: bool) -> Snapshot {
+    fn set_disable_ipv6(&self, enabled: bool, preview: Option<TargetIdentity>) -> Snapshot {
         if let Some(reason) = ipv6_control::unsupported_reason() {
             self.set_status(reason);
             return self.publish_snapshot();
@@ -1888,7 +1909,10 @@ impl Service {
         let snapshot = self.publish_snapshot();
         let backend = self.clone();
         thread::spawn(move || {
-            let result = ipv6_control::apply_to_adapter(&found, enabled);
+            let result = match preview {
+                Some(target) => network_recovery::toggle_ipv6_with_target(&found, enabled, &target),
+                None => ipv6_control::apply_to_adapter(&found, enabled),
+            };
             backend.refresh_after_write();
             match result {
                 Ok(()) => {

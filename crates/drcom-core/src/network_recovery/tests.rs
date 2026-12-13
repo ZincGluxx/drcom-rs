@@ -365,3 +365,56 @@ fn windows_backup_cannot_be_read_as_plaintext_json() {
     assert!(serde_json::from_slice::<Backup>(&bytes).is_err());
     assert_eq!(f.record().target, f.target);
 }
+
+#[test]
+fn same_device_different_uuid_or_edited_profile_invalidates_preview() {
+    let f = Fixture::new();
+    let preview = capture(&f, &f.dir, f.target.clone()).unwrap();
+    let mut other = f.target.clone();
+    other.profile = "profile-B".into();
+    assert!(
+        checked_transaction(&f, &f.dir, other, Change::Static(&manual()), Some(&preview)).is_err()
+    );
+    f.live.borrow_mut().v4 = preview.before.v4.edit(&manual());
+    assert!(
+        checked_transaction(
+            &f,
+            &f.dir,
+            f.target.clone(),
+            Change::Restore(RestoreMode::Automatic),
+            Some(&preview)
+        )
+        .is_err()
+    );
+    assert_eq!(f.writes.get(), 0);
+    assert!(!f.target.file(&f.dir).exists());
+}
+
+#[test]
+fn unplugged_ethernet_does_not_redirect_ipv6_or_restore_to_wifi() {
+    let f = Fixture::new();
+    let preview = capture(&f, &f.dir, f.target.clone()).unwrap();
+    let mut wifi = f.target.clone();
+    wifi.device = "wlan0".into();
+    wifi.mac += 1;
+    for op in [
+        Change::Toggle(true),
+        Change::Restore(RestoreMode::Automatic),
+        Change::Restore(RestoreMode::Ipv6),
+        Change::Restore(RestoreMode::Previous),
+    ] {
+        assert!(checked_transaction(&f, &f.dir, wifi.clone(), op, Some(&preview)).is_err());
+    }
+    assert_eq!(f.writes.get(), 0);
+    assert!(
+        checked_transaction(
+            &f,
+            &f.dir,
+            f.target.clone(),
+            Change::Toggle(true),
+            Some(&preview)
+        )
+        .unwrap()
+    );
+    assert_eq!(f.writes.get(), 1);
+}

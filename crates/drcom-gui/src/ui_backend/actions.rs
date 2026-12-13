@@ -3,7 +3,7 @@ use super::*;
 pub(super) enum PendingAction {
     Portal { automatic: bool },
     ExportDiagnostics,
-    Network(Command),
+    Network(Box<drcom_service::NetworkConfirmation>),
 }
 
 impl Backend {
@@ -111,13 +111,7 @@ impl Backend {
                 2 => (RecoveryMode::Ipv6, "恢复 IPv6"),
                 _ => return,
             };
-            b.ask(
-                PendingAction::Network(Command::RestoreNetwork { mode }),
-                title,
-                "系统可能请求管理员权限。恢复期间网络可能短暂中断，完成后将核对结果。",
-                "确认恢复",
-                true,
-            );
+            b.ask_network(Command::RestoreNetwork { mode }, title, "确认恢复");
         });
         let b = self.clone();
         window.on_open_portal_on_login_toggled(move |enabled| {
@@ -159,16 +153,7 @@ impl Backend {
             } else {
                 "启用 IPv6"
             };
-            b.ask(
-                PendingAction::Network(Command::SetDisableIpv6 { enabled }),
-                title,
-                &format!(
-                    "将修改网卡「{}」的 IPv6 设置。系统可能请求管理员权限，网络可能短暂中断。",
-                    s.adapter.name
-                ),
-                "确认修改",
-                true,
-            );
+            b.ask_network(Command::SetDisableIpv6 { enabled }, title, "确认修改");
         });
         let b = self.clone();
         window.on_apply_network_requested(move |ip, mask, gw, dns| {
@@ -187,7 +172,12 @@ impl Backend {
                 dns.to_string(),
             );
             std::thread::spawn(move || {
-                let result = b.service.preview_network(&ip, &mask, &gateway, &dns);
+                let result = b.service.prepare_network(Command::ApplyNetwork {
+                    ip: ip.clone(),
+                    mask: mask.clone(),
+                    gateway: gateway.clone(),
+                    dns: dns.clone(),
+                });
                 let _ = slint::invoke_from_event_loop(move || {
                     let Some(w) = original.upgrade() else { return };
                     w.set_is_previewing(false);
@@ -202,20 +192,48 @@ impl Backend {
                     }
                     match result {
                         Err(e) => b.notify(&e),
-                        Ok(summary) => b.ask(
-                            PendingAction::Network(Command::ApplyNetwork {
-                                ip,
-                                mask,
-                                gateway,
-                                dns,
-                            }),
+                        Ok((summary, preview)) if w.get_confirm_title().is_empty() => b.ask(
+                            PendingAction::Network(Box::new(preview)),
                             "应用 IPv4 设置",
                             &summary,
                             "确认修改",
                             true,
                         ),
+                        Ok(_) => (),
                     }
                 });
+            });
+        });
+    }
+
+    fn ask_network(&self, command: Command, title: &'static str, label: &'static str) {
+        let Some(w) = self.ui() else { return };
+        if w.get_is_previewing() {
+            return;
+        }
+        w.set_is_previewing(true);
+        let original = w.as_weak();
+        let b = self.clone();
+        std::thread::spawn(move || {
+            let result = b.service.prepare_network(command);
+            let _ = slint::invoke_from_event_loop(move || {
+                let Some(w) = original.upgrade() else { return };
+                w.set_is_previewing(false);
+                if !w.get_confirm_title().is_empty() {
+                    return;
+                }
+                match result {
+                    Err(e) => b.notify(&e),
+                    Ok((description, preview)) => b.ask(
+                        PendingAction::Network(Box::new(preview)),
+                        title,
+                        &format!(
+                            "目标网卡「{description}」。系统可能请求管理员权限，网络可能短暂中断。"
+                        ),
+                        label,
+                        true,
+                    ),
+                }
             });
         });
     }
@@ -337,12 +355,11 @@ impl Backend {
                 }
             }
             PendingAction::ExportDiagnostics => self.diagnostics(true),
-            PendingAction::Network(command) => {
-                if let CommandOutcome::Snapshot(s) = self.service.execute(command) {
-                    apply_snapshot(&w, &s);
-                    if !s.network_editor.busy && !s.settings.ipv6_busy {
-                        self.notify(network_error(&s, &s.connection.detail));
-                    }
+            PendingAction::Network(preview) => {
+                let s = self.service.confirm_network(*preview);
+                apply_snapshot(&w, &s);
+                if !s.network_editor.busy && !s.settings.ipv6_busy {
+                    self.notify(network_error(&s, &s.connection.detail));
                 }
             }
         }

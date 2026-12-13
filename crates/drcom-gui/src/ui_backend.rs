@@ -1476,10 +1476,21 @@ mod tests {
         assert!(!w.get_open_portal_on_login());
         w.invoke_cancel_action_requested();
         assert!(!b.service.snapshot().settings.portal_consent);
-        w.invoke_restore_requested(1);
-        assert!(w.get_confirm_danger());
-        assert!(w.get_confirm_title().contains("DNS"));
-        w.invoke_cancel_action_requested();
+        // Isolated services cannot resolve an adapter, so they must never
+        // produce a confirmation that could authorize an unbound write.
+        assert!(
+            b.service
+                .prepare_network(Command::RestoreNetwork {
+                    mode: RecoveryMode::Automatic
+                })
+                .is_err()
+        );
+        assert!(
+            b.service
+                .prepare_network(Command::SetDisableIpv6 { enabled: true })
+                .is_err()
+        );
+        assert!(b.confirmation.lock().unwrap().is_none());
         assert!(w.get_confirm_title().is_empty());
         assert!(!b.service.snapshot().network_editor.busy);
     }
