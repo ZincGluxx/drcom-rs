@@ -76,7 +76,12 @@ pub(super) fn request(source: &Source, original: &str, timeout: Duration) -> Res
         .user_agent(concat!("DrCom-Campus/", env!("CARGO_PKG_VERSION")))
         .build()
         .map_err(|_| "无法初始化 HTTPS 客户端")?;
-    let req = client.get(url).timeout(timeout);
+    // Bound the whole metadata request. Large packages only need the
+    // blocking client's per-read timeout so slow downloads can progress.
+    let mut req = client.get(url);
+    if original.ends_with("/releases/latest") || original.ends_with(".sha256") {
+        req = req.timeout(timeout);
+    }
     let response = req.send().map_err(|e| {
         if e.is_timeout() {
             "连接超时"

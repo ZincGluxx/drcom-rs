@@ -12,9 +12,17 @@ fn fixture(responses: Vec<(String, Vec<u8>)>) -> String {
     thread::spawn(move || {
         for (path, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
-            let mut input = [0; 8192];
-            let n = stream.read(&mut input).unwrap();
-            assert!(String::from_utf8_lossy(&input[..n]).starts_with(&format!("GET /{path} ")));
+            use std::io::{BufRead, BufReader};
+            let mut reader = BufReader::new(&stream);
+            let mut line = String::new();
+            reader.read_line(&mut line).unwrap();
+            assert!(line.starts_with(&format!("GET /{path} ")));
+            loop {
+                line.clear();
+                if reader.read_line(&mut line).unwrap() == 0 || line == "\r\n" {
+                    break;
+                }
+            }
             let head = format!(
                 "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 body.len()
