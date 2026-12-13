@@ -47,6 +47,19 @@ pub struct BalanceRecord {
     pub zero_reminded: bool,
 }
 
+/// Normalizes the account text used for ownership comparisons. Account case is
+/// intentionally preserved while surrounding whitespace is removed.
+pub fn normalize_account(value: &str) -> String {
+    value.trim().to_owned()
+}
+
+/// Returns whether imported metadata is safe to use for the current account.
+/// A missing owner represents legacy data and therefore requires explicit user
+/// confirmation before reminders or MAC mismatch warnings are shown.
+pub fn metadata_owned_by(owner: Option<&str>, account: &str) -> bool {
+    !account.trim().is_empty() && owner.is_some_and(|owner| owner.trim() == account.trim())
+}
+
 /// Action recommended by [`evaluate_reminder`] for the current balance state.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum BalanceReminder {
@@ -124,21 +137,13 @@ pub fn estimated_balance(record: &BalanceRecord, current_year: u16, current_mont
     if (current_year, cur_m) <= (record.recorded_year, rec_m) {
         return record.base_balance;
     }
-    let mut y = record.recorded_year;
-    let mut m = rec_m;
-    let mut balance = record.base_balance;
-    while (y, m) < (current_year, cur_m) {
-        if m == 12 {
-            y += 1;
-            m = 1;
-        } else {
-            m += 1;
-        }
-        if m != 2 && m != 7 {
-            balance = balance.saturating_sub(20);
-        }
+    // Each full year contains ten billable months. Counting them directly
+    // also bounds the cost of an old or corrupt import with an extreme year.
+    fn billable(year: u16, month: u8) -> i32 {
+        i32::from(year) * 10 + i32::from(month) - i32::from(month >= 2) - i32::from(month >= 7)
     }
-    balance
+    let months = billable(current_year, cur_m) - billable(record.recorded_year, rec_m);
+    record.base_balance.saturating_sub(months * 20)
 }
 
 /// Evaluates whether a balance reminder should fire for `(current_year, current_month)`.
@@ -783,6 +788,25 @@ mod tests {
         };
         assert_eq!(estimated_balance(&cross_year, 2026, 3), 0);
         assert_eq!(estimated_balance(&cross_year, 2026, 4), -20);
+    }
+
+    #[test]
+    fn estimated_balance_saturates_extreme_negative_values() {
+        let record = BalanceRecord {
+            base_balance: i32::MIN,
+            recorded_year: 1,
+            recorded_month: 1,
+            zero_reminded: false,
+        };
+        assert_eq!(estimated_balance(&record, u16::MAX, 12), i32::MIN);
+    }
+
+    #[test]
+    fn metadata_owner_comparison_trims_without_changing_case() {
+        assert!(metadata_owned_by(Some("student"), " student "));
+        assert!(!metadata_owned_by(Some("Student"), "student"));
+        assert!(!metadata_owned_by(None, "student"));
+        assert_eq!(normalize_account("  student  "), "student");
     }
 
     #[test]

@@ -52,9 +52,16 @@ export component NetworkView inherits VerticalLayout {
     in property <bool> balance-available: false;
     in property <string> balance-display: "";
     in property <string> balance-note: "";
+    in property <string> balance-source;
     in property <int> balance-status: 0;
     in property <string> mac-mismatch-warning: "";
     in property <bool> self-service-busy: false;
+
+    in property <bool> recovery-pending;
+    in property <string> checked-at;
+    in property <string> conclusion;
+    callback restore-requested(int);
+    callback open-pay-url-requested();
 
     in property <bool> probe-busy;
     in property <string> campus-result;
@@ -86,16 +93,27 @@ export component NetworkView inherits VerticalLayout {
             spacing: root.compact ? 4px : 6px;
 
             SectionHeader {
-                title: "网络连通性";
+                title: "网络诊断";
                 ActionButton {
                     width: 98px;
                     height: 32px;
                     kind: "primary";
-                    text: root.probe-busy ? "检测中…" : "开始检测";
+                    text: root.probe-busy ? "检测中…" : "一键诊断";
                     enabled: !root.probe-busy;
                     clicked => { root.probe-requested(2); }
                 }
             }
+            Text { text: root.conclusion; color: Theme.heading-text; font-weight: 600; wrap: char-wrap; }
+            if root.recovery-pending : ActionButton {
+                text: "恢复修改前的配置";
+                enabled: !root.session-active && !root.self-service-busy;
+                clicked => { root.restore-requested(0); }
+            }
+            if root.balance-source == "server" : ActionButton {
+                text: "打开缴费平台";
+                clicked => { root.open-pay-url-requested(); }
+            }
+            Text { text: root.checked-at; color: Theme.muted-text; font-size: 12px; }
             ProbeRow { label: "校园网"; state: root.campus-state; result: root.campus-result; }
             ProbeRow { label: "IPv4"; state: root.ipv4-state; result: root.ipv4-result; }
             ProbeRow { label: "IPv6"; state: root.ipv6-state; result: root.ipv6-result; }
@@ -113,13 +131,13 @@ export component NetworkView inherits VerticalLayout {
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
-                    text: "复制诊断";
+                    text: "复制脱敏报告";
                     clicked => { root.copy-requested(); }
                 }
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
-                    text: "导出报告";
+                    text: "导出完整报告";
                     clicked => { root.export-requested(); }
                 }
             }
@@ -201,7 +219,7 @@ export component NetworkView inherits VerticalLayout {
                 spacing: 8px;
                 BalancePill {
                     balance-display: root.balance-display;
-                    balance-status: root.balance-status;
+                    balance-status: root.balance-source == "server" ? 4 : root.balance-source == "portal" && root.balance-status == 1 ? 0 : root.balance-status;
                 }
                 Text {
                     horizontal-stretch: 1;
@@ -210,6 +228,37 @@ export component NetworkView inherits VerticalLayout {
                     font-size: 12px;
                     vertical-alignment: center;
                     wrap: word-wrap;
+                }
+            }
+        }
+    }
+
+    Card {
+        VerticalLayout {
+            padding: 14px;
+            spacing: 8px;
+            SectionHeader { title: "网络恢复"; }
+            if root.recovery-pending : Text {
+                text: "上次更改未完成，请检查网卡并恢复配置。";
+                color: Theme.warning-text;
+                wrap: char-wrap;
+            }
+            ActionButton {
+                text: "恢复修改前的配置";
+                enabled: !root.session-active && !root.self-service-busy;
+                clicked => { root.restore-requested(0); }
+            }
+            HorizontalLayout {
+                spacing: 6px;
+                ActionButton {
+                    text: "自动获取 IP 和 DNS";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.restore-requested(1); }
+                }
+                ActionButton {
+                    text: "恢复原始 IPv6";
+                    enabled: !root.session-active && !root.self-service-busy;
+                    clicked => { root.restore-requested(2); }
                 }
             }
         }

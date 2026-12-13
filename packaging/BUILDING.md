@@ -14,7 +14,7 @@ architecture, copies legal notices/config template, then emits checksums.
   to that value before building.
 - macOS: Xcode command-line tools plus the OS `sips`, `iconutil`, `codesign`,
   `hdiutil`. No Developer ID certificate, Apple account or secrets are required.
-  The app is **ad-hoc signed, NOT notarized**. Icons are generated from the
+  Default builds use ad-hoc signing without notarization. Icons are generated from the
   existing GUI PNG with native tools; all executables are in `Contents/MacOS`.
 - Linux x64 / arm64: GCC/Clang, `pkg-config`, GTK3, Ayatana AppIndicator, libxdo,
   D-Bus, X11/Wayland/xkbcommon, udev, fontconfig/freetype development packages.
@@ -67,7 +67,7 @@ Both scripts use `cargo metadata` to locate release binaries, including
 `--bin-dir` to `package.py package` to package without Cargo installed.
 Use `--bin-dir target/release` for an ordinary local release build without
 `--target`. `--out DIRECTORY` changes output (default `dist/`). `--revision SHA`
-records source provenance. Optional `--tag v1.2.3` rejects workspace/tag mismatch.
+records source provenance. Optional `--tag v1.6.0` rejects workspace/tag mismatch.
 The macOS packaging command must run natively for the selected architecture;
 there is no cross-compilation or universal binary claim.
 
@@ -88,69 +88,44 @@ Linux x64 (`ubuntu-22.04`), and Linux arm64 (`ubuntu-24.04-arm`). Every Cargo
 build/test/Clippy command uses `--locked`; `Cargo.lock` is checked for changes.
 Rust is pinned to 1.98.0 with rustfmt/Clippy.
 
-- PR/ordinary branch pushes: validation only; read-only contents, no custom secrets,
-  persisted checkout token, `pull_request_target` or privileged workflow trigger.
-- Pushes to `main` or `macos`: also build/package all five targets and upload
-  downloadable `packages-<triple>` artifacts without creating a Release.
-- **Run workflow** (`workflow_dispatch`): builds all five targets and uploads
-  `packages-<triple>` artifacts (14-day retention). It **never creates a Release**,
-  even if manually run from a tag. Download artifacts from the Actions run page.
-- **Pushing a `v*` tag**: checks exact `v<workspace.package.version>`, validates all
-  five targets, builds/packages all binaries, then an isolated release job gets
-  `contents: write`. Only that job receives its token in the publishing step.
-  It verifies all **17 primary assets** and every individual checksum, merges
-  `SHA256SUMS`, and publishes via GitHub CLI. A prerelease version gets a
-  prerelease Release. Existing Releases are never silently overwritten.
-- No signing/notarization secrets or manual publish toggle exist. To test a
-  release candidate without publishing, use manual dispatch, **not a tag push**.
-- This implementation does not push tags, commit, push or publish by itself.
+- Ordinary branch pushes run formatting and portable Python tests. Pull requests run the five-target matrix with read-only permissions.
+- Pushes to `main` and manual dispatch also build all five package sets. These artifacts expire in 14 days. Manual dispatch only produces artifacts, even on a tag.
+- A stable `v<workspace.package.version>` tag push must match the workspace version. Once all five native jobs succeed, the release job verifies all 17 primary assets and their individual checksums, generates `SHA256SUMS`, then publishes the 35 files and `packaging/RELEASE-NOTES.txt` as the release description. This job alone has write access. An existing release blocks publication.
+- The desktop and CLI check GitHub Releases directly. No separate update service or publisher keys need to be provisioned. Release integrity depends on the security of the GitHub project, its build pipeline and HTTPS.
 
-Expected main assets across 5 targets (17 total):
-- Windows x64: setup EXE, portable ZIP, standalone `drcom-cli` ZIP.
-- macOS arm64 and x64 (each): `.app.tar.gz`, DMG, standalone `drcom-cli` `.tar.gz`
-  (all ad-hoc signed).
-- Linux x64 and arm64 (each): portable `.tar.gz`, `.deb` (`amd64`/`arm64`),
-  `.rpm` (`x86_64`/`aarch64`), standalone `drcom-cli` `.tar.gz`.
-Each gets `.sha256`, and Release includes aggregate `SHA256SUMS`. All archives,
-app bundles and installers include LICENSE, NOTICE, THIRD-PARTY-NOTICES.md,
-`drcom.ini.example`, `BUILD-INFO.json` and `RELEASE-NOTES.txt`.
+### Optional macOS release credentials
 
-## Linux branch compatibility and installation
+The hosted matrix uses ad-hoc signing. On a trusted native Mac, set `DRCOM_MACOS_SIGN_IDENTITY` to an installed Developer ID Application certificate identity for timestamped signing with the hardened runtime. For notarization, additionally set `DRCOM_MACOS_NOTARY_PROFILE` to an existing keychain profile. Packaging submits the app, DMG and CLI to `notarytool`, waits for acceptance, and staples and validates the app and DMG. Keep Apple credentials in the keychain. The default path needs no Apple account.
 
-Preserves origin/linux's asset and top-level directory exactly:
-`drcom-campus-linux-x86_64-v<VERSION>.tar.gz`, matching `.sha256`, root GUI/CLI,
-`install.sh`, desktop entry and `share/icons/hicolor/128x128/apps/drcom-campus.png`.
-New archives add the daemon and all notices. Historical remote installer scripts
-can download new assets with `--version`; those old scripts only install GUI/CLI.
+## Release assets
 
-The new root `install.sh` resolves latest by default (explicit `--version` still
-works), **requires SHA256 verification**, rejects unsafe archive paths/types and
-delegates to the archive's installer, which installs **all three** binaries. It
-uses direct GitHub by default: third-party mirrors are opt-in with `--mirror`.
-User-level install needs no root, retains account data and never enables a
-system daemon. `--autostart` is explicit; `--no-autostart` preserves existing
-entries. `--uninstall` removes programs/launchers but retains accounts.
+The 17 primary assets cover all five targets.
 
-Custom test/mirror directory: `DRCOM_INSTALL_BASE_URL=http://127.0.0.1:8000`
-plus `--version`. Checksums are integrity checks, not publisher signatures;
-trusting a third-party mirror for both script/assets and sums is a trust choice.
+- Windows x64 receives a setup EXE, portable ZIP and standalone CLI ZIP.
+- macOS arm64 and x64 each receive an `.app.tar.gz`, DMG and standalone CLI TAR.GZ.
+- Linux x64 and arm64 each receive a portable TAR.GZ, DEB (`amd64` or `arm64`), RPM (`x86_64` or `aarch64`) and standalone CLI TAR.GZ.
+
+Each asset gets a `.sha256` sidecar. The aggregate `SHA256SUMS` completes the 35-file release. All archives, app bundles and installers include LICENSE, NOTICE, THIRD-PARTY-NOTICES.md, `drcom.ini.example`, `BUILD-INFO.json` and `RELEASE-NOTES.txt`.
+
+## Linux installation
+
+The root `install.sh` detects x86_64 or aarch64. With no version argument, it resolves GitHub's `releases/latest` link and checks the project and stable version in the resulting URL. You may specify `--version vX.Y.Z` for an earlier release.
+
+The downloader needs Bash 4+, curl, tar, and sha256sum or shasum. It requires the matching GitHub `.sha256` sidecar for every version and downloads the archive from GitHub first. An explicit `--mirror` adds a fallback HTTPS origin without credentials, paths or tokens. Use `--no-mirror` to disable it. With an explicit version, `DRCOM_INSTALL_BASE_URL` may instead supply a fallback HTTPS directory for the archive. Both fallbacks use the checksum fetched from GitHub. If GitHub's release metadata or checksum is unavailable, installation stops.
+
+After extraction `packaging/install.sh` installs GUI, CLI and daemon at user level. Only `--autostart` enables startup. Existing startup settings survive a normal upgrade. `--uninstall` removes programs and launchers and retains account data. No daemon service is enabled.
 
 ## Self-tests
 
 ```sh
 python -m unittest discover -s scripts -p 'test_*.py' -v
+cargo test --locked -p drcom-update
 for script in install.sh packaging/install.sh scripts/package-linux.sh; do bash -n "$script"; done
 shellcheck install.sh packaging/install.sh scripts/package-linux.sh
-# Linux only, isolated temporary HOME and localhost HTTP server; no real accounts:
+# Linux only, isolated HOME and a local HTTPS server
 python3 scripts/test_install.py
-# Validate exact five-target release directory without publishing:
-python scripts/package.py verify-release --out release-assets --tag v1.2.3
-# If installed: actionlint .github/workflows/native.yml
+# Check the 17 packages and 17 individual checksums and merge SHA256SUMS
+python scripts/package.py verify-release --out release-assets --tag v1.6.0
 ```
 
-Cross-platform unit tests cover architecture rejection (including Linux x86_64 and
-aarch64 ELF machines), tag mismatch, Windows staging/defines/ZIP/CLI-ZIP, macOS
-relative executable/Info.plist/legal files/ad-hoc signing, Linux tar layout/RPM
-spec/DEB staging/standalone CLI archives, missing binaries and release-set/checksum
-tampering. Native macOS DMG/codesign and Linux dpkg/rpmbuild execution are validated
-on the corresponding GitHub runner; Windows-local tests cannot prove those tools.
+Portable tests cover package layouts, supported targets, binary architecture checks and tampering. Native macOS DMG/codesign and Linux dpkg/rpmbuild checks run on their corresponding GitHub runners. A credentialed Mac is needed to verify Developer ID signing and notarization.

@@ -8,6 +8,7 @@ use std::{io, path::Path};
 #[derive(Serialize, Deserialize)]
 #[serde(default)]
 struct DiskPreferences {
+    #[serde(default = "v1")]
     format_version: u32,
     username: String,
     password_cleared: bool,
@@ -21,6 +22,18 @@ struct DiskPreferences {
     balance: Option<BalanceRecord>,
     #[serde(default)]
     registered_mac: Option<String>,
+    #[serde(default)]
+    profile_owner: Option<String>,
+    #[serde(default)]
+    imported_at: Option<String>,
+    portal_consent: bool,
+    hide_after_login: Option<bool>,
+    theme: String,
+    adapter_id: Option<String>,
+}
+
+fn v1() -> u32 {
+    1
 }
 
 impl Default for DiskPreferences {
@@ -32,7 +45,7 @@ impl Default for DiskPreferences {
 impl DiskPreferences {
     fn from_preferences(prefs: &Preferences) -> Self {
         Self {
-            format_version: 1,
+            format_version: 2,
             username: prefs.username.clone(),
             password_cleared: prefs.password_cleared,
             auto_login: prefs.auto_login,
@@ -43,6 +56,12 @@ impl DiskPreferences {
             credential_saved: !prefs.password.is_empty() && !prefs.password_cleared,
             balance: prefs.balance.clone(),
             registered_mac: prefs.registered_mac.clone(),
+            profile_owner: prefs.profile_owner.clone(),
+            imported_at: prefs.imported_at.clone(),
+            portal_consent: prefs.portal_consent,
+            hide_after_login: prefs.hide_after_login,
+            theme: prefs.theme.clone(),
+            adapter_id: prefs.adapter_id.clone(),
         }
     }
     fn into_preferences(self) -> Preferences {
@@ -57,6 +76,12 @@ impl DiskPreferences {
             disable_ipv6: self.disable_ipv6,
             balance: self.balance,
             registered_mac: self.registered_mac,
+            profile_owner: self.profile_owner,
+            imported_at: self.imported_at,
+            portal_consent: self.portal_consent,
+            hide_after_login: self.hide_after_login,
+            theme: self.theme,
+            adapter_id: self.adapter_id,
         }
     }
 }
@@ -92,7 +117,7 @@ fn read_disk(path: &Path) -> io::Result<Option<(DiskPreferences, bool)>> {
         .is_some_and(|value| value.as_str().is_none_or(|password| !password.is_empty()));
     let disk: DiskPreferences =
         serde_json::from_value(value).map_err(|_| invalid("偏好文件格式无效"))?;
-    if disk.format_version != 1 {
+    if !matches!(disk.format_version, 1 | 2) {
         return Err(invalid("不支持此版本的偏好文件"));
     }
     Ok(Some((disk, legacy_password)))
@@ -136,7 +161,7 @@ fn load_with(
             .ok_or_else(|| invalid("系统密钥环中的已保存密码不存在；请重新输入并安全保存"))?;
         let credential: Credential =
             serde_json::from_str(&encoded).map_err(|_| invalid("系统密钥环中的凭据格式无效"))?;
-        if credential.username != prefs.username || credential.password.is_empty() {
+        if credential.username.trim() != prefs.username.trim() || credential.password.is_empty() {
             return Err(invalid("系统密钥环凭据与已保存账号不匹配；请重新安全保存"));
         }
         prefs.password = credential.password;
@@ -151,8 +176,31 @@ fn save_with(path: &Path, prefs: &Preferences, store: &dyn Store) -> io::Result<
             "清除密码状态不能同时包含密码",
         ));
     }
+    if let Some((existing, false)) = read_disk(path)?
+        && existing.format_version == 1
+    {
+        super::backup_v1(path, &std::fs::read(path)?)?;
+    }
     let disk = DiskPreferences::from_preferences(prefs);
     let bytes = serde_json::to_vec(&disk).map_err(io::Error::other)?;
+    // Keep the previous keyring value long enough to roll it back if the
+    // atomic metadata write fails. This prevents a new account's password from
+    // being paired with the old on-disk username after a disk error.
+    let previous_secret = store.get()?;
+    let restore = |error: io::Error| {
+        let rollback = match previous_secret.as_deref() {
+            Some(secret) => store.set(secret),
+            None => store.delete(),
+        };
+        if let Err(rollback_error) = rollback {
+            Err(io::Error::other(format!(
+                "配置写入失败且无法恢复凭据存储：{}",
+                rollback_error.kind()
+            )))
+        } else {
+            Err(error)
+        }
+    };
     if disk.credential_saved {
         let secret = serde_json::to_string(&Credential {
             username: prefs.username.clone(),
@@ -165,7 +213,7 @@ fn save_with(path: &Path, prefs: &Preferences, store: &dyn Store) -> io::Result<
         // before the file write: never claim to have erased an inaccessible secret.
         store.delete()?;
     }
-    atomic_write(path, &bytes)
+    atomic_write(path, &bytes).or_else(restore)
 }
 
 #[cfg(any(target_os = "macos", target_os = "linux"))]
@@ -251,19 +299,18 @@ pub(super) fn update_metadata(path: &Path, update: super::MetadataUpdate) -> io:
     let _guard = LOCK
         .lock()
         .map_err(|_| io::Error::other("凭据存储锁不可用"))?;
-    let (mut disk, legacy_password) = read_with_legacy(path)?.unwrap_or_default();
+    let (disk, legacy_password) = read_with_legacy(path)?.unwrap_or_default();
     if legacy_password {
         return Err(invalid("检测到旧版明文密码文件，请先重新安全保存账号"));
     }
-    if let Some(enabled) = update.disable_ipv6 {
-        disk.disable_ipv6 = enabled;
+    if disk.format_version == 1 && path.try_exists()? {
+        super::backup_v1(path, &std::fs::read(path)?)?;
     }
-    if update.balance.is_some() {
-        disk.balance = update.balance;
-    }
-    if update.registered_mac.is_some() {
-        disk.registered_mac = update.registered_mac;
-    }
+    let credential_saved = disk.credential_saved;
+    let mut prefs = disk.into_preferences();
+    update.apply(&mut prefs)?;
+    let mut disk = DiskPreferences::from_preferences(&prefs);
+    disk.credential_saved = credential_saved;
     atomic_write(path, &serde_json::to_vec(&disk).map_err(io::Error::other)?)
 }
 
@@ -384,6 +431,92 @@ mod tests {
         );
         std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
     }
+    #[test]
+    fn legacy_metadata_migrates_once_without_guessing_its_owner() {
+        let path = temporary();
+        let legacy = br#"{"format_version":1,"username":"saved","registered_mac":"mac"}"#;
+        atomic_write(&path, legacy).unwrap();
+        let old = load_non_sensitive(&path).unwrap();
+        assert!(!old.owns_profile("saved"));
+        assert_eq!(old.registered_mac.as_deref(), Some("mac"));
+        update_metadata(
+            &path,
+            super::super::MetadataUpdate {
+                theme: Some("dark".into()),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (disk, _) = read_disk(&path).unwrap().unwrap();
+        assert_eq!(disk.format_version, 2);
+        assert_eq!(disk.theme, "dark");
+        assert!(disk.profile_owner.is_none());
+        update_metadata(
+            &path,
+            super::super::MetadataUpdate {
+                profile_owner: Some(" new ".into()),
+                imported_at: Some("2026-12-12 10:00".into()),
+                balance: Some(BalanceRecord {
+                    base_balance: 20,
+                    recorded_year: 2026,
+                    recorded_month: 12,
+                    zero_reminded: false,
+                }),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let prefs = load_non_sensitive(&path).unwrap();
+        assert!(prefs.owns_profile("new"));
+        assert!(prefs.registered_mac.is_none());
+        assert!(
+            update_metadata(
+                &path,
+                super::super::MetadataUpdate {
+                    profile_owner: Some("old".into()),
+                    balance: prefs.balance,
+                    ..Default::default()
+                }
+            )
+            .is_err()
+        );
+        assert_eq!(
+            std::fs::read(path.with_extension("v1.bak")).unwrap(),
+            legacy
+        );
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn failed_metadata_write_restores_keyring() {
+        let path = temporary();
+        let store = FakeStore::default();
+        store.set("original").unwrap();
+        struct Interference<'a>(&'a FakeStore, &'a Path);
+        impl Store for Interference<'_> {
+            fn get(&self) -> io::Result<Option<String>> {
+                self.0.get()
+            }
+            fn delete(&self) -> io::Result<()> {
+                self.0.delete()
+            }
+            fn set(&self, value: &str) -> io::Result<()> {
+                if value != "original" {
+                    std::fs::create_dir_all(self.1)?;
+                }
+                self.0.set(value)
+            }
+        }
+        let prefs = Preferences {
+            username: "new".into(),
+            password: "test".into(),
+            ..Default::default()
+        };
+        assert!(save_with(&path, &prefs, &Interference(&store, &path)).is_err());
+        assert_eq!(store.get().unwrap().as_deref(), Some("original"));
+        std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+    }
+
     #[test]
     fn metadata_updates_preserve_locked_credentials_and_explicit_clears() {
         let path = temporary();

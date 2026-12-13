@@ -41,6 +41,7 @@ autostart_file="$config_dir/autostart/drcom-campus.desktop"
 if [ "$uninstall" = 1 ]; then
     # Delete only the explicit installed filenames, never account data/directories.
     rm -f -- "$bin_dir/drcom-campus" "$bin_dir/drcom-cli" "$bin_dir/drcom-daemon" \
+      "$bin_dir/drcom-campus.build-info.json" \
       "$apps_dir/drcom-campus.desktop" "$icon_dir/drcom-campus.png" "$autostart_file"
     printf 'Removed programs and launchers. Account data retained under %s/drcom-campus\n' "$data_dir"
     exit 0
@@ -63,6 +64,9 @@ for program in drcom-campus drcom-cli drcom-daemon; do
     install -m 0755 "$source_dir/$program" "$bin_dir/$program"
 done
 install -m 0644 "$icon" "$icon_dir/drcom-campus.png"
+if [ -f "$script_dir/BUILD-INFO.json" ]; then
+    install -m 0644 "$script_dir/BUILD-INFO.json" "$bin_dir/drcom-campus.build-info.json"
+fi
 for name in LICENSE NOTICE THIRD-PARTY-NOTICES.md BUILD-INFO.json RELEASE-NOTES.txt; do
     if [ -f "$script_dir/$name" ]; then
         install -m 0644 "$script_dir/$name" "$data_dir/drcom-campus-dist/$name"

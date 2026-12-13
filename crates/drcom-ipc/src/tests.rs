@@ -92,6 +92,42 @@ fn request_round_trips_every_command_variant() {
             raw_text: "电子信箱\ttestuser@mails.jlu.edu.cn".to_owned(),
             open_editor: true,
         },
+        Command::SaveAccount {
+            username: "fixture".into(),
+            password: "sample".into(),
+        },
+        Command::SavePreferences {
+            auto_login: false,
+            auto_reconnect: true,
+            autostart: false,
+            minimize_to_tray: true,
+            open_portal_on_login: false,
+            disable_ipv6: false,
+        },
+        Command::SwitchAccount {
+            username: "next".into(),
+        },
+        Command::PreviewSelfService {
+            raw_text: "余额 0".into(),
+            source: "file".into(),
+        },
+        Command::ConfirmSelfServiceImport {
+            task_id: 7,
+            bind_to_username: "fixture".into(),
+            update_balance: true,
+            update_registered_mac: false,
+            fill_network: true,
+        },
+        Command::CancelSelfServiceImport { task_id: 7 },
+        Command::RestoreNetwork {
+            mode: drcom_service::RecoveryMode::Previous,
+        },
+        Command::SaveAppearance {
+            theme: "auto".into(),
+            hide_after_login: false,
+            adapter_id: None,
+        },
+        Command::SetPortalConsent { agreed: false },
         Command::DiagnosticsText,
         Command::Shutdown,
     ];
@@ -574,4 +610,22 @@ fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
         } => assert!(!open_editor),
         other => panic!("unexpected parsed import request: {other:?}"),
     }
+}
+
+#[test]
+fn prior_v1_snapshots_need_no_update_or_profile_fields() {
+    let mut v = serde_json::to_value(sample_snapshot()).unwrap();
+    for key in ["import_preview", "recovery_pending", "update", "balance"] {
+        v.as_object_mut().unwrap().remove(key);
+    }
+    for key in ["portal_consent", "hide_after_login", "adapter_id", "theme"] {
+        v["settings"].as_object_mut().unwrap().remove(key);
+    }
+    v["probe"].as_object_mut().unwrap().remove("checked_at");
+    let decoded: Snapshot = serde_json::from_value(v).unwrap();
+    assert!(!decoded.update.install_ready && !decoded.settings.portal_consent);
+    assert!(decoded.import_preview.is_none());
+    assert_eq!(API_VERSION, 1);
+    assert_eq!(PROTOCOL_VERSION, 1);
+    assert!(serde_json::from_str::<Command>(r#"{"command":"install_update"}"#).is_err());
 }

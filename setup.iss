@@ -62,7 +62,7 @@ SetupIconFile={#SourcePath}crates\drcom-gui\assets\icon.ico
 UninstallDisplayIcon={app}\{#MyAppExeName}
 ArchitecturesAllowed=x64compatible
 ArchitecturesInstallIn64BitMode=x64compatible
-CloseApplications=yes
+CloseApplications=no
 RestartApplications=no
 VersionInfoDescription={#MyAppName}
 VersionInfoProductName={#MyAppName}
@@ -105,22 +105,58 @@ Filename: "{app}\{#MyAppExeName}"; Description: "立即运行 {#MyAppName}"; Fla
 Type: files; Name: "{app}\*.log"
 
 [Code]
-// 安装前结束正在运行的本程序，否则文件会被占用而替换失败。
-procedure KillRunning;
+function OpenQuitEvent(Access: Cardinal; Inherit: Boolean; Name: String): THandle;
+  external 'OpenEventW@kernel32.dll stdcall';
+function SignalQuitEvent(Handle: THandle): Boolean;
+  external 'SetEvent@kernel32.dll stdcall';
+function ReleaseHandle(Handle: THandle): Boolean;
+  external 'CloseHandle@kernel32.dll stdcall';
+
+// Use the installed process's own shutdown path. Never run an executable
+// from a user-selected folder with the elevated installer's privileges.
+function RunningInDestination(RequestQuit: Boolean): Boolean;
 var
-  ResultCode: Integer;
+  Locator, Wmi, Processes, Item: Variant;
+  Path: String;
+  I: Integer;
+  Event: THandle;
 begin
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#MyAppExeName} /F', '',
-       SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#MyAppCliName} /F', '',
-       SW_HIDE, ewWaitUntilTerminated, ResultCode);
-  Exec(ExpandConstant('{cmd}'), '/C taskkill /IM {#MyAppDaemonName} /F', '',
-       SW_HIDE, ewWaitUntilTerminated, ResultCode);
+  Result := False;
+  Locator := CreateOleObject('WbemScripting.SWbemLocator');
+  Wmi := Locator.ConnectServer('.', 'root\CIMV2');
+  Processes := Wmi.ExecQuery('SELECT ProcessId, ExecutablePath FROM Win32_Process WHERE ' +
+    'Name="{#MyAppExeName}" OR Name="{#MyAppCliName}" OR Name="{#MyAppDaemonName}"');
+  for I := 0 to Processes.Count - 1 do begin
+    Item := Processes.ItemIndex(I);
+    if not VarIsNull(Item.ExecutablePath) then begin
+      Path := Item.ExecutablePath;
+      if CompareText(ExtractFileDir(Path), ExpandConstant('{app}')) = 0 then begin
+        Result := True;
+        if RequestQuit and (CompareText(ExtractFileName(Path), '{#MyAppExeName}') = 0) then begin
+          Event := OpenQuitEvent(2, False, 'Local\DrComCampus-Rust-Quit-' + IntToStr(Item.ProcessId));
+          if Event <> 0 then begin
+            SignalQuitEvent(Event);
+            ReleaseHandle(Event);
+          end;
+        end;
+      end;
+    end;
+  end;
 end;
 
 function PrepareToInstall(var NeedsRestart: Boolean): String;
+var
+  I: Integer;
 begin
   Result := '';
-  KillRunning;
-  Sleep(400);
+  try
+    if not RunningInDestination(True) then Exit;
+    for I := 1 to 20 do begin
+      Sleep(500);
+      if not RunningInDestination(False) then Exit;
+    end;
+    Result := '请先从托盘正常退出此目录中的旧版客户端，并关闭其 CLI 和后台服务，然后重试。';
+  except
+    Result := '无法确认旧版客户端是否已退出，请检查系统 WMI 服务并重试。';
+  end;
 end;

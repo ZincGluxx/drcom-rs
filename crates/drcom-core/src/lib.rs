@@ -46,6 +46,8 @@ pub mod ipv6_control;
 pub mod keepalive;
 pub mod login_response;
 mod md5;
+pub mod network_events;
+pub mod network_recovery;
 pub mod page_status;
 pub mod preferences;
 pub mod protocol;
@@ -54,7 +56,7 @@ pub mod retry;
 pub mod route;
 pub mod self_service;
 pub mod session;
-/// Validated static IPv4 edits (netsh), executed only after a frontend asks.
+/// Validated static IPv4 edits backed by the network recovery journal.
 pub mod static_ipv4;
 pub mod system;
 pub mod transport;

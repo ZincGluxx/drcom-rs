@@ -13,6 +13,22 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 fn main() {
+    println!("cargo:rerun-if-changed=../../.git/HEAD");
+    if let Ok(head) = fs::read_to_string("../../.git/HEAD")
+        && let Some(reference) = head.trim().strip_prefix("ref: ")
+    {
+        println!("cargo:rerun-if-changed=../../.git/{reference}");
+    }
+    if let Ok(output) = Command::new("git")
+        .args(["rev-parse", "--short", "HEAD"])
+        .output()
+        && output.status.success()
+    {
+        println!(
+            "cargo:rustc-env=DRCOM_GIT_REV={}",
+            String::from_utf8_lossy(&output.stdout).trim()
+        );
+    }
     // Preserve the Windows baseline for the standard ScrollView and Palette too.
     // The app's theme can still follow the OS; this only fixes the widget style.
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());

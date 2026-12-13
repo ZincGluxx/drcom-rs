@@ -19,16 +19,36 @@ mod platform;
 mod self_service_webview;
 mod single_instance;
 mod ui_backend;
+mod updater;
 
 slint::include_modules!();
 
 use std::cell::RefCell;
 use std::rc::Rc;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use slint::ComponentHandle;
+
+// Only the UI thread owns the Rc handles. Native listeners enqueue an event
+// instead of waking a timer to poll a flag.
+thread_local! {
+    static SHOW:RefCell<Option<Rc<dyn Fn()>>> = const{RefCell::new(None)};
+    static QUIT:RefCell<Option<Rc<ui_backend::Backend>>> = const{RefCell::new(None)};
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+fn request_quit() {
+    let _ = slint::invoke_from_event_loop(|| {
+        QUIT.with_borrow(|backend| {
+            if let Some(b) = backend {
+                b.quit();
+            }
+        })
+    });
+}
+
+#[cfg(unix)]
+mod desktop_quit;
 
 fn main() -> Result<(), slint::PlatformError> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
@@ -37,18 +57,21 @@ fn main() -> Result<(), slint::PlatformError> {
         .any(|arg| matches!(arg.as_str(), "--help" | "-h"))
     {
         println!(
-            "DrCom 校园网助手 {}\n用法：drcom-campus [--tray | --silent | --background]\n再次启动会唤出已有实例；DRCOM_THEME=light|dark 可覆盖桌面配色。",
+            "DrCom 校园网助手 {}\n用法：drcom-campus [--tray | --silent | --background]\n再次启动会唤出已有实例；DRCOM_THEME=light|dark 可覆盖桌面配色，DRCOM_GUI_ISOLATED=1 可启动离线测试模式。",
             env!("CARGO_PKG_VERSION")
         );
         return Ok(());
     }
     // Won before anything else: a second copy must never reach `AppTray::new`,
     // or the notification area ends up with one icon per copy.
-    let instance_name = single_instance::app_name();
+    let isolated = std::env::var("DRCOM_GUI_ISOLATED").as_deref() == Ok("1");
+    let mut instance_name = single_instance::app_name();
+    if isolated {
+        instance_name.push_str("-offline");
+    }
     let instance = match single_instance::claim(&instance_name) {
         single_instance::Launch::Primary(instance) => instance,
         single_instance::Launch::Duplicate => return Ok(()),
-        #[cfg(unix)]
         single_instance::Launch::Failed(error) => {
             return Err(slint::PlatformError::Other(format!(
                 "无法建立单实例保护：{error}"
@@ -56,18 +79,14 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     };
 
-    // The window follows the Windows app theme by default; `DRCOM_THEME` pins it
-    // instead (0 = auto, 1 = light, 2 = dark), for users whose desktop reports the
-    // wrong scheme and for capturing screenshots of both palettes.
-    let scheme_override = match std::env::var("DRCOM_THEME").as_deref() {
-        Ok("light") => 1,
-        Ok("dark") => 2,
-        _ => platform::scheme_hint().unwrap_or(0),
-    };
-
     // The backend is created once and shared for the life of the process: the
     // tray outlives every window, and a rebuilt window replays this snapshot.
-    let service = drcom_service::Service::new(drcom_service::ServiceOptions::default());
+    let service_options = if isolated {
+        drcom_service::ServiceOptions::for_test()
+    } else {
+        drcom_service::ServiceOptions::default()
+    };
+    let service = drcom_service::Service::new(service_options);
     let tray = if platform::tray_available() {
         AppTray::new().ok()
     } else {
@@ -160,7 +179,6 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
-            built.global::<Theme>().set_scheme_override(scheme_override);
             built.set_custom_chrome(cfg!(target_os = "linux"));
             let minimizing = Rc::clone(&backend);
             let release = Rc::clone(&release_after_close);
@@ -195,26 +213,30 @@ fn main() -> Result<(), slint::PlatformError> {
             });
 
             backend.bind(&built);
+            if isolated {
+                built.invoke_notify("离线测试模式，设置仅在本次运行中生效".into());
+            }
             let _ = built.show();
             *slot.borrow_mut() = Some(built);
         })
     };
 
-    // A second launch (shortcut, Start menu, autostart entry) must surface the
-    // window this process may be holding in the tray. That callback runs on the
-    // single-instance thread, so it can only raise a flag for the event loop.
-    let show_request = Arc::new(AtomicBool::new(false));
+    SHOW.set(Some(Rc::clone(&open)));
+    QUIT.set(Some(Rc::clone(&backend)));
+    #[cfg(unix)]
+    desktop_quit::install();
 
     let tick_backend = Rc::clone(&backend);
     let tick_open = Rc::clone(&open);
     let tick_release = Rc::clone(&release_window);
-    let tick_request = Arc::clone(&show_request);
     timer.start(
         slint::TimerMode::Repeated,
         Duration::from_secs(1),
         move || {
-            if tick_request.swap(false, Ordering::Relaxed) || tick_backend.take_wake_request() {
-                tick_open();
+            #[cfg(unix)]
+            if desktop_quit::take_signal() {
+                tick_backend.quit();
+                return;
             }
             // The session thread and the auto-hide after a login both go through
             // `hide_to_tray`, which only records the request: the component has to
@@ -236,8 +258,19 @@ fn main() -> Result<(), slint::PlatformError> {
         tray.on_quit_requested(move || quit_backend.quit());
     }
 
-    let activate_request = Arc::clone(&show_request);
-    instance.listen(move || activate_request.store(true, Ordering::Relaxed));
+    instance.listen(|| {
+        let _ = slint::invoke_from_event_loop(|| {
+            SHOW.with_borrow(|show| {
+                if let Some(open) = show {
+                    open();
+                }
+            })
+        });
+    });
+    #[cfg(windows)]
+    if let Err(error) = instance.listen_for_quit(request_quit) {
+        eprintln!("无法监听安装程序退出请求：{error}");
+    }
 
     // Accept the Linux branch's silent-start aliases as well as --tray.
     let start_hidden = arguments
@@ -253,6 +286,9 @@ fn main() -> Result<(), slint::PlatformError> {
         }
     }
     let result = slint::run_event_loop_until_quit();
+    SHOW.set(None);
+    QUIT.set(None);
+    drop(instance);
     backend.finish_webview();
     result
 }

@@ -38,6 +38,20 @@ pub struct AdapterInfo {
     pub details: NetworkDetails,
 }
 
+impl AdapterInfo {
+    /// Stable identity comparison used by network backups and reconnects.
+    /// Address changes are expected during DHCP, while a stable id, physical
+    /// MAC and interface index changing means the captured adapter is gone.
+    pub fn same_physical_adapter(&self, other: &Self) -> bool {
+        let stable = if cfg!(windows) {
+            self.stable_id.eq_ignore_ascii_case(&other.stable_id)
+        } else {
+            self.stable_id == other.stable_id
+        };
+        stable && self.interface_index == other.interface_index && self.mac == other.mac
+    }
+}
+
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct NetworkDetails {
     pub subnet_mask: Option<Ipv4Addr>,
@@ -180,6 +194,28 @@ pub struct PhysicalAdapterStatus {
 /// Every adapter that looks physically present and usable.
 pub fn list() -> Vec<AdapterInfo> {
     platform::list()
+}
+
+/// Legacy by-name settings APIs may only act on an unambiguous physical
+/// interface. Multiple addresses on the same card are expected.
+pub(crate) fn named_physical_adapter(name: &str) -> Result<AdapterInfo, String> {
+    if name.trim().is_empty() || name.starts_with('-') || name.chars().any(char::is_control) {
+        return Err("网卡名称无效，未修改网络设置".into());
+    }
+    resolve_physical_adapter(name, list())
+}
+
+fn resolve_physical_adapter(name: &str, cards: Vec<AdapterInfo>) -> Result<AdapterInfo, String> {
+    let matches =
+        |value: &str| value == name || (cfg!(windows) && value.eq_ignore_ascii_case(name));
+    let mut candidates = cards
+        .into_iter()
+        .filter(|a| matches(&a.stable_id) || matches(&a.friendly_name));
+    let selected = candidates.next().ok_or("未找到目标物理网卡")?;
+    if candidates.any(|a| !a.same_physical_adapter(&selected)) {
+        return Err("网卡名称对应多个物理设备，请明确选择目标网卡".into());
+    }
+    Ok(selected)
 }
 
 /// Inspects connected physical adapters even when they only hold an APIPA
@@ -569,6 +605,32 @@ mod platform {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn name_lookup_accepts_multiple_addresses_but_rejects_replaced_hardware() {
+        let original = AdapterInfo {
+            stable_id: "nic0".into(),
+            friendly_name: "LAN".into(),
+            description: String::new(),
+            ipv4: Ipv4Addr::new(192, 0, 2, 3),
+            mac: 0x112233445566,
+            is_wireless: false,
+            has_gateway: true,
+            interface_index: 1,
+            details: Default::default(),
+        };
+        let mut second = original.clone();
+        second.ipv4 = Ipv4Addr::new(192, 0, 2, 4);
+        assert!(resolve_physical_adapter("LAN", vec![original.clone(), second.clone()]).is_ok());
+        second.friendly_name = "renamed".into();
+        assert!(second.same_physical_adapter(&original));
+        second.mac += 1;
+        assert!(!second.same_physical_adapter(&original));
+        assert!(resolve_physical_adapter("nic0", vec![original, second]).is_err());
+        for invalid in ["", "  ", "-adapter", "eth0\n", "eth0\r", "eth0\0"] {
+            assert!(named_physical_adapter(invalid).is_err());
+        }
+    }
 
     #[test]
     fn remembered_guid_wins_even_when_index_and_dhcp_address_change() {

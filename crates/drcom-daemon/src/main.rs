@@ -189,11 +189,17 @@ fn parse_listen(value: &str) -> Result<SocketAddr, String> {
 }
 
 fn run(config: Config) -> Result<(), String> {
-    let service = Service::new(ServiceOptions {
-        startup_probe: config.startup_probe,
-        auto_login: config.auto_login,
-        settings: None,
-    });
+    let service = Service::new(
+        if std::env::var_os("DRCOM_DAEMON_ISOLATED").as_deref() == Some(std::ffi::OsStr::new("1")) {
+            ServiceOptions::for_test()
+        } else {
+            ServiceOptions {
+                startup_probe: config.startup_probe,
+                auto_login: config.auto_login,
+                ..Default::default()
+            }
+        },
+    );
     let shutdown = Arc::new(ShutdownState::new());
     let info = ServerInfo::new(API_VERSION, env!("CARGO_PKG_VERSION").to_string());
     match config.mode {

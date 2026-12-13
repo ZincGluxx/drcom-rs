@@ -1,5 +1,6 @@
 """Portable unit tests: fake executable headers, real archives, no native tools needed."""
 from pathlib import Path
+import os
 import json
 import plistlib
 import struct
@@ -133,6 +134,28 @@ class PackageTests(unittest.TestCase):
                 self.assertIn(prefix + name, members)
             self.assertNotIn(prefix + "drcom-campus", members)
 
+    def test_macos_notarization_uses_existing_keychain_profile(self):
+        target = "aarch64-apple-darwin"
+        self.fixture(target)
+        stage, out = self.root / "stage", self.root / "out"
+        out.mkdir()
+        with patch.dict(os.environ, {"DRCOM_MACOS_SIGN_IDENTITY": "",
+                                     "DRCOM_MACOS_NOTARY_PROFILE": "fixture-profile"}):
+            with self.assertRaisesRegex(ValueError, "requires"):
+                package.macos_signing_status()
+            os.environ["DRCOM_MACOS_SIGN_IDENTITY"] = "fixture-identity"
+            with patch.object(package, "run") as native:
+                package.macos_package(stage, out, self.binaries, "1.6.0", target, "abc")
+        commands = [call.args[0] for call in native.call_args_list]
+        signatures = [args for args in commands if args[0] == "codesign" and "--sign" in args]
+        self.assertEqual(len(signatures), 6)
+        self.assertTrue(all("fixture-identity" in args and "--timestamp" in args for args in signatures))
+        submissions = [args for args in commands if args[:3] == ["xcrun", "notarytool", "submit"]]
+        self.assertEqual(len(submissions), 3)
+        self.assertTrue(all("fixture-profile" in args and "--wait" in args for args in submissions))
+        checks = [args for args in commands if args[:3] == ["xcrun", "stapler", "validate"]]
+        self.assertEqual(len(checks), 2)
+
     def test_windows_zip_installer_and_standalone_cli_with_spaces(self):
         target = "x86_64-pc-windows-msvc"
         self.fixture(target)
@@ -141,6 +164,8 @@ class PackageTests(unittest.TestCase):
         stage = self.root / "stage with spaces"
         def compiler(args, **kwargs):
             name = next(a.removeprefix("/DOutputName=") for a in args if a.startswith("/DOutputName="))
+            directory = next(a.removeprefix("/DPackageDir=") for a in args if a.startswith("/DPackageDir="))
+            self.assertEqual(json.loads((Path(directory) / "BUILD-INFO.json").read_text())["kind"], "setup")
             (out / (name + ".exe")).write_bytes(b"installer fixture")
         with patch.object(package, "run", side_effect=compiler) as call:
             assets = package.windows_package(stage, out, self.binaries, "1.2.3-beta.1", target, "abc", "ISCC.exe")
@@ -152,6 +177,8 @@ class PackageTests(unittest.TestCase):
         self.assertIn("/DMyAppVersion=1.2.3-beta.1", call.call_args.args[0])
         self.assertIn("/DMyAppFileVersion=1.2.3", call.call_args.args[0])
         with zipfile.ZipFile(assets[0]) as archive:
+            metadata = next(n for n in archive.namelist() if n.endswith("/BUILD-INFO.json"))
+            self.assertEqual(json.loads(archive.read(metadata))["kind"], "portable")
             names = {Path(name).name for name in archive.namelist()}
             self.assertTrue(set(package.LEGAL) <= names)
             self.assertTrue({name + ".exe" for name in package.BINS} <= names)
@@ -224,6 +251,8 @@ class PackageTests(unittest.TestCase):
                 f"drcom-cli-linux-{rpm_arch}-v1.2.3-beta.1.tar.gz",
             ])
             control = (stage / "deb/DEBIAN/control").read_text()
+            for kind, root in (("deb", "deb/usr/share/doc/drcom-campus"), ("rpm", "rpmbuild/SOURCES")):
+                self.assertEqual(json.loads((stage / root / "BUILD-INFO.json").read_text())["kind"], kind)
             self.assertIn(f"Architecture: {deb_arch}", control)
             self.assertIn("libc6 (>= 2.34)", control)
             self.assertIn("libdbus-1-3", control)

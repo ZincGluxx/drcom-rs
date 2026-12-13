@@ -1,10 +1,11 @@
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, ComboBox } from "std-widgets.slint";
 import { Theme } from "theme.slint";
-import { ActionButton, StatusPill, SegmentedTabs } from "components/controls.slint";
+import { ActionButton, StatusPill, SegmentedTabs, SwitchRow } from "components/controls.slint";
 import { ConnectView } from "views/connect_view.slint";
 import { NetworkView } from "views/network_view.slint";
 import { SettingsView } from "views/settings_view.slint";
 import { NetworkEditorView } from "views/network_editor.slint";
+import { TaskDialog } from "views/task_dialog.slint";
 import { ArrearsDialog } from "views/arrears_dialog.slint";
 
 export { Theme } from "theme.slint";
@@ -87,9 +88,7 @@ export component AppWindow inherits Window {
     in-out property <bool> auto-reconnect: true;
     in-out property <bool> auto-login: false;
     in-out property <bool> start-with-windows: false;
-    // Mirrors the C# client's "关闭到托盘": with it on, the close button hides the
-    // window and a successful login tucks it into the tray after three seconds;
-    // with it off, closing the window really exits.
+    // Closing to the tray and hiding after login are separate preferences.
     in-out property <bool> minimize-to-tray: true;
     in-out property <string> config-status: "未保存";
     in-out property <bool> session-active: false;
@@ -128,6 +127,59 @@ export component AppWindow inherits Window {
     in-out property <bool> open-portal-on-login: false;
     in-out property <bool> disable-ipv6: false;
     in-out property <bool> ipv6-busy: false;
+    in-out property <bool> portal-consent: false;
+    in-out property <bool> hide-after-login: true;
+    in-out property <int> theme-index: 0;
+    in-out property <int> adapter-index: 0;
+    in-out property <[string]> adapter-names: ["自动选择"];
+    in-out property <string> revision: "";
+    in-out property <bool> recovery-pending: false;
+    in-out property <string> checked-at: "尚未检测";
+    in-out property <string> conclusion;
+    in-out property <string> connection-summary;
+    in-out property <string> masked-ip;
+    in-out property <string> masked-session;
+    in-out property <string> saved-account;
+    in-out property <bool> use-saved: false;
+    in-out property <string> import-task;
+    in-out property <string> preview-summary;
+    in-out property <string> preview-owner;
+    in-out property <bool> preview-switch;
+    in-out property <bool> preview-has-user;
+    in-out property <bool> preview-has-balance;
+    in-out property <bool> preview-has-mac;
+    in-out property <bool> preview-has-network;
+    in-out property <bool> import-account;
+    in-out property <bool> import-balance;
+    in-out property <bool> import-mac;
+    in-out property <bool> import-network;
+    in-out property <bool> import-visible;
+    in-out property <string> confirm-message;
+    in-out property <string> confirm-title;
+    in-out property <string> confirm-action;
+    in-out property <bool> confirm-danger;
+    in-out property <bool> is-previewing;
+    in-out property <bool> saving;
+    callback confirm-action-requested();
+    callback cancel-action-requested();
+    callback username-edited();
+    callback cancel-switch();
+    callback save-preferences();
+    callback save-appearance();
+    callback refresh-adapters();
+    callback restore-requested(int);
+    callback accept-import();
+    callback cancel-import();
+    in-out property <bool> update-auto: true;
+    in-out property <bool> update-fallback: true;
+    in-out property <string> update-mirror: "";
+    in-out property <string> update-status: "";
+    in-out property <string> update-details: "";
+    in-out property <int> update-progress: 0;
+    in-out property <int> update-phase: 0;
+    in-out property <int> update-kind: -1;
+    in-out property <[string]> update-kinds: [];
+    in-out property <bool> update-dialog-visible: false;
     in-out property <bool> failure-arrears: false;
     in-out property <bool> arrears-dialog-visible: false;
     in-out property <string> arrears-message: "";
@@ -135,6 +187,7 @@ export component AppWindow inherits Window {
     in-out property <bool> balance-available: false;
     in-out property <string> balance-display: "";
     in-out property <string> balance-note: "";
+    in-out property <string> balance-source;
     in-out property <int> balance-status: 0;
     in-out property <string> mac-mismatch-warning: "";
 
@@ -147,7 +200,7 @@ export component AppWindow inherits Window {
     callback network-settings-requested();
     callback system-network-requested();
     callback apply-network-requested(string, string, string, string);
-    callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
+    callback save-requested(string, string);
     callback clear-password-requested();
     // Dismisses the backend-owned static-IP editor so the next state push cannot reopen it.
     callback close-network-editor-requested();
@@ -158,6 +211,12 @@ export component AppWindow inherits Window {
     callback open-portal-on-login-toggled(bool);
     callback open-portal-requested();
     callback disable-ipv6-toggled(bool);
+    callback save-update-settings();
+    callback check-update();
+    callback download-update();
+    callback install-update();
+    callback cancel-update();
+    callback dismiss-update();
     callback open-pay-url-requested();
     callback dismiss-arrears-dialog-requested();
     callback quit-requested();
@@ -168,14 +227,19 @@ export component AppWindow inherits Window {
         content.content-y = 0px;
         root.show-password = false;
     }
-    changed active-tab => { root.reset-view(); }
+    changed active-tab => { root.reset-view(); if root.active-tab == 2 { root.refresh-adapters(); } }
     changed network-editor-visible => { root.reset-view(); }
     changed arrears-dialog-visible => { root.show-password = false; }
     changed session-active => {
         if root.active-tab == 0 { root.reset-view(); }
     }
 
+    private property <bool> show-update: root.update-dialog-visible && !root.import-visible && root.confirm-title == "";
+    private property <bool> show-task: root.show-update || root.import-visible || root.confirm-title != "";
+    changed show-task => { root.show-password = false; }
+
     VerticalLayout {
+        visible: !root.show-task;
         x: 0px;
         y: 0px;
         width: root.width;
@@ -273,9 +337,16 @@ export component AppWindow inherits Window {
                 padding-bottom: root.compact ? 6px : 12px;
 
                 if !root.network-editor-visible && root.active-tab == 0 : ConnectView {
-                    network-busy: root.network-busy || root.ipv6-busy;
+                    network-busy: root.network-busy || root.ipv6-busy || root.self-service-busy || root.saving;
+                    masked-username: root.saved-account;
+                    use-saved <=> root.use-saved;
+                    checked-at: root.checked-at;
+                    connection-summary: root.connection-summary;
+                    username-edited() => { root.username-edited(); }
+                    cancel-switch() => { root.cancel-switch(); }
+                    sync-balance() => { root.import-webview-requested(); }
                     compact: root.compact;
-                    session-username: root.session-username;
+                    session-username: root.masked-session != "" ? root.masked-session : root.session-username;
                     connection-state: root.connection-state;
                     status-detail: root.status-detail;
                     online: root.online;
@@ -283,11 +354,12 @@ export component AppWindow inherits Window {
                     connection-phase: root.connection-phase;
                     duration: root.duration;
                     adapter-name: root.adapter-name;
-                    ipv4-address: root.ipv4-address;
+                    ipv4-address: root.masked-ip != "" ? root.masked-ip : root.ipv4-address;
                     adapter-available: root.adapter-available;
                     balance-available: root.balance-available;
                     balance-display: root.balance-display;
                     balance-note: root.balance-note;
+                    balance-source: root.balance-source;
                     balance-status: root.balance-status;
                     mac-mismatch-warning: root.mac-mismatch-warning;
                     last-failure: root.last-failure;
@@ -302,19 +374,14 @@ export component AppWindow inherits Window {
                     username <=> root.username;
                     password <=> root.password;
                     show-password <=> root.show-password;
-                    auto-login: root.auto-login;
                     auto-reconnect: root.auto-reconnect;
-                    start-with-windows: root.start-with-windows;
-                    minimize-to-tray: root.minimize-to-tray;
-                    open-portal-on-login: root.open-portal-on-login;
-                    disable-ipv6: root.disable-ipv6;
                     config-status: root.config-status;
 
                     connect-requested(u, p, ar) => { root.connect-requested(u, p, ar); }
                     disconnect-requested() => { root.disconnect-requested(); }
                     open-portal-requested() => { root.open-portal-requested(); }
                     refresh-requested() => { root.refresh-requested(); }
-                    save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
+                    save-requested(u, p) => { root.save-requested(u, p); }
                     open-pay-url-requested() => { root.open-pay-url-requested(); }
                 }
 
@@ -332,6 +399,7 @@ export component AppWindow inherits Window {
                     balance-available: root.balance-available;
                     balance-display: root.balance-display;
                     balance-note: root.balance-note;
+                    balance-source: root.balance-source;
                     balance-status: root.balance-status;
                     mac-mismatch-warning: root.mac-mismatch-warning;
                     self-service-busy: root.self-service-busy;
@@ -343,6 +411,11 @@ export component AppWindow inherits Window {
                     ipv4-state: root.ipv4-state;
                     ipv6-state: root.ipv6-state;
                     probe-detail: root.probe-detail;
+                    checked-at: root.checked-at;
+                    recovery-pending: root.recovery-pending;
+                    conclusion: root.conclusion;
+                    restore-requested(k) => { root.restore-requested(k); }
+                    open-pay-url-requested() => { root.open-pay-url-requested(); }
 
                     refresh-requested() => { root.refresh-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
@@ -355,17 +428,30 @@ export component AppWindow inherits Window {
                 }
 
                 if !root.network-editor-visible && root.active-tab == 2 : SettingsView {
-                    session-active: root.session-active;
+                    saving: root.saving;
+                    session-active: root.session-active || root.saving;
                     compact: root.compact;
                     tray-available: root.tray-available;
-                    username: root.username;
-                    password: root.password;
+                    saved-account: root.saved-account;
+                    revision: root.revision;
                     auto-login <=> root.auto-login;
                     auto-reconnect <=> root.auto-reconnect;
                     start-with-windows <=> root.start-with-windows;
                     minimize-to-tray <=> root.minimize-to-tray;
                     open-portal-on-login <=> root.open-portal-on-login;
                     disable-ipv6 <=> root.disable-ipv6;
+                    hide-after-login <=> root.hide-after-login;
+                    theme-index <=> root.theme-index;
+                    adapter-index <=> root.adapter-index;
+                    adapter-names: root.adapter-names;
+                    save-appearance() => { root.save-appearance(); }
+                    refresh-adapters() => { root.refresh-adapters(); }
+                    update-auto <=> root.update-auto;
+                    update-fallback <=> root.update-fallback;
+                    update-mirror <=> root.update-mirror;
+                    update-status: root.update-status;
+                    update-phase: root.update-phase;
+                    update-dialog-visible <=> root.update-dialog-visible;
                     ipv6-busy: root.ipv6-busy;
                     config-status: root.config-status;
                     app-version: root.app-version;
@@ -373,7 +459,9 @@ export component AppWindow inherits Window {
                     minimize-to-tray-toggled(v) => { root.minimize-to-tray-toggled(v); }
                     open-portal-on-login-toggled(v) => { root.open-portal-on-login-toggled(v); }
                     disable-ipv6-toggled(v) => { root.disable-ipv6-toggled(v); }
-                    save-requested(u, p, al, ar, sw, mt, op, dv6) => { root.save-requested(u, p, al, ar, sw, mt, op, dv6); }
+                    save-update-settings() => { root.save-update-settings(); }
+                    check-update() => { root.check-update(); }
+                    save-preferences() => { root.save-preferences(); }
                     clear-password-requested() => { root.clear-password-requested(); }
                     quit-requested() => { root.quit-requested(); }
                     network-settings-requested() => { root.network-settings-requested(); }
@@ -382,7 +470,7 @@ export component AppWindow inherits Window {
 
                 if root.network-editor-visible : NetworkEditorView {
                     network-editor-visible <=> root.network-editor-visible;
-                    network-busy: root.network-busy;
+                    network-busy: root.network-busy || root.is-previewing;
                     self-service-busy: root.self-service-busy;
                     edit-adapter-name: root.edit-adapter-name;
                     edit-ip <=> root.edit-ip;
@@ -407,6 +495,12 @@ export component AppWindow inherits Window {
                     background: transparent;
                 }
             }
+        }
+
+        if root.recovery-pending && root.active-tab != 1 && !root.network-editor-visible : ActionButton {
+            text: "上次网络操作未完成 · 前往网络诊断";
+            kind: "danger";
+            clicked => { root.active-tab = 1; }
         }
 
         // Reserve space while feedback is visible so it never covers a control.
@@ -445,6 +539,99 @@ export component AppWindow inherits Window {
                 }
             }
         }
+    }
+
+    if root.import-visible && !root.arrears-dialog-visible : TaskDialog {
+        title: root.preview-summary == "" ? "正在读取自助平台资料…" : "导入自助平台资料";
+        cancel-label: "取消导入";
+        confirm-label: root.preview-summary == "" ? "" : root.preview-switch && root.import-account ? "切换并导入" : "确认导入";
+        confirm-enabled: !root.saving && (root.import-account || root.import-network || root.import-balance || root.import-mac);
+        cancelled => { root.cancel-import(); }
+        confirmed => { root.accept-import(); }
+        Text {
+            color: Theme.body-text;
+            wrap: char-wrap;
+            text: root.preview-summary == "" ? "请在浏览器中登录并打开信息页，或在对话框中选择文件。随时可以取消。" : root.preview-summary;
+        }
+        if root.preview-switch && root.import-account : Text {
+            text: "切换账号将清空表单里的原密码并关闭自动登录。保存新账号前，系统中的旧凭据会保留。";
+            color: Theme.warning-text;
+            wrap: char-wrap;
+        }
+        if root.preview-owner != "" : SwitchRow {
+            title: root.preview-has-user ? "填入账号 " + root.preview-owner : "确认资料属于 " + root.preview-owner;
+            checked <=> root.import-account;
+            toggled(value) => {
+                if !value {
+                    root.import-balance = false;
+                    root.import-mac = false;
+                } else {
+                    root.import-balance = root.preview-has-balance;
+                    root.import-mac = root.preview-has-mac;
+                }
+            }
+        }
+        if root.preview-has-balance : SwitchRow {
+            title: "同步余额";
+            checked <=> root.import-balance;
+            enabled: root.import-account;
+        }
+        if root.preview-has-mac : SwitchRow {
+            title: "同步登记 MAC";
+            checked <=> root.import-mac;
+            enabled: root.import-account;
+        }
+        if root.preview-has-network : SwitchRow {
+            title: "填入网络编辑器";
+            enabled: !root.session-active;
+            subtitle: root.session-active ? "请先下线再导入网络参数" : "后续需单独确认系统网络修改";
+            checked <=> root.import-network;
+        }
+        if root.notice != "" : Text { text: root.notice; wrap: char-wrap; color: Theme.warning-text; }
+    }
+
+    if root.confirm-title != "" && !root.import-visible && !root.arrears-dialog-visible : TaskDialog {
+        title: root.confirm-title;
+        confirm-label: root.confirm-action;
+        danger: root.confirm-danger;
+        cancelled => { root.cancel-action-requested(); }
+        confirmed => { root.confirm-action-requested(); }
+        Text { text: root.confirm-message; color: Theme.body-text; wrap: char-wrap; }
+    }
+
+    if root.show-update && !root.arrears-dialog-visible : TaskDialog {
+        title: root.update-phase == 4 ? "已验证更新包" : root.update-phase == 3 ? "正在下载更新" : root.update-phase == 2 ? "发现新版本" : "软件更新";
+        cancel-label: root.update-phase == 3 || root.update-phase == 1 ? "取消" : root.update-phase == 4 ? "稍后安装" : "关闭";
+        confirm-label: root.update-phase == 4 ? "立即安装" : root.update-phase == 2 ? "下载更新" : root.update-phase == 5 ? "重试" : "";
+        confirm-enabled: root.update-phase != 2 || root.update-kinds.length < 2 || root.update-kind >= 0;
+        cancelled => {
+            if root.update-phase == 3 || root.update-phase == 1 { root.cancel-update(); }
+            else { root.dismiss-update(); }
+        }
+        confirmed => {
+            if root.update-phase == 2 { root.download-update(); }
+            else if root.update-phase == 4 { root.install-update(); }
+            else { root.check-update(); }
+        }
+        Text { text: root.update-status; color: root.update-phase == 5 ? Theme.danger-text : Theme.accent; wrap: char-wrap; }
+        if root.update-phase == 3 : Rectangle {
+            background: Theme.control-background; height: 6px; border-radius: 3px;
+            Rectangle { width: parent.width * max(0, min(100, root.update-progress)) / 100; background: Theme.accent; border-radius: 3px; }
+        }
+        if root.update-phase == 2 && root.update-kinds.length > 1 : Text {
+            text: root.update-kind < 0 ? "请选择与当前安装方式一致的安装包" : "安装包类型";
+            color: root.update-kind < 0 ? Theme.warning-text : Theme.muted-text;
+            wrap: char-wrap;
+        }
+        if root.update-phase == 2 && root.update-kinds.length > 1 : ComboBox {
+            model: root.update-kinds;
+            current-index <=> root.update-kind;
+        }
+        if root.update-phase == 4 : Text {
+            text: "选择立即安装后，客户端会先正常下线。稍后安装可保持当前连接。";
+            color: Theme.warning-text; wrap: char-wrap;
+        }
+        Text { text: root.update-details; color: Theme.body-text; wrap: char-wrap; }
     }
 
     if root.arrears-dialog-visible : ArrearsDialog {

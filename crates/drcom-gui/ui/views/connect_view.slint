@@ -18,6 +18,7 @@ export component ConnectView inherits VerticalLayout {
     in property <bool> balance-available: false;
     in property <string> balance-display: "";
     in property <string> balance-note: "";
+    in property <string> balance-source;
     in property <int> balance-status: 0;
     in property <string> mac-mismatch-warning: "";
 
@@ -34,19 +35,21 @@ export component ConnectView inherits VerticalLayout {
     in-out property <string> username;
     in-out property <string> password;
     in-out property <bool> show-password: false;
-    in property <bool> auto-login;
+    in-out property <bool> use-saved;
+    in property <string> masked-username;
+    in property <string> checked-at;
+    in property <string> connection-summary;
+    callback username-edited();
+    callback cancel-switch();
+    callback sync-balance();
     in property <bool> auto-reconnect;
-    in property <bool> start-with-windows;
-    in property <bool> minimize-to-tray;
-    in property <bool> open-portal-on-login;
-    in property <bool> disable-ipv6: false;
     in property <string> config-status;
 
     callback connect-requested(string, string, bool);
     callback disconnect-requested();
     callback open-portal-requested();
     callback refresh-requested();
-    callback save-requested(string, string, bool, bool, bool, bool, bool, bool);
+    callback save-requested(string, string);
     callback open-pay-url-requested();
 
     private property <bool> has-failure: !root.online && root.last-failure != ""
@@ -62,11 +65,23 @@ export component ConnectView inherits VerticalLayout {
 
             VerticalLayout {
                 spacing: 4px;
-                Text {
-                    text: "账号登录";
-                    color: Theme.heading-text;
-                    font-weight: 700;
-                    font-size: 18px;
+                HorizontalLayout {
+                    Text {
+                        horizontal-stretch: 1;
+                        text: root.use-saved ? "已保存账号" : "账号登录";
+                        color: Theme.heading-text;
+                        font-weight: 700;
+                        font-size: 18px;
+                        vertical-alignment: center;
+                    }
+                    if !root.use-saved && root.masked-username != "" : ActionButton {
+                        width: 94px;
+                        height: 28px;
+                        text: "恢复原账号";
+                        kind: "ghost";
+                        enabled: !root.network-busy;
+                        clicked => { root.cancel-switch(); }
+                    }
                 }
                 if root.status-detail != "" && (!root.has-failure || root.status-detail != root.last-failure) : Text {
                     text: root.status-detail;
@@ -77,29 +92,52 @@ export component ConnectView inherits VerticalLayout {
                 }
             }
 
-            InputField {
-                label: "校园网账号";
-                field-height: root.compact ? 34px : 38px;
-                placeholder-text: "请输入账号";
-                text <=> root.username;
-                accepted => { password-field.focus(); }
-            }
-            password-field := InputField {
-                label: "密码";
-                field-height: root.compact ? 34px : 38px;
-                placeholder-text: "请输入密码";
-                text <=> root.password;
-                input-type: root.show-password ? InputType.text : InputType.password;
-                trailing-text: root.show-password ? "隐藏" : "显示";
-                trailing-clicked => { root.show-password = !root.show-password; }
-                trailing-blurred => { root.show-password = false; }
-                accepted => {
-                    if !root.network-busy {
-                        root.connect-requested(root.username, root.password, root.auto-reconnect);
+            if root.use-saved : VerticalLayout {
+                spacing: 6px;
+                Text { text: root.masked-username; font-size: 20px; font-weight: 600; color: Theme.heading-text; overflow: elide; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ActionButton {
+                        text: "切换账号";
+                        kind: "ghost";
+                        clicked => { root.use-saved = false; root.username = ""; root.username-edited(); }
+                    }
+                    ActionButton {
+                        text: "重新输入密码";
+                        kind: "ghost";
+                        clicked => { root.use-saved = false; root.password = ""; }
                     }
                 }
             }
+            if !root.use-saved : VerticalLayout {
+                spacing: root.compact ? 8px : 12px;
+                InputField {
+                    label: "校园网账号";
+                    field-height: root.compact ? 34px : 38px;
+                    placeholder-text: "请输入账号";
+                    text <=> root.username;
+                    enabled: !root.network-busy;
+                    edited => { root.show-password = false; root.username-edited(); }
+                    accepted => { password-field.focus(); }
+                }
+                password-field := InputField {
+                    label: "密码";
+                    field-height: root.compact ? 34px : 38px;
+                    placeholder-text: "请输入密码";
+                    text <=> root.password;
+                    enabled: !root.network-busy;
+                    input-type: root.show-password ? InputType.text : InputType.password;
+                    trailing-text: root.show-password ? "隐藏" : "显示";
+                    trailing-clicked => { root.show-password = !root.show-password; }
+                    trailing-blurred => { root.show-password = false; }
+                    accepted => {
+                        if !root.network-busy {
+                            root.connect-requested(root.username, root.password, root.auto-reconnect);
+                        }
+                    }
+                }
 
+            }
             HorizontalLayout {
                 padding-top: 2px;
                 spacing: 10px;
@@ -112,17 +150,13 @@ export component ConnectView inherits VerticalLayout {
                     enabled: !root.network-busy;
                     clicked => { root.connect-requested(root.username, root.password, root.auto-reconnect); }
                 }
-                ActionButton {
+                if !root.use-saved : ActionButton {
                     width: 94px;
                     height: 40px;
                     text: "保存账号";
                     enabled: !root.network-busy;
                     clicked => {
-                        root.save-requested(
-                            root.username, root.password, root.auto-login, root.auto-reconnect,
-                            root.start-with-windows, root.minimize-to-tray,
-                            root.open-portal-on-login, root.disable-ipv6
-                        );
+                        root.save-requested(root.username, root.password);
                     }
                 }
             }
@@ -188,6 +222,8 @@ export component ConnectView inherits VerticalLayout {
             if root.session-username != "" : KeyValueRow { label: "账号"; value: root.session-username; }
             KeyValueRow { label: "网卡"; value: root.adapter-name; }
             KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
+            Text { text: root.connection-summary; color: Theme.body-text; font-size: 12px; wrap: char-wrap; }
+            Text { text: root.checked-at; color: Theme.muted-text; font-size: 12px; }
             HorizontalLayout {
                 spacing: 10px;
                 if root.online && root.session-username != "" : ActionButton {
@@ -284,7 +320,7 @@ export component ConnectView inherits VerticalLayout {
         spacing: 8px;
         BalancePill {
             balance-display: root.balance-display;
-            balance-status: root.balance-status;
+            balance-status: root.balance-source == "server" ? 4 : root.balance-source == "portal" && root.balance-status == 1 ? 0 : root.balance-status;
         }
         Text {
             horizontal-stretch: 1;
@@ -296,10 +332,27 @@ export component ConnectView inherits VerticalLayout {
         }
     }
 
+    HorizontalLayout {
+        spacing: 8px;
+        Text {
+            horizontal-stretch: 1; vertical-alignment: center; color: Theme.muted-text;
+            text: root.balance-source == "server" ? "认证服务器提示" :
+                  root.balance-source == "portal" ? "自助平台同步记录" :
+                  root.balance-available ? "余额按本地规则估算" :
+                  root.balance-note != "" ? root.balance-note : "尚未同步余额";
+            wrap: char-wrap; font-size: 12px;
+        }
+        ActionButton {
+            width: 94px; height: 30px; text: "同步余额"; kind: "ghost";
+            enabled: !root.network-busy;
+            clicked => { root.sync-balance(); }
+        }
+    }
+
     if !root.session-active && (!root.compact || (root.config-status != "" && root.config-status != "未保存")) : Text {
         min-width: 0px;
         text: root.config-status == "" || root.config-status == "未保存"
-            ? "保存账号会同时记住密码和登录设置" : root.config-status;
+            ? "保存账号会将密码保存在系统安全存储中" : root.config-status;
         horizontal-alignment: center;
         color: Theme.muted-text;
         font-size: 12px;

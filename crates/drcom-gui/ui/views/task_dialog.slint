@@ -1,0 +1,75 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ActionButton } from "../components/controls.slint";
+
+export component TaskDialog inherits FocusScope {
+    in property <string> title;
+    in property <string> confirm-label;
+    in property <string> cancel-label: "取消";
+    in property <bool> confirm-enabled: true;
+    in property <bool> danger;
+    callback confirmed();
+    callback cancelled();
+
+    width: 100%;
+    height: 100%;
+    init => { cancel.focus(); }
+    key-pressed(event) => {
+        if event.text == Key.Escape {
+            root.cancelled();
+            return accept;
+        }
+        return reject;
+    }
+    Rectangle {
+        background: Theme.window-background;
+        TouchArea { }
+        VerticalLayout {
+            padding: 14px;
+            spacing: 12px;
+            Text {
+                text: root.title;
+                font-weight: 700;
+                font-size: 18px;
+                color: Theme.heading-text;
+                wrap: char-wrap;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                background: Theme.surface-background;
+                border-radius: 12px;
+                border-width: 1px;
+                border-color: Theme.surface-border;
+                ScrollView {
+                    x: 2px;
+                    y: 2px;
+                    width: parent.width - 4px;
+                    height: parent.height - 4px;
+                    horizontal-scrollbar-policy: always-off;
+                    content-width: self.visible-width;
+                    VerticalLayout {
+                        padding: 12px;
+                        spacing: 8px;
+                        @children
+                        Rectangle { vertical-stretch: 1; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                spacing: 10px;
+                cancel := ActionButton {
+                    horizontal-stretch: 1;
+                    text: root.cancel-label;
+                    clicked => { root.cancelled(); }
+                }
+                if root.confirm-label != "" : ActionButton {
+                    horizontal-stretch: 1;
+                    kind: root.danger ? "danger" : "primary";
+                    text: root.confirm-label;
+                    enabled: root.confirm-enabled;
+                    clicked => { root.confirmed(); }
+                }
+            }
+        }
+    }
+}

@@ -20,8 +20,7 @@
 use std::net::Ipv4Addr;
 use std::path::Path;
 use std::process::ExitCode;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::AtomicBool;
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -29,13 +28,17 @@ use drcom_core::adapter;
 use drcom_core::config;
 use drcom_core::event_log;
 use drcom_core::route::RouteMode;
-use drcom_core::session::{LoginSession, SessionConfig, SessionError, SessionEvent, SessionPhase};
+use drcom_core::session::{
+    LoginSession, SessionConfig, SessionControl, SessionError, SessionEvent, SessionPhase,
+};
+use drcom_update::{InstallKind, Settings, UpdateClient};
 
 const USAGE: &str = "\
 drcom-cli — Dr.COM 校园网命令行认证客户端
 
 用法：
   drcom-cli --user <账号> --pass <密码> [选项]
+  drcom-cli update check|download [--json] [--no-mirror | --mirror HTTPS_PREFIX]
 
 必填：
   --user <账号>           校园网账号
@@ -92,6 +95,19 @@ fn main() -> ExitCode {
     if args.iter().any(|arg| arg == "--help" || arg == "-h") {
         print!("{USAGE}");
         return ExitCode::SUCCESS;
+    }
+    if args.first().is_some_and(|a| a == "update") {
+        return match update(&args[1..]) {
+            Ok(()) => ExitCode::SUCCESS,
+            Err(e) => {
+                if args.iter().any(|a| a == "--json") {
+                    println!("{}", serde_json::json!({"error":e}));
+                } else {
+                    eprintln!("更新失败，{e}");
+                }
+                ExitCode::FAILURE
+            }
+        };
     }
     let parsed = match parse_args(&args) {
         Ok(parsed) => parsed,
@@ -306,8 +322,67 @@ fn parse_mac(text: &str) -> Result<u64, String> {
         })
 }
 
+fn update(args: &[String]) -> Result<(), String> {
+    let mut args = args.iter().map(String::as_str);
+    let download = match args.next() {
+        Some("check") => false,
+        Some("download") => true,
+        _ => return Err("需要 update check 或 update download".into()),
+    };
+    let dir = drcom_core::preferences::data_directory().map_err(|e| e.to_string())?;
+    let mut settings = Settings::load(&dir)?;
+    let mut json = false;
+    let mut selected = false;
+    while let Some(arg) = args.next() {
+        match arg {
+            "--json" => json = true,
+            "--no-mirror" | "--mirror" if !selected => {
+                selected = true;
+                settings.mirrors_enabled = arg == "--mirror";
+                if settings.mirrors_enabled {
+                    settings.mirror = args
+                        .next()
+                        .filter(|v| !v.is_empty())
+                        .ok_or("--mirror 需要 HTTPS 前缀")?
+                        .into();
+                }
+            }
+            _ => return Err("无效或重复的更新参数".into()),
+        }
+    }
+    let client = UpdateClient::new(dir, settings)?;
+    let cancel = AtomicBool::new(false);
+    let candidate = client.check(InstallKind::Cli, &cancel)?;
+    let mut downloaded = None;
+    if let Some(candidate) = candidate.as_ref()
+        && download
+    {
+        downloaded = Some(client.download(candidate, &cancel, |_, _, _| {})?);
+    }
+    if json {
+        println!(
+            "{}",
+            serde_json::json!({"current":env!("CARGO_PKG_VERSION"),"update":candidate,
+            "download":downloaded.as_ref().map(|d|&d.path),"source":downloaded.as_ref().map(|d|&d.source)})
+        );
+    } else if let Some(d) = downloaded {
+        println!(
+            "已从 {} 下载并验证 {}。退出客户端后解压并替换 CLI 和 daemon。",
+            d.source,
+            d.path.display()
+        );
+    } else if let Some(c) = candidate {
+        println!(
+            "发现更新 v{}，{}，{} 字节，来源 {}\n{}\n运行 drcom-cli update download 下载。",
+            c.version, c.filename, c.size, c.source, c.notes
+        );
+    } else {
+        println!("当前已是最新版本。");
+    }
+    Ok(())
+}
+
 fn run(args: Args) -> Result<(), SessionError> {
-    let stop = Arc::new(AtomicBool::new(false));
     let selected = match args.local_ip {
         Some(ip) => adapter::list().into_iter().find(|a| a.ipv4 == ip),
         None => adapter::select_for(args.servers.first().copied()),
@@ -399,10 +474,10 @@ fn run(args: Args) -> Result<(), SessionError> {
     }
 
     let mut session = LoginSession::new(config)?;
-    session.use_external_stop(Arc::clone(&stop));
-    spawn_stdin_watcher(Arc::clone(&stop));
+    let stop = session.control();
+    spawn_stdin_watcher(stop.clone());
     if !args.duration.is_zero() {
-        spawn_timer(args.duration, Arc::clone(&stop));
+        spawn_timer(args.duration, stop);
     } else {
         println!("保活中：按回车（或输入 q 回车）停止并下线");
     }
@@ -418,29 +493,22 @@ fn run(args: Args) -> Result<(), SessionError> {
     result
 }
 
-fn spawn_stdin_watcher(stop: Arc<AtomicBool>) {
+fn spawn_stdin_watcher(stop: SessionControl) {
     thread::spawn(move || {
         let mut line = String::new();
-        if std::io::stdin().read_line(&mut line).unwrap_or(0) > 0 {
-            stop.store(true, Ordering::Relaxed);
-            return;
-        }
+        let _ = std::io::stdin().read_line(&mut line);
         // EOF on stdin (for example when run from a script) also stops.
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
     });
 }
 
-fn spawn_timer(duration: Duration, stop: Arc<AtomicBool>) {
+fn spawn_timer(duration: Duration, stop: SessionControl) {
     thread::spawn(move || {
-        let deadline = Instant::now() + duration;
-        while Instant::now() < deadline {
-            if stop.load(Ordering::Relaxed) {
-                return;
-            }
-            thread::sleep(Duration::from_millis(100));
+        if !stop.wait_for(duration, None) {
+            return;
         }
         println!("已达 --duration {} 秒，正在下线", duration.as_secs());
-        stop.store(true, Ordering::Relaxed);
+        stop.stop();
     });
 }
 
