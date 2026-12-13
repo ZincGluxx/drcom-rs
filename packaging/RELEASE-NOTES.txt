@@ -1,11 +1,25 @@
 # DrCom 校园网助手 v1.6.0
 
-- 更换账号时清除旧密码与关联资料。导入前可核对账号、余额、登记 MAC 和网络配置，再选择要应用的项目。
-- 网络诊断支持脱敏导出。修改网络设置前记录原配置，遇到失败时可恢复。客户端退出时会尝试正常下线。
-- 设置中可检查稳定版更新，GitHub 是默认来源。可自行启用 HTTPS 镜像回退。下载和安装分别需要用户确认。
-- 客户端直接从 GitHub Releases 获取最新正式版和文件摘要，按本机架构选择安装包，下载后和启动安装前均会核对 SHA256。镜像仅用于下载已知摘要的安装包。
-- 命令行可运行 drcom-cli update check 或 drcom-cli update download。检查时可加 --json。独立 daemon 保持 IPC v1 兼容，不执行更新。
-- v1.5.1 用户请先通过可信发布渠道手动安装 v1.6.0。后续版本可在客户端内检查更新。
+**升级提示**　v1.5.1 及更早版本需要手动升级一次。请先正常退出旧客户端，再安装对应平台的包。升级后可在「设置」中检查更新，下载和安装分别需要确认。
+
+### 新增
+
+- 桌面端和 CLI 直接检查 GitHub Releases 的最新稳定版。客户端按平台、架构和分发类型选择文件，校验大小与 SHA256。可自行开启 HTTPS 镜像，仅用于安装包下载。
+- 网络设置支持修改前预览、备份和写入后核验。可以恢复修改前的配置、改用 DHCP 或恢复原始 IPv6 设置。
+- 浏览器、剪贴板和文件导入共用预览界面。缺少账号信息时，可以单独预填网络参数，余额与登记 MAC 需确认归属后才会写入。
+
+### 改进
+
+- 区分编辑中、已保存和在线账号。普通偏好自动保存，账号与密码由用户单独保存。复制诊断信息时默认脱敏，完整导出需确认。
+- 合并连续的网络变化通知。窗口隐藏并释放后，减少仅因在线时长变化触发的后台工作。
+- 保留 daemon 的 JSON-lines IPC v1 兼容性。独立命令行包包含 `drcom-cli` 和 `drcom-daemon`，daemon 不自动检查更新。
+
+### 修复
+
+- Windows 清除保存的密码时，同步清理旧版迁移备份中的密码和自动登录状态。
+- 确认网络操作后若网卡、连接配置或备份发生变化，停止写入，避免修改另一张网卡或另一份连接配置。
+- 单独探测校内或外网时，清空未检测项，避免旧结果重新显示为有效。
+- 网络操作结束时显式释放备份文件锁，避免紧接着恢复配置时误报其他进程正在写入。
 
 ## 选择安装包
 
@@ -16,3 +30,7 @@ Linux x86_64 和 aarch64 可使用 DEB、RPM 或 TAR.GZ。解压后运行 ./inst
 macOS 请按设备选择 Apple Silicon 或 Intel 版本。打开 DMG 后将 DrCom Campus.app 拖入应用程序文件夹，也可解压 APP.TAR.GZ。默认构建采用 ad-hoc 签名且未经公证，具体状态见包内 BUILD-INFO.json。
 
 所有平台均提供独立 CLI 压缩包，包含 drcom-cli 和 drcom-daemon。桌面包还包括 drcom-campus。安装程序不启用系统服务。
+
+下载后可用同名 `.sha256` 或 `SHA256SUMS` 校验文件。命令行可运行 `drcom-cli update check --json` 检查后续版本，或用 `drcom-cli update download` 下载。
+
+[更新日志](https://github.com/ZincGluxx/drcom-rs/blob/v1.6.0/CHANGELOG.md) · [网络恢复](https://github.com/ZincGluxx/drcom-rs/blob/v1.6.0/docs/network-recovery.md) · [完整变更](https://github.com/ZincGluxx/drcom-rs/compare/v1.5.1...v1.6.0)

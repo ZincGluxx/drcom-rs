@@ -1,6 +1,8 @@
 # DrCom 校园网助手 v1.6.0
 
-本地开发版，基于 v1.5.1。尚未上传发行资产。已安装旧版本的用户需要在正式发布后手动升级一次。
+2026-12-13 · [下载 v1.6.0](https://github.com/ZincGluxx/drcom-rs/releases/tag/v1.6.0) · [更新日志](../CHANGELOG.md)
+
+**升级提示**　v1.5.1 及更早版本需要手动升级一次。请先正常退出旧客户端，再安装对应平台的包。升级后可在「设置」中检查更新，下载和安装分别需要确认。
 
 ## 登录、设置与自助平台
 
@@ -22,8 +24,6 @@
 - 直接从 GitHub Releases 获取最新稳定版，按平台和安装类型选择文件，校验文件大小和 SHA256。独立 CLI 支持显式检查与下载。daemon 不触发更新。详见 [更新系统](update-system.md)。
 - Windows 安装器按安装路径请求正常退出。Linux 用户级脚本支持 x86_64 和 aarch64。macOS 支持可选 Developer ID 签名和公证。
 
-## 验证与发布边界
+## 验证范围
 
-Windows x64 已构建本地安装包、便携包和独立 CLI，未对本机执行安装。更新检查、下载及发布无需配置签名密钥。版本和校验信息均来自 GitHub，镜像仅可用于传输安装包。
-
-五目标原生 CI、实际发布资产与镜像、旧版覆盖升级、真实网络写入及 24 小时在线测试仍未验收。[跨平台记录](cross-platform-validation.md) 与 [性能报告](performance-v1.6.0.md) 区分了隔离测试、静态检查和待完成的实机验收。当前交付仅在本地分支 `codex/v1.6.0`，未推送、创建 PR、打标签或发布。
+[五个原生目标的 CI](https://github.com/ZincGluxx/drcom-rs/actions/runs/49071725514) 已通过。Windows 本地验证覆盖安装包构建、文件校验和 GitHub 下载。旧版覆盖安装、真实校园网提权写入和 24 小时在线保活仍需实机验证。详见[跨平台记录](cross-platform-validation.md)与[性能报告](performance-v1.6.0.md)。
