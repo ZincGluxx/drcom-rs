@@ -342,6 +342,34 @@ enum Change<'a> {
     Restore(RestoreMode),
 }
 
+// Closing a file may not release a Unix lock immediately when another
+// descriptor still refers to the same open file description (e.g. during
+// concurrent process creation). Explicitly unlock on every return path.
+struct JournalLock(fs::File);
+
+impl JournalLock {
+    fn acquire(dir: &Path) -> Result<Self, String> {
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .truncate(false)
+            .create(true)
+            .open(dir.join(".lock"))
+            .map_err(|e| e.to_string())?;
+        file.try_lock().map_err(|error| match error {
+            fs::TryLockError::WouldBlock => "另一个进程正在修改网络配置".to_owned(),
+            fs::TryLockError::Error(e) => format!("无法锁定网络备份目录：{e}"),
+        })?;
+        Ok(Self(file))
+    }
+}
+
+impl Drop for JournalLock {
+    fn drop(&mut self) {
+        let _ = self.0.unlock();
+    }
+}
+
 fn transaction(
     platform: &impl Backend,
     dir: &Path,
@@ -385,15 +413,7 @@ fn checked_transaction(
     {
         return Err("备份目录不能是符号链接".into());
     }
-    // Advisory lock is released even after a crash, unlike a stale lockfile.
-    let lock = fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .truncate(false)
-        .create(true)
-        .open(dir.join(".lock"))
-        .map_err(|e| e.to_string())?;
-    lock.try_lock().map_err(|_| "另一个进程正在修改网络配置")?;
+    let _guard = JournalLock::acquire(dir)?;
     let file = target.file(dir);
     let previous = load(&file)?;
     let prior = previous.as_ref();

@@ -303,6 +303,18 @@ fn never_overwrite_ipv6_settings_edited_outside_the_client() {
 }
 
 #[test]
+fn journal_unlocks_even_if_a_duplicate_handle_is_still_open() {
+    let f = Fixture::new();
+    fs::create_dir_all(&f.dir).unwrap();
+    let guard = JournalLock::acquire(&f.dir).unwrap();
+    let duplicate = guard.0.try_clone().unwrap();
+    assert!(JournalLock::acquire(&f.dir).is_err());
+    drop(guard);
+    let _next = JournalLock::acquire(&f.dir).unwrap();
+    drop(duplicate);
+}
+
+#[test]
 fn lock_held_by_another_writer_refuses_operation() {
     let f = Fixture::new();
     f.change(Change::Static(&manual())).unwrap();
