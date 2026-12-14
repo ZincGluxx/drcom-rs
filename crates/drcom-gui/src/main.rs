@@ -50,6 +50,22 @@ fn request_quit() {
 #[cfg(unix)]
 mod desktop_quit;
 
+fn disconnect_copy(roll: u8) -> (&'static str, &'static str) {
+    match roll {
+        0 => ("我老了！退网！", "江湖再见，后会有期。"),
+        1 => ("老了就退网", "是时候安享晚年了。"),
+        _ => ("断开连接", ""),
+    }
+}
+
+#[test]
+fn disconnect_copy_has_two_rare_variants_in_twenty_slots() {
+    let slots: Vec<_> = (0..20).map(disconnect_copy).collect();
+    assert_eq!(slots[0], ("我老了！退网！", "江湖再见，后会有期。"));
+    assert_eq!(slots[1], ("老了就退网", "是时候安享晚年了。"));
+    assert!(slots[2..].iter().all(|slot| *slot == ("断开连接", "")));
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if arguments
@@ -179,6 +195,10 @@ fn main() -> Result<(), slint::PlatformError> {
                     return;
                 }
             };
+            // ConnectView is recreated on tab changes. Keep the draw on the window.
+            let (label, hint) = disconnect_copy(fastrand::u8(0..20));
+            built.set_disconnect_label(label.into());
+            built.set_disconnect_hint(hint.into());
             built.set_custom_chrome(cfg!(target_os = "linux"));
             let minimizing = Rc::clone(&backend);
             let release = Rc::clone(&release_after_close);

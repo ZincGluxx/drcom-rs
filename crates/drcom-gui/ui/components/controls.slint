@@ -16,7 +16,7 @@ export component ActionButton inherits Rectangle {
     accessible-label: root.text;
     accessible-enabled: root.enabled;
 
-    private property <bool> hovered: ta.has-hover;
+    out property <bool> hovered: ta.has-hover;
     private property <bool> pressed: ta.pressed;
 
     background: {

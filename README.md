@@ -10,9 +10,11 @@
 
 ![DrCom 校园网助手](docs/screenshot.png)
 
-## v1.6.0 稳定版
+## v1.6.1 稳定版
 
-[下载安装包](https://github.com/ZincGluxx/drcom-rs/releases/tag/v1.6.0) · [更新日志](CHANGELOG.md) · [版本说明](docs/release-v1.6.0.md) · [更新与校验](docs/update-system.md) · [网络恢复](docs/network-recovery.md) · [隐私与诊断](docs/privacy.md)
+[下载安装包](https://github.com/ZincGluxx/drcom-rs/releases/tag/v1.6.1) · [更新日志](CHANGELOG.md) · [版本说明](docs/release-v1.6.1.md) · [更新与校验](docs/update-system.md) · [网络恢复](docs/network-recovery.md) · [隐私与诊断](docs/privacy.md)
+
+🥚 应粉丝建议，连接页藏了一个小彩蛋。也许有一天，你会突然觉得自己老了。
 
 **从 v1.5.1 或更早版本升级**，请先正常退出旧客户端，再按下表手动安装一次。自 v1.6.0 起，可在「设置」中检查 GitHub 最新稳定版。下载和安装分别确认，选择「稍后安装」可保持当前连接。
 
@@ -41,15 +43,15 @@
 
 ## 📦 全平台下载与发行格式
 
-桌面包包含图形客户端、CLI 和 daemon。只需脚本或无界面服务时，选择独立命令行包。下载后可用同名 `.sha256` 或 [SHA256SUMS](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/SHA256SUMS) 核对文件。
+桌面包包含图形客户端、CLI 和 daemon。只需脚本或无界面服务时，选择独立命令行包。下载后可用同名 `.sha256` 或 [SHA256SUMS](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/SHA256SUMS) 核对文件。
 
 | 平台 | 架构 | 桌面包 | 命令行包 |
 | --- | --- | --- | --- |
-| Windows | x64 | [安装版](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-windows-x86_64-v1.6.0-setup.exe) · [便携 ZIP](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-windows-x86_64-v1.6.0-portable.zip) | [ZIP](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-cli-windows-x86_64-v1.6.0.zip) |
-| macOS | Apple Silicon | [DMG](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-macos-aarch64-v1.6.0.dmg) · [APP.TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-macos-aarch64-v1.6.0.app.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-cli-macos-aarch64-v1.6.0.tar.gz) |
-| macOS | Intel | [DMG](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-macos-x86_64-v1.6.0.dmg) · [APP.TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-macos-x86_64-v1.6.0.app.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-cli-macos-x86_64-v1.6.0.tar.gz) |
-| Linux | x64 | [DEB](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus_1.6.0_amd64.deb) · [RPM](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-1.6.0-1.x86_64.rpm) · [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-linux-x86_64-v1.6.0.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-cli-linux-x86_64-v1.6.0.tar.gz) |
-| Linux | ARM64 | [DEB](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus_1.6.0_arm64.deb) · [RPM](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-1.6.0-1.aarch64.rpm) · [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-campus-linux-aarch64-v1.6.0.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.0/drcom-cli-linux-aarch64-v1.6.0.tar.gz) |
+| Windows | x64 | [安装版](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-windows-x86_64-v1.6.1-setup.exe) · [便携 ZIP](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-windows-x86_64-v1.6.1-portable.zip) | [ZIP](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-cli-windows-x86_64-v1.6.1.zip) |
+| macOS | Apple Silicon | [DMG](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-macos-aarch64-v1.6.1.dmg) · [APP.TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-macos-aarch64-v1.6.1.app.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-cli-macos-aarch64-v1.6.1.tar.gz) |
+| macOS | Intel | [DMG](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-macos-x86_64-v1.6.1.dmg) · [APP.TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-macos-x86_64-v1.6.1.app.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-cli-macos-x86_64-v1.6.1.tar.gz) |
+| Linux | x64 | [DEB](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus_1.6.1_amd64.deb) · [RPM](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-1.6.1-1.x86_64.rpm) · [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-linux-x86_64-v1.6.1.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-cli-linux-x86_64-v1.6.1.tar.gz) |
+| Linux | ARM64 | [DEB](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus_1.6.1_arm64.deb) · [RPM](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-1.6.1-1.aarch64.rpm) · [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-campus-linux-aarch64-v1.6.1.tar.gz) | [TAR.GZ](https://github.com/ZincGluxx/drcom-rs/releases/download/v1.6.1/drcom-cli-linux-aarch64-v1.6.1.tar.gz) |
 
 > - **macOS**：本地默认采用 ad-hoc 签名，公证状态以对应发布说明为准；首次打开若受 Gatekeeper 拦截，核验 SHA256 后在「系统设置 → 隐私与安全性」中允许即可。
 > - **Linux**：`.tar.gz` 内附 `install.sh`（用户级安装，无需 root），或直接使用 `.deb` / `.rpm`；各平台能力差异与网卡权限说明见 [平台支持说明](docs/platforms.md)。

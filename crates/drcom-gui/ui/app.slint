@@ -93,6 +93,8 @@ export component AppWindow inherits Window {
     in-out property <string> config-status: "未保存";
     in-out property <bool> session-active: false;
     in-out property <bool> online: false;
+    in property <string> disconnect-label: "断开连接";
+    in property <string> disconnect-hint;
     out property <bool> show-password: false;
     out property <string> notice: "";
 
@@ -337,6 +339,8 @@ export component AppWindow inherits Window {
                 padding-bottom: root.compact ? 6px : 12px;
 
                 if !root.network-editor-visible && root.active-tab == 0 : ConnectView {
+                    disconnect-label: root.disconnect-label;
+                    disconnect-hint: root.disconnect-hint;
                     network-busy: root.network-busy || root.ipv6-busy || root.self-service-busy || root.saving;
                     masked-username: root.saved-account;
                     use-saved <=> root.use-saved;

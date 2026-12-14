@@ -8,6 +8,8 @@ export component ConnectView inherits VerticalLayout {
     in property <string> connection-state;
     in property <string> status-detail;
     in property <bool> online;
+    in property <string> disconnect-label: "断开连接";
+    in property <string> disconnect-hint;
     in property <bool> session-active;
     in property <bool> network-busy;
     in property <int> connection-phase;
@@ -233,13 +235,29 @@ export component ConnectView inherits VerticalLayout {
                     enabled: root.connection-phase == 2;
                     clicked => { root.open-portal-requested(); }
                 }
-                ActionButton {
+                disconnect-button := ActionButton {
                     horizontal-stretch: 1;
                     height: 40px;
                     kind: root.online ? "danger" : "secondary";
-                    text: root.connection-phase == 4 ? "正在断开…" : root.online ? "断开连接" : "取消连接";
+                    text: root.connection-phase == 4 ? "正在断开…" : root.online ? root.disconnect-label : "取消连接";
+                    accessible-label: root.online && self.enabled ? "断开连接" : self.text;
                     enabled: root.connection-phase != 4;
                     clicked => { root.disconnect-requested(); }
+                    if root.online && disconnect-button.enabled && disconnect-button.hovered && root.disconnect-hint != "" : Rectangle {
+                        width: hint.preferred-width + 16px;
+                        height: 26px;
+                        x: (parent.width - self.width) / 2;
+                        y: -self.height - 4px;
+                        background: Theme.heading-text;
+                        border-radius: 6px;
+                        hint := Text {
+                            text: root.disconnect-hint;
+                            color: Theme.surface-subtle;
+                            font-size: 12px;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
         }
