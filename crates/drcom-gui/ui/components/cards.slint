@@ -6,7 +6,18 @@ export component Card inherits Rectangle {
     background: Theme.surface-background;
     border-color: Theme.surface-border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 14px;
+    drop-shadow-color: Theme.card-shadow;
+    drop-shadow-offset-y: 2px;
+    drop-shadow-blur: 6px;
+}
+
+export component SubPanel inherits Rectangle {
+    vertical-stretch: 0;
+    background: Theme.surface-subtle;
+    border-color: Theme.sub-panel-border;
+    border-width: 1px;
+    border-radius: 11px;
 }
 
 export component SectionHeader inherits HorizontalLayout {
@@ -50,7 +61,7 @@ export component KeyValueRow inherits HorizontalLayout {
     Text {
         horizontal-stretch: 1;
         text: root.value;
-        color: Theme.body-text;
+        color: Theme.heading-text;
         font-size: root.value-font-size;
         // A complete IPv6 address or error code can be wider than the column.
         min-width: 0px;
@@ -74,29 +85,47 @@ export component FailureBanner inherits Rectangle {
     background: Theme.danger-soft;
     border-color: Theme.danger-border;
     border-width: 1px;
-    border-radius: 12px;
+    border-radius: 13px;
 
     VerticalLayout {
-        padding-top: 8px;
-        padding-bottom: 8px;
-        padding-left: 10px;
-        padding-right: 10px;
-        spacing: 4px;
+        padding-top: 9px;
+        padding-bottom: 9px;
+        padding-left: 11px;
+        padding-right: 11px;
+        spacing: 5px;
 
         HorizontalLayout {
             spacing: 6px;
 
+            Rectangle {
+                width: 15px;
+                background: transparent;
+                Path {
+                    width: 15px;
+                    height: 15px;
+                    y: (parent.height - self.height) / 2;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: Theme.danger-text;
+                    stroke-width: 2px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M12 3 L21.5 20 H2.5 Z M12 9.5 V14 M12 16.8 V17";
+                }
+            }
+
             Text {
                 text: "上次失败";
                 color: Theme.danger-text;
-                font-size: 14px;
+                font-size: 13.5px;
                 font-weight: 700;
                 vertical-alignment: center;
             }
 
             if root.source != "" && root.source != "--" : Rectangle {
-                height: 18px;
-                border-radius: 9px;
+                height: 19px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 9.5px;
                 background: Theme.surface-background;
                 border-width: 1px;
                 border-color: Theme.danger-border;
@@ -147,14 +176,14 @@ export component FailureBanner inherits Rectangle {
         Text {
             text: root.message;
             color: Theme.body-text;
-            font-size: 13px;
+            font-size: 12.5px;
             min-width: 0px;
             wrap: char-wrap;
         }
 
         if root.details-expanded : VerticalLayout {
-            padding-top: 3px;
-            spacing: 3px;
+            padding-top: 4px;
+            spacing: 4px;
 
             Rectangle {
                 height: 1px;
@@ -195,14 +224,16 @@ export component BalancePill inherits Rectangle {
             Theme.danger-border
         } else if root.balance-status == 2 || root.balance-status == 3 {
             Theme.warning-border
+        } else if root.balance-status == 1 {
+            Theme.online-border
         } else {
             Theme.surface-border
         }
     };
 
     HorizontalLayout {
-        padding-left: 8px;
-        padding-right: 8px;
+        padding-left: 9px;
+        padding-right: 9px;
 
         Text {
             text: root.balance-display;
@@ -231,21 +262,31 @@ export component MacMismatchBanner inherits Rectangle {
     background: Theme.warning-soft;
     border-color: Theme.warning-border;
     border-width: 1px;
-    border-radius: 10px;
+    border-radius: 11px;
 
     HorizontalLayout {
-        padding-top: 6px;
-        padding-bottom: 6px;
-        padding-left: 9px;
-        padding-right: 9px;
-        spacing: 6px;
+        padding-top: 7px;
+        padding-bottom: 7px;
+        padding-left: 10px;
+        padding-right: 10px;
+        spacing: 7px;
 
-        Text {
-            text: "!";
-            color: Theme.warning-text;
-            font-size: 12px;
-            font-weight: 700;
-            vertical-alignment: top;
+        Rectangle {
+            width: 14px;
+            background: transparent;
+
+            Path {
+                width: 14px;
+                height: 14px;
+                y: 1px;
+                viewbox-width: 24;
+                viewbox-height: 24;
+                stroke: Theme.warning-text;
+                stroke-width: 2px;
+                stroke-line-cap: round;
+                stroke-line-join: round;
+                commands: "M12 3 L21.5 20 H2.5 Z M12 9.5 V14 M12 16.8 V17";
+            }
         }
 
         Text {

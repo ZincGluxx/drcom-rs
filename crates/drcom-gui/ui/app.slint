@@ -501,10 +501,14 @@ export component AppWindow inherits Window {
             }
         }
 
-        if root.recovery-pending && root.active-tab != 1 && !root.network-editor-visible : ActionButton {
-            text: "上次网络操作未完成 · 前往网络诊断";
-            kind: "danger";
-            clicked => { root.active-tab = 1; }
+        if root.recovery-pending && root.active-tab != 1 && !root.network-editor-visible : HorizontalLayout {
+            padding-left: 16px;
+            padding-right: 16px;
+            ActionButton {
+                text: "上次网络操作未完成 · 前往网络诊断";
+                kind: "danger";
+                clicked => { root.active-tab = 1; }
+            }
         }
 
         // Reserve space while feedback is visible so it never covers a control.
@@ -514,10 +518,31 @@ export component AppWindow inherits Window {
             padding-bottom: 10px;
             Rectangle {
                 background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent-border;
                 border-radius: 10px;
                 HorizontalLayout {
-                    padding: 8px;
-                    spacing: 6px;
+                    padding-left: 10px;
+                    padding-right: 8px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 8px;
+                    Rectangle {
+                        width: 14px;
+                        background: transparent;
+                        Path {
+                            width: 14px;
+                            height: 14px;
+                            y: (parent.height - self.height) / 2;
+                            viewbox-width: 24;
+                            viewbox-height: 24;
+                            stroke: Theme.accent;
+                            stroke-width: 2px;
+                            stroke-line-cap: round;
+                            stroke-line-join: round;
+                            commands: "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 11 V16 M12 7.8 V8";
+                        }
+                    }
                     Text {
                         horizontal-stretch: 1;
                         text: root.notice;
@@ -533,6 +558,8 @@ export component AppWindow inherits Window {
                         min-height: 26px;
                         text: "关闭";
                         color: Theme.accent;
+                        font-size: 12px;
+                        font-weight: 600;
                         horizontal-alignment: center;
                         vertical-alignment: center;
                         TouchArea {
@@ -547,6 +574,8 @@ export component AppWindow inherits Window {
 
     if root.import-visible && !root.arrears-dialog-visible : TaskDialog {
         title: root.preview-summary == "" ? "正在读取自助平台资料…" : "导入自助平台资料";
+        badge-text: root.preview-summary == "" ? "等待解析" : "自助平台";
+        tone: "accent";
         cancel-label: "取消导入";
         confirm-label: root.preview-summary == "" ? "" : root.preview-switch && root.import-account ? "切换并导入" : "确认导入";
         confirm-enabled: !root.saving && (root.import-account || root.import-network || root.import-balance || root.import-mac);
@@ -557,10 +586,20 @@ export component AppWindow inherits Window {
             wrap: char-wrap;
             text: root.preview-summary == "" ? "请在浏览器中登录并打开信息页，或在对话框中选择文件。随时可以取消。" : root.preview-summary;
         }
-        if root.preview-switch && root.import-account : Text {
-            text: "切换账号将清空表单里的原密码并关闭自动登录。保存新账号前，系统中的旧凭据会保留。";
-            color: Theme.warning-text;
-            wrap: char-wrap;
+        if root.preview-switch && root.import-account : Rectangle {
+            border-radius: 10px;
+            background: Theme.warning-soft;
+            border-width: 1px;
+            border-color: Theme.warning-border;
+            HorizontalLayout {
+                padding: 9px;
+                Text {
+                    text: "切换账号将清空表单里的原密码并关闭自动登录。保存新账号前，系统中的旧凭据会保留。";
+                    color: Theme.warning-text;
+                    font-size: 12px;
+                    wrap: char-wrap;
+                }
+            }
         }
         if root.preview-owner != "" : SwitchRow {
             title: root.preview-has-user ? "填入账号 " + root.preview-owner : "确认资料属于 " + root.preview-owner;
@@ -596,6 +635,8 @@ export component AppWindow inherits Window {
 
     if root.confirm-title != "" && !root.import-visible && !root.arrears-dialog-visible : TaskDialog {
         title: root.confirm-title;
+        badge-text: root.confirm-danger ? "需确认" : "提示";
+        tone: root.confirm-danger ? "danger" : "warning";
         confirm-label: root.confirm-action;
         danger: root.confirm-danger;
         cancelled => { root.cancel-action-requested(); }
@@ -605,6 +646,8 @@ export component AppWindow inherits Window {
 
     if root.show-update && !root.arrears-dialog-visible : TaskDialog {
         title: root.update-phase == 4 ? "已验证更新包" : root.update-phase == 3 ? "正在下载更新" : root.update-phase == 2 ? "发现新版本" : "软件更新";
+        badge-text: root.update-phase == 4 ? "校验通过" : root.update-phase == 3 ? "下载中" : root.update-phase == 2 ? "稳定版" : root.update-phase == 5 ? "失败" : "";
+        tone: root.update-phase == 4 ? "online" : (root.update-phase == 5 ? "danger" : "accent");
         cancel-label: root.update-phase == 3 || root.update-phase == 1 ? "取消" : root.update-phase == 4 ? "稍后安装" : "关闭";
         confirm-label: root.update-phase == 4 ? "立即安装" : root.update-phase == 2 ? "下载更新" : root.update-phase == 5 ? "重试" : "";
         confirm-enabled: root.update-phase != 2 || root.update-kinds.length < 2 || root.update-kind >= 0;
@@ -617,25 +660,64 @@ export component AppWindow inherits Window {
             else if root.update-phase == 4 { root.install-update(); }
             else { root.check-update(); }
         }
-        Text { text: root.update-status; color: root.update-phase == 5 ? Theme.danger-text : Theme.accent; wrap: char-wrap; }
+        Rectangle {
+            border-radius: 10px;
+            border-width: 1px;
+            background: root.update-phase == 4 ? Theme.online-soft : (root.update-phase == 5 ? Theme.danger-soft : Theme.accent-soft);
+            border-color: root.update-phase == 4 ? Theme.online-border : (root.update-phase == 5 ? Theme.danger-border : Theme.accent-border);
+            HorizontalLayout {
+                padding: 10px;
+                Text {
+                    text: root.update-status;
+                    font-size: 12.5px;
+                    font-weight: 600;
+                    color: root.update-phase == 4 ? Theme.online-text : (root.update-phase == 5 ? Theme.danger-text : Theme.accent);
+                    wrap: char-wrap;
+                }
+            }
+        }
         if root.update-phase == 3 : Rectangle {
-            background: Theme.control-background; height: 6px; border-radius: 3px;
-            Rectangle { width: parent.width * max(0, min(100, root.update-progress)) / 100; background: Theme.accent; border-radius: 3px; }
+            background: Theme.well-background;
+            border-width: 1px;
+            border-color: Theme.well-border;
+            height: 8px;
+            border-radius: 4px;
+            clip: true;
+            Rectangle {
+                x: 0px;
+                y: 0px;
+                height: parent.height;
+                width: parent.width * max(0, min(100, root.update-progress)) / 100;
+                background: @linear-gradient(90deg, Theme.accent-bot 0%, Theme.accent-top 100%);
+                border-radius: 4px;
+            }
         }
         if root.update-phase == 2 && root.update-kinds.length > 1 : Text {
             text: root.update-kind < 0 ? "请选择与当前安装方式一致的安装包" : "安装包类型";
             color: root.update-kind < 0 ? Theme.warning-text : Theme.muted-text;
+            font-size: 12px;
             wrap: char-wrap;
         }
         if root.update-phase == 2 && root.update-kinds.length > 1 : ComboBox {
             model: root.update-kinds;
             current-index <=> root.update-kind;
         }
-        if root.update-phase == 4 : Text {
-            text: "选择立即安装后，客户端会先正常下线。稍后安装可保持当前连接。";
-            color: Theme.warning-text; wrap: char-wrap;
+        if root.update-phase == 4 : Rectangle {
+            border-radius: 10px;
+            background: Theme.warning-soft;
+            border-width: 1px;
+            border-color: Theme.warning-border;
+            HorizontalLayout {
+                padding: 9px;
+                Text {
+                    text: "选择立即安装后，客户端会先正常下线。稍后安装可保持当前连接。";
+                    color: Theme.warning-text;
+                    font-size: 12px;
+                    wrap: char-wrap;
+                }
+            }
         }
-        Text { text: root.update-details; color: Theme.body-text; wrap: char-wrap; }
+        Text { text: root.update-details; color: Theme.body-text; font-size: 12.5px; wrap: char-wrap; }
     }
 
     if root.arrears-dialog-visible : ArrearsDialog {

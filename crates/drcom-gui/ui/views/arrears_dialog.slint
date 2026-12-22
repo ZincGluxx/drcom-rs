@@ -42,21 +42,54 @@ export component ArrearsDialog inherits FocusScope {
         height: dialog-content.preferred-height;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
+        border-radius: 16px;
+        border-color: root.failure-arrears ? Theme.danger-border : Theme.warning-border;
+        drop-shadow-color: #00000038;
+        drop-shadow-offset-y: 10px;
+        drop-shadow-blur: 24px;
 
         dialog-content := VerticalLayout {
             padding: 18px;
-            spacing: 10px;
+            spacing: 11px;
 
-            Text {
-                text: root.failure-arrears ? "欠费、停机或服务受限" : root.is-zero-reminder ? "预计余额不足" : "预计欠费";
-                color: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
-                font-size: 17px;
-                font-weight: 700;
+            HorizontalLayout {
+                spacing: 10px;
+                Rectangle {
+                    width: 34px;
+                    height: 34px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    border-width: 1px;
+                    background: root.failure-arrears ? Theme.danger-soft : Theme.warning-soft;
+                    border-color: root.failure-arrears ? Theme.danger-border : Theme.warning-border;
+                    Path {
+                        x: 8px;
+                        y: 8px;
+                        width: 18px;
+                        height: 18px;
+                        viewbox-width: 24;
+                        viewbox-height: 24;
+                        stroke: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
+                        stroke-width: 2px;
+                        stroke-line-cap: round;
+                        stroke-line-join: round;
+                        commands: "M12 3 L21.5 20 H2.5 Z M12 9.5 V14 M12 16.8 V17";
+                    }
+                }
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.failure-arrears ? "欠费、停机或服务受限" : root.is-zero-reminder ? "预计余额不足" : "预计欠费";
+                    color: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
+                    font-size: 16.5px;
+                    font-weight: 700;
+                    vertical-alignment: center;
+                    wrap: word-wrap;
+                }
             }
 
             if root.arrears-message != "" : Text {
                 text: root.arrears-message;
-                color: Theme.body-text;
+                color: Theme.heading-text;
                 font-size: 13px;
                 wrap: word-wrap;
             }
@@ -64,24 +97,27 @@ export component ArrearsDialog inherits FocusScope {
             Text {
                 text: root.failure-arrears ? "请前往自助服务平台核对账号状态。" : "金额按本地规则估算，实际费用以自助服务平台为准。";
                 color: Theme.body-text;
-                font-size: 13px;
+                font-size: 12.5px;
                 wrap: word-wrap;
             }
 
             Rectangle {
-                border-radius: 6px;
+                border-radius: 9px;
                 background: Theme.accent-soft;
+                border-width: 1px;
+                border-color: Theme.accent-border;
 
                 HorizontalLayout {
-                    padding-top: 5px;
-                    padding-bottom: 5px;
-                    padding-left: 8px;
-                    padding-right: 8px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    padding-left: 10px;
+                    padding-right: 10px;
 
                     Text {
                         text: root.arrears-pay-url;
                         color: Theme.accent;
                         font-size: 12px;
+                        font-weight: 600;
                         wrap: word-wrap;
                     }
                 }

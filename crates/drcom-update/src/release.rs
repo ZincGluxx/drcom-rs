@@ -46,7 +46,7 @@ pub(super) fn current() -> Result<Version> {
 fn fetch(source: &Source, url: &str, limit: u64, cancel: &AtomicBool) -> Result<Vec<u8>> {
     check_cancel(cancel)?;
     let mut bytes = Vec::new();
-    request(source, url, Duration::from_secs(10))?
+    request(source, url, Duration::from_secs(10), cancel)?
         .take(limit + 1)
         .read_to_end(&mut bytes)
         .map_err(io)?;

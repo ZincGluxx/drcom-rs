@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton, InputField } from "../components/controls.slint";
-import { BalancePill, Card, KeyValueRow, FailureBanner, MacMismatchBanner } from "../components/cards.slint";
+import { BalancePill, Card, SubPanel, KeyValueRow, FailureBanner, MacMismatchBanner } from "../components/cards.slint";
 
 export component ConnectView inherits VerticalLayout {
     in property <bool> compact;
@@ -58,23 +58,43 @@ export component ConnectView inherits VerticalLayout {
         && root.last-failure != "本次运行尚未发生连接问题";
 
     vertical-stretch: 0;
-    spacing: 10px;
+    spacing: root.compact ? 6px : 8px;
 
     if !root.session-active : Card {
         VerticalLayout {
-            padding: root.compact ? 12px : 16px;
-            spacing: root.compact ? 8px : 12px;
+            padding: root.compact ? 9px : 13px;
+            spacing: root.compact ? 5px : 9px;
 
             VerticalLayout {
                 spacing: 4px;
                 HorizontalLayout {
+                    spacing: 8px;
                     Text {
                         horizontal-stretch: 1;
                         text: root.use-saved ? "已保存账号" : "账号登录";
                         color: Theme.heading-text;
                         font-weight: 700;
-                        font-size: 18px;
+                        font-size: root.compact ? 16px : 17.5px;
                         vertical-alignment: center;
+                    }
+                    if root.use-saved : Rectangle {
+                        height: 20px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: Theme.online-soft;
+                        border-width: 1px;
+                        border-color: Theme.online-border;
+                        HorizontalLayout {
+                            padding-left: 8px;
+                            padding-right: 8px;
+                            Text {
+                                text: "系统安全存储";
+                                color: Theme.online-text;
+                                font-size: 10.5px;
+                                font-weight: 600;
+                                vertical-alignment: center;
+                            }
+                        }
                     }
                     if !root.use-saved && root.masked-username != "" : ActionButton {
                         width: 94px;
@@ -95,27 +115,63 @@ export component ConnectView inherits VerticalLayout {
             }
 
             if root.use-saved : VerticalLayout {
-                spacing: 6px;
-                Text { text: root.masked-username; font-size: 20px; font-weight: 600; color: Theme.heading-text; overflow: elide; }
+                spacing: 8px;
+                SubPanel {
+                    height: 46px;
+                    HorizontalLayout {
+                        padding-left: 13px;
+                        padding-right: 12px;
+                        spacing: 8px;
+                        Text {
+                            horizontal-stretch: 1;
+                            text: root.masked-username;
+                            font-size: 20px;
+                            font-weight: 700;
+                            color: Theme.heading-text;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        Rectangle {
+                            width: 16px;
+                            background: transparent;
+                            Path {
+                                width: 15px;
+                                height: 15px;
+                                y: (parent.height - self.height) / 2;
+                                viewbox-width: 24;
+                                viewbox-height: 24;
+                                stroke: Theme.muted-text;
+                                stroke-width: 1.8px;
+                                stroke-line-cap: round;
+                                stroke-line-join: round;
+                                commands: "M6 11 H18 V20 H6 Z M8 11 V8 C8 5.8 9.8 4 12 4 C14.2 4 16 5.8 16 8 V11";
+                            }
+                        }
+                    }
+                }
                 HorizontalLayout {
                     spacing: 8px;
                     ActionButton {
+                        horizontal-stretch: 1;
+                        height: 32px;
                         text: "切换账号";
-                        kind: "ghost";
+                        kind: "secondary";
                         clicked => { root.use-saved = false; root.username = ""; root.username-edited(); }
                     }
                     ActionButton {
+                        horizontal-stretch: 1;
+                        height: 32px;
                         text: "重新输入密码";
-                        kind: "ghost";
+                        kind: "secondary";
                         clicked => { root.use-saved = false; root.password = ""; }
                     }
                 }
             }
             if !root.use-saved : VerticalLayout {
-                spacing: root.compact ? 8px : 12px;
+                spacing: root.compact ? 5px : 9px;
                 InputField {
                     label: "校园网账号";
-                    field-height: root.compact ? 34px : 38px;
+                    field-height: root.compact ? 32px : 36px;
                     placeholder-text: "请输入账号";
                     text <=> root.username;
                     enabled: !root.network-busy;
@@ -124,7 +180,7 @@ export component ConnectView inherits VerticalLayout {
                 }
                 password-field := InputField {
                     label: "密码";
-                    field-height: root.compact ? 34px : 38px;
+                    field-height: root.compact ? 32px : 36px;
                     placeholder-text: "请输入密码";
                     text <=> root.password;
                     enabled: !root.network-busy;
@@ -138,23 +194,22 @@ export component ConnectView inherits VerticalLayout {
                         }
                     }
                 }
-
             }
             HorizontalLayout {
                 padding-top: 2px;
                 spacing: 10px;
                 ActionButton {
                     horizontal-stretch: 1;
-                    height: 40px;
-                    font-size: 14px;
+                    height: root.compact ? 34px : 38px;
+                    font-size: 13.5px;
                     kind: "primary";
                     text: root.network-busy ? "网络设置中…" : root.has-failure ? "重新连接" : "连接校园网";
                     enabled: !root.network-busy;
                     clicked => { root.connect-requested(root.username, root.password, root.auto-reconnect); }
                 }
                 if !root.use-saved : ActionButton {
-                    width: 94px;
-                    height: 40px;
+                    width: 90px;
+                    height: root.compact ? 34px : 38px;
                     text: "保存账号";
                     enabled: !root.network-busy;
                     clicked => {
@@ -167,93 +222,160 @@ export component ConnectView inherits VerticalLayout {
 
     if root.session-active : Card {
         VerticalLayout {
-            padding: root.compact ? 12px : 16px;
-            spacing: root.compact ? 10px : 14px;
+            padding: root.compact ? 11px : 14px;
+            spacing: root.compact ? 8px : 11px;
+
             Rectangle {
-                border-radius: 10px;
-                background: root.online ? Theme.online-soft : Theme.hero-background;
+                border-radius: 13px;
+                border-width: 1px;
+                border-color: root.online ? Theme.online-border : Theme.accent-border;
+                background: root.online
+                    ? @linear-gradient(155deg, Theme.online-hero-top 0%, Theme.online-hero-bot 100%)
+                    : Theme.hero-background;
                 HorizontalLayout {
-                    padding: 16px;
-                    spacing: 14px;
+                    padding: root.compact ? 11px : 14px;
+                    spacing: 13px;
                     Rectangle {
-                        width: 46px;
+                        width: 52px;
+                        height: 52px;
+                        y: (parent.height - self.height) / 2;
+                        // Concentric Ceramic signal rings
                         Rectangle {
-                            height: 46px;
-                            width: 46px;
-                            y: (parent.height - self.height) / 2;
-                            border-radius: 23px;
-                            background: root.online ? Theme.online-text : Theme.accent;
+                            width: 52px;
+                            height: 52px;
+                            border-radius: 26px;
+                            background: root.online ? Theme.online-ring-outer : Theme.accent-ring-outer;
+                        }
+                        Rectangle {
+                            x: 6px;
+                            y: 6px;
+                            width: 40px;
+                            height: 40px;
+                            border-radius: 20px;
+                            background: root.online ? Theme.online-ring-mid : Theme.accent-ring-mid;
+                            border-width: 1px;
+                            border-color: root.online ? Theme.online-border : Theme.accent-border;
+                        }
+                        Rectangle {
+                            x: 11px;
+                            y: 11px;
+                            width: 30px;
+                            height: 30px;
+                            border-radius: 15px;
+                            background: root.online
+                                ? @linear-gradient(165deg, Theme.online-top 0%, Theme.online-bot 100%)
+                                : @linear-gradient(165deg, Theme.accent-top 0%, Theme.accent-bot 100%);
                             Path {
-                                x: 10px;
-                                y: 10px;
-                                width: 26px;
-                                height: 26px;
+                                x: 7px;
+                                y: 7px;
+                                width: 16px;
+                                height: 16px;
                                 viewbox-width: 24;
                                 viewbox-height: 24;
-                                stroke: Theme.surface-background;
-                                stroke-width: 2.5px;
-                                commands: root.online ? "M3 12 L9 18 L21 5" : "M12 2 L12 13 L19 17";
+                                stroke: #ffffff;
+                                stroke-width: 2.6px;
+                                stroke-line-cap: round;
+                                stroke-line-join: round;
+                                commands: root.online ? "M4 12.5 L9.5 18 L20 6.5" : "M12 3 A9 9 0 1 0 12 21 A9 9 0 1 0 12 3 Z M12 7 V12 L15.5 14";
                             }
                         }
                     }
                     VerticalLayout {
                         horizontal-stretch: 1;
+                        alignment: center;
                         spacing: 2px;
                         Text {
                             text: root.online ? "在线时长" : "当前状态";
-                            font-size: 12px;
+                            font-size: 11.5px;
+                            font-weight: 600;
                             color: root.online ? Theme.online-text : Theme.accent;
                         }
                         Text {
                             text: root.online ? root.duration : root.connection-state;
-                            font-size: 23px;
+                            font-size: 22px;
                             font-weight: 700;
                             color: Theme.heading-text;
                             overflow: elide;
+                        }
+                        if root.status-detail != "" : Text {
+                            text: root.status-detail;
+                            font-size: 11.5px;
+                            color: Theme.body-text;
+                            min-width: 0px;
+                            wrap: char-wrap;
                         }
                     }
                 }
             }
 
-            if root.status-detail != "" : Text {
-                text: root.status-detail;
-                color: Theme.body-text;
-                wrap: char-wrap;
+            SubPanel {
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 6px;
+
+                    if root.session-username != "" : KeyValueRow { label: "账号"; value: root.session-username; }
+                    if root.session-username != "" : Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "网卡"; value: root.adapter-name; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
+                }
             }
-            Rectangle { height: 1px; background: Theme.divider; }
-            if root.session-username != "" : KeyValueRow { label: "账号"; value: root.session-username; }
-            KeyValueRow { label: "网卡"; value: root.adapter-name; }
-            KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
-            Text { text: root.connection-summary; color: Theme.body-text; font-size: 12px; wrap: char-wrap; }
-            Text { text: root.checked-at; color: Theme.muted-text; font-size: 12px; }
+
+            HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    horizontal-stretch: 1;
+                    text: root.connection-summary;
+                    color: Theme.body-text;
+                    font-size: 11.5px;
+                    min-width: 0px;
+                    wrap: char-wrap;
+                    vertical-alignment: center;
+                }
+                if root.checked-at != "" : Text {
+                    text: root.checked-at;
+                    color: Theme.muted-text;
+                    font-size: 11px;
+                    vertical-alignment: center;
+                }
+            }
+
             HorizontalLayout {
                 spacing: 10px;
                 if root.online && root.session-username != "" : ActionButton {
                     horizontal-stretch: 1;
-                    height: 40px;
+                    height: 38px;
                     text: "校园网之窗";
                     enabled: root.connection-phase == 2;
                     clicked => { root.open-portal-requested(); }
                 }
                 disconnect-button := ActionButton {
                     horizontal-stretch: 1;
-                    height: 40px;
+                    height: 38px;
                     kind: root.online ? "danger" : "secondary";
+                    // Preserve v1.6.1 window-scoped disconnect Easter egg verbatim.
                     text: root.connection-phase == 4 ? "正在断开…" : root.online ? root.disconnect-label : "取消连接";
                     accessible-label: root.online && self.enabled ? "断开连接" : self.text;
                     enabled: root.connection-phase != 4;
                     clicked => { root.disconnect-requested(); }
                     if root.online && disconnect-button.enabled && disconnect-button.hovered && root.disconnect-hint != "" : Rectangle {
-                        width: hint.preferred-width + 16px;
+                        width: hint.preferred-width + 20px;
                         height: 26px;
                         x: (parent.width - self.width) / 2;
-                        y: -self.height - 4px;
+                        y: -self.height - 6px;
                         background: Theme.heading-text;
-                        border-radius: 6px;
+                        border-radius: 7px;
+                        drop-shadow-color: Theme.card-shadow;
+                        drop-shadow-offset-y: 3px;
+                        drop-shadow-blur: 8px;
                         hint := Text {
                             text: root.disconnect-hint;
-                            color: Theme.surface-subtle;
-                            font-size: 12px;
+                            color: Theme.surface-background;
+                            font-size: 11.5px;
+                            font-weight: 500;
                             horizontal-alignment: center;
                             vertical-alignment: center;
                         }
@@ -282,48 +404,52 @@ export component ConnectView inherits VerticalLayout {
 
     if !root.session-active : Card {
         HorizontalLayout {
-            padding: root.compact ? 8px : 12px;
+            padding: root.compact ? 6px : 9px;
             spacing: 10px;
             Rectangle {
-                width: 38px;
-                Rectangle {
-                    width: 38px;
-                    height: 38px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 10px;
-                    background: root.adapter-available ? Theme.accent-soft : Theme.warning-soft;
-                    Path {
-                        x: 8px;
-                        y: 8px;
-                        width: 22px;
-                        height: 22px;
-                        viewbox-width: 24;
-                        viewbox-height: 24;
-                        stroke: root.adapter-available ? Theme.accent : Theme.warning-text;
-                        stroke-width: 1.6px;
-                        commands: "M3 4 H21 V16 H3 Z M12 16 V20 M7 20 H17 M7 12 H9 M11 12 H13";
-                    }
+                width: 36px;
+                height: 36px;
+                y: (parent.height - self.height) / 2;
+                border-radius: 10px;
+                background: root.adapter-available ? Theme.accent-soft : Theme.warning-soft;
+                border-width: 1px;
+                border-color: root.adapter-available ? Theme.accent-border : Theme.warning-border;
+                Path {
+                    x: 8px;
+                    y: 8px;
+                    width: 20px;
+                    height: 20px;
+                    viewbox-width: 24;
+                    viewbox-height: 24;
+                    stroke: root.adapter-available ? Theme.accent : Theme.warning-text;
+                    stroke-width: 1.7px;
+                    stroke-line-cap: round;
+                    stroke-line-join: round;
+                    commands: "M3 4 H21 V16 H3 Z M12 16 V20 M7 20 H17 M7 12 H9 M11 12 H13";
                 }
             }
             VerticalLayout {
                 horizontal-stretch: 1;
+                alignment: center;
                 spacing: 2px;
                 Text {
                     text: root.adapter-name;
                     color: Theme.heading-text;
+                    font-size: 12.5px;
                     font-weight: 600;
                     overflow: elide;
                 }
                 Text {
                     text: root.adapter-available ? "IPv4   " + root.ipv4-address : "接入校园网后刷新";
                     color: root.adapter-available ? Theme.muted-text : Theme.warning-text;
-                    font-size: 12px;
+                    font-size: 11.5px;
                     overflow: elide;
                 }
             }
             ActionButton {
                 width: 54px;
-                height: 38px;
+                height: 32px;
+                y: (parent.height - self.height) / 2;
                 kind: "ghost";
                 text: "刷新";
                 enabled: !root.network-busy;
@@ -333,8 +459,8 @@ export component ConnectView inherits VerticalLayout {
     }
 
     if root.balance-available : HorizontalLayout {
-        padding-left: 4px;
-        padding-right: 4px;
+        padding-left: 2px;
+        padding-right: 2px;
         spacing: 8px;
         BalancePill {
             balance-display: root.balance-display;
@@ -344,26 +470,39 @@ export component ConnectView inherits VerticalLayout {
             horizontal-stretch: 1;
             text: root.balance-note;
             color: Theme.muted-text;
-            font-size: 12px;
+            font-size: 11.5px;
             vertical-alignment: center;
             wrap: word-wrap;
         }
     }
 
-    HorizontalLayout {
-        spacing: 8px;
-        Text {
-            horizontal-stretch: 1; vertical-alignment: center; color: Theme.muted-text;
-            text: root.balance-source == "server" ? "认证服务器提示" :
-                  root.balance-source == "portal" ? "自助平台同步记录" :
-                  root.balance-available ? "余额按本地规则估算" :
-                  root.balance-note != "" ? root.balance-note : "尚未同步余额";
-            wrap: char-wrap; font-size: 12px;
-        }
-        ActionButton {
-            width: 94px; height: 30px; text: "同步余额"; kind: "ghost";
-            enabled: !root.network-busy;
-            clicked => { root.sync-balance(); }
+    Card {
+        HorizontalLayout {
+            padding-left: 11px;
+            padding-right: 7px;
+            padding-top: root.compact ? 2px : 4px;
+            padding-bottom: root.compact ? 2px : 4px;
+            spacing: 8px;
+            Text {
+                horizontal-stretch: 1;
+                vertical-alignment: center;
+                color: Theme.muted-text;
+                text: root.balance-source == "server" ? "认证服务器提示" :
+                      root.balance-source == "portal" ? "自助平台同步记录" :
+                      root.balance-available ? "余额按本地规则估算" :
+                      root.balance-note != "" ? root.balance-note : "尚未同步余额";
+                wrap: char-wrap;
+                font-size: 11.5px;
+            }
+            ActionButton {
+                width: 82px;
+                height: 28px;
+                text: "同步余额";
+                kind: "ghost";
+                font-size: 12px;
+                enabled: !root.network-busy;
+                clicked => { root.sync-balance(); }
+            }
         }
     }
 
@@ -373,7 +512,7 @@ export component ConnectView inherits VerticalLayout {
             ? "保存账号会将密码保存在系统安全存储中" : root.config-status;
         horizontal-alignment: center;
         color: Theme.muted-text;
-        font-size: 12px;
+        font-size: 11.5px;
         wrap: char-wrap;
     }
 }

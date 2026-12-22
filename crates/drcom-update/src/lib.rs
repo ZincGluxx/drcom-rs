@@ -287,7 +287,7 @@ impl UpdateClient {
             candidate.package.tag, candidate.filename
         );
         self.fallback(cancel, |source| {
-            let response = request(source, &url, Duration::from_secs(30))?;
+            let response = request(source, &url, Duration::from_secs(30), cancel)?;
             if response
                 .content_length()
                 .is_some_and(|n| n != candidate.size)

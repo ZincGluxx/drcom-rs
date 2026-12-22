@@ -1,6 +1,6 @@
 import { Palette } from "std-widgets.slint";
 
-// Semantic design tokens derived from the platform colour scheme.
+// Ceramic Native semantic design tokens derived from the platform colour scheme.
 // Custom controls bind directly to `Theme` instead of `std-widgets.slint`
 // native chrome so dark mode stays consistently dark across all platforms.
 export global Theme {
@@ -10,43 +10,70 @@ export global Theme {
         || (scheme-override != 1 && Palette.color-scheme == ColorScheme.dark);
 
     // Window & surface hierarchy
-    out property <color> window-background: dark ? #12151c : #f4f7fc;
-    out property <color> surface-background: dark ? #1a1e28 : #ffffff;
-    out property <color> surface-subtle: dark ? #212633 : #f7f9fc;
-    out property <color> surface-border: dark ? #2c3344 : #dfe6f1;
-    out property <color> hero-background: dark ? #192438 : #edf4ff;
-    out property <color> divider: dark ? #282f3f : #e8edf4;
+    out property <color> window-background: dark ? #13151a : #f6f5f2;
+    out property <color> surface-background: dark ? #1b1e26 : #ffffff;
+    out property <color> surface-subtle: dark ? #14171d : #f7f6f3;
+    out property <color> surface-border: dark ? #2a303d : #e4e0d8;
+    out property <color> hero-background: dark ? #1a2640 : #eef3fe;
+    out property <color> divider: dark ? #252a36 : #e8e4dc;
 
     // Typography
-    out property <color> heading-text: dark ? #f1f4f9 : #142036;
-    out property <color> body-text: dark ? #c9d1df : #333d4b;
-    out property <color> muted-text: dark ? #94a0b4 : #53627a;
+    out property <color> heading-text: dark ? #f3f5f9 : #181a20;
+    out property <color> body-text: dark ? #c6ccd8 : #3f4552;
+    out property <color> muted-text: dark ? #9098a8 : #626875;
 
     // Accent & primary action
-    out property <color> accent: dark ? #6ea8fe : #1959cb;
-    out property <color> accent-primary-bg: dark ? #2563eb : #1959cb;
-    out property <color> accent-hover: dark ? #205adc : #174fb5;
-    out property <color> accent-pressed: dark ? #1d4ed8 : #124096;
-    out property <color> accent-soft: dark ? #1d2d4a : #e8f0fe;
+    out property <color> accent: dark ? #7ba4ff : #2557d6;
+    out property <color> accent-primary-bg: dark ? #2557d6 : #2557d6;
+    out property <color> accent-hover: dark ? #2e63e8 : #1e4bc2;
+    out property <color> accent-pressed: dark ? #1e4bc2 : #193fa3;
+    out property <color> accent-soft: dark ? #1b2742 : #ebf0fc;
     out property <color> primary-button-text: #ffffff;
 
     // Semantic statuses
-    out property <color> online-text: dark ? #5ee29b : #157347;
-    out property <color> online-soft: dark ? #143025 : #e7f7ef;
-    out property <color> warning-text: dark ? #fbbf24 : #9a5800;
-    out property <color> warning-soft: dark ? #2d2412 : #fff4db;
-    out property <color> warning-border: dark ? #5c4618 : #f0cf85;
-    out property <color> danger-text: dark ? #f87171 : #c62828;
-    out property <color> danger-soft: dark ? #2f1b20 : #fdecec;
-    out property <color> danger-hover: dark ? #421f27 : #ffe1e1;
-    out property <color> danger-border: dark ? #5c2b33 : #f6c9c9;
+    out property <color> online-text: dark ? #5ce4aa : #0a7549;
+    out property <color> online-soft: dark ? #132d23 : #e6f6ee;
+    out property <color> warning-text: dark ? #fbbf24 : #8f5100;
+    out property <color> warning-soft: dark ? #2e2414 : #fff6e3;
+    out property <color> warning-border: dark ? #5c441b : #eed096;
+    out property <color> danger-text: dark ? #fa8585 : #bd2b33;
+    out property <color> danger-soft: dark ? #2d191d : #fdf0f0;
+    out property <color> danger-hover: dark ? #3a2026 : #fbe4e4;
+    out property <color> danger-border: dark ? #592a32 : #f0c9cc;
 
     // Inputs & interactive controls
-    out property <color> input-background: dark ? #141821 : #f9fafc;
-    out property <color> input-border: dark ? #343d52 : #d5dce6;
-    out property <color> control-background: dark ? #242a38 : #eef2f7;
-    out property <color> control-hover: dark ? #2e3647 : #e3e9f2;
-    out property <color> control-pressed: dark ? #384256 : #d7dfec;
-    out property <color> switch-track-off: dark ? #3a4358 : #cbd3df;
-    out property <color> switch-knob: dark ? #f1f4f9 : #ffffff;
+    out property <color> input-background: dark ? #14171e : #f7f6f2;
+    out property <color> input-border: dark ? #2e3442 : #ddd8cf;
+    out property <color> control-background: dark ? #232833 : #eae7e0;
+    out property <color> control-hover: dark ? #2c3240 : #e2ded5;
+    out property <color> control-pressed: dark ? #353c4d : #d8d3c9;
+    out property <color> switch-track-off: dark ? #343b4a : #d4d0c7;
+    out property <color> switch-knob: dark ? #f3f5f9 : #ffffff;
+
+    // Ceramic Native extended tokens
+    out property <color> well-background: dark ? #0d0f13 : #eae7e0;
+    out property <color> well-border: dark ? #232834 : #dfdbd2;
+    out property <color> sub-panel-border: dark ? #252a36 : #e8e4dc;
+    out property <color> secondary-bg: dark ? #232833 : #ffffff;
+    out property <color> secondary-hover: dark ? #2b3140 : #f7f6f2;
+    out property <color> secondary-pressed: dark ? #333a4b : #eeebe4;
+    out property <color> secondary-border: dark ? #343b4a : #d9d5cc;
+    out property <color> accent-top: dark ? #3b70eb : #2e63e8;
+    out property <color> accent-bot: dark ? #2557d6 : #1f4ec4;
+    out property <color> accent-border: dark ? #2e4270 : #c8d6f7;
+    out property <color> online-dot: dark ? #19b878 : #0f9d63;
+    out property <color> online-top: dark ? #22c885 : #14b171;
+    out property <color> online-bot: dark ? #119961 : #0c8a56;
+    out property <color> online-border: dark ? #224a3a : #bde6d1;
+    out property <color> online-hero-top: dark ? #152b22 : #f1fbf6;
+    out property <color> online-hero-bot: dark ? #11221b : #e5f5ed;
+    out property <color> online-ring-outer: dark ? #19b8781f : #0f9d6318;
+    out property <color> online-ring-mid: dark ? #19b87833 : #0f9d6328;
+    out property <color> accent-ring-outer: dark ? #5c8eff1f : #2557d616;
+    out property <color> accent-ring-mid: dark ? #5c8eff33 : #2557d628;
+    out property <color> card-shadow: dark ? #00000048 : #1c1a160e;
+    out property <color> card-shadow-soft: dark ? #0000002e : #1c1a1609;
+    out property <color> accent-shadow: dark ? #122b6b5c : #2557d62c;
+    out property <color> tab-active-bg: dark ? #262b36 : #ffffff;
+    out property <color> tab-active-border: dark ? #343b4a : #dedad2;
 }

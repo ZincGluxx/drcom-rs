@@ -440,7 +440,12 @@ impl Updater {
                     s.candidate = None;
                     s.message = e;
                     s.dialog = !automatic && !cache;
-                    s.details = "未通过校验的文件不会启动。可稍后重试。".into();
+                    s.details = if check {
+                        "检查更新未完成。请确认可以访问 GitHub，再点击「重试」。"
+                    } else {
+                        "未通过校验的文件不会启动。可稍后重试。"
+                    }
+                    .into();
                 }
             }
         }

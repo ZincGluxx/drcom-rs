@@ -7,10 +7,19 @@ const PAYLOAD: &[u8] = b"synthetic package";
 
 // Serve one response per expected URL. An unexpected request fails the client.
 fn fixture(responses: Vec<(String, Vec<u8>)>) -> String {
+    fixture_with_status(
+        responses
+            .into_iter()
+            .map(|(path, body)| (path, 200, body))
+            .collect(),
+    )
+}
+
+fn fixture_with_status(responses: Vec<(String, u16, Vec<u8>)>) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
     let address = listener.local_addr().unwrap();
     thread::spawn(move || {
-        for (path, body) in responses {
+        for (path, status, body) in responses {
             let (mut stream, _) = listener.accept().unwrap();
             use std::io::{BufRead, BufReader};
             let mut reader = BufReader::new(&stream);
@@ -24,7 +33,7 @@ fn fixture(responses: Vec<(String, Vec<u8>)>) -> String {
                 }
             }
             let head = format!(
-                "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
+                "HTTP/1.1 {status} Test\r\nConnection: close\r\nContent-Length: {}\r\n\r\n",
                 body.len()
             );
             stream.write_all(head.as_bytes()).unwrap();
@@ -71,6 +80,38 @@ fn client() -> (TempDir, UpdateClient) {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().to_owned();
     (dir, UpdateClient::new(path, Settings::default()).unwrap())
+}
+
+#[test]
+fn retries_gateway_failure_but_not_access_denial() {
+    let (_dir, mut c) = client();
+    let filename = InstallKind::Cli.filename(TARGET, "9.8.7").unwrap();
+    let cancel = AtomicBool::new(false);
+    c.endpoints = vec![fixture_with_status(vec![
+        (api(), 503, vec![]),
+        (api(), 200, release("9.8.7", &filename)),
+    ])];
+    let candidate = c.check(InstallKind::Cli, &cancel).unwrap().unwrap();
+    c.endpoints = vec![fixture_with_status(vec![
+        (asset(), 502, vec![]),
+        (asset(), 200, PAYLOAD.to_vec()),
+    ])];
+    c.download(&candidate, &cancel, |_, _, _| {}).unwrap();
+    c.endpoints = vec![fixture_with_status(vec![(api(), 403, vec![])])];
+    assert_eq!(c.check(InstallKind::Cli, &cancel).unwrap_err(), "HTTP 403");
+}
+
+#[test]
+fn gateway_retries_stop_after_five_attempts() {
+    let (_dir, mut c) = client();
+    let mut responses = vec![(api(), 503, vec![]); 4];
+    responses.push((api(), 504, vec![]));
+    c.endpoints = vec![fixture_with_status(responses)];
+    assert_eq!(
+        c.check(InstallKind::Cli, &AtomicBool::new(false))
+            .unwrap_err(),
+        "HTTP 504"
+    );
 }
 
 #[test]

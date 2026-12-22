@@ -49,25 +49,36 @@ export component SettingsView inherits VerticalLayout {
 
     Card {
         VerticalLayout {
-            padding-top: root.compact ? 4px : 8px;
-            padding-bottom: root.compact ? 4px : 8px;
+            padding-top: root.compact ? 6px : 10px;
+            padding-bottom: root.compact ? 6px : 10px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 0px;
+            spacing: 1px;
 
             SectionHeader {
-                height: root.compact ? 20px : 24px;
+                height: root.compact ? 22px : 26px;
                 title: "登录与启动";
-                Text {
-                    text: root.saved-account == "" ? "设置自动保存" : root.saved-account;
-                    color: Theme.muted-text;
-                    font-size: 12px;
-                    vertical-alignment: center;
+                Rectangle {
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    background: Theme.control-background;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: root.saved-account == "" ? "设置自动保存" : root.saved-account;
+                            color: Theme.muted-text;
+                            font-size: 11px;
+                            font-weight: 500;
+                            vertical-alignment: center;
+                        }
+                    }
                 }
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: "自动登录";
                 checked <=> root.auto-login;
                 toggled(value) => { root.save-preferences(); }
@@ -75,7 +86,7 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: "自动重连";
                 checked <=> root.auto-reconnect;
                 toggled(value) => { root.save-preferences(); }
@@ -83,7 +94,7 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: "开机启动";
                 checked <=> root.start-with-windows;
                 toggled(value) => { root.save-preferences(); }
@@ -91,12 +102,13 @@ export component SettingsView inherits VerticalLayout {
             }
 
             HorizontalLayout {
-                height: root.compact ? 16px : 20px;
+                height: root.compact ? 18px : 22px;
                 spacing: 8px;
                 Text {
                     text: "应用行为";
                     color: Theme.muted-text;
-                    font-size: 12px;
+                    font-size: 11px;
+                    font-weight: 600;
                     vertical-alignment: center;
                 }
                 Rectangle {
@@ -111,7 +123,7 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: root.tray-available ? "关闭窗口时收起到托盘" : "关闭窗口后在后台运行";
                 checked <=> root.minimize-to-tray;
                 enabled: !root.saving;
@@ -121,7 +133,7 @@ export component SettingsView inherits VerticalLayout {
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: "登录后打开校园网之窗";
                 checked <=> root.open-portal-on-login;
                 enabled: !root.saving;
@@ -134,33 +146,35 @@ export component SettingsView inherits VerticalLayout {
 
     Card {
         VerticalLayout {
-            padding-top: root.compact ? 4px : 8px;
-            padding-bottom: root.compact ? 4px : 8px;
+            padding-top: root.compact ? 6px : 10px;
+            padding-bottom: root.compact ? 6px : 10px;
             padding-left: 14px;
             padding-right: 14px;
-            spacing: 2px;
+            spacing: 4px;
 
             SectionHeader {
                 title: "网络";
                 ActionButton {
-                    width: 80px;
-                    height: 30px;
+                    width: 76px;
+                    height: 28px;
                     kind: "ghost";
+                    font-size: 12px;
                     text: "编辑 IPv4";
                     enabled: !root.session-active && !root.ipv6-busy;
                     clicked => { root.network-settings-requested(); }
                 }
                 ActionButton {
-                    width: 74px;
-                    height: 30px;
+                    width: 70px;
+                    height: 28px;
                     kind: "ghost";
+                    font-size: 12px;
                     text: "系统网络";
                     clicked => { root.system-network-requested(); }
                 }
             }
 
             SwitchRow {
-                row-height: root.compact ? 28px : 34px;
+                row-height: root.compact ? 28px : 33px;
                 title: root.ipv6-busy ? "正在应用 IPv6 设置，等待授权…" : "禁用 IPv6（立即生效）";
                 checked <=> root.disable-ipv6;
                 enabled: !root.session-active && !root.ipv6-busy;
@@ -170,59 +184,73 @@ export component SettingsView inherits VerticalLayout {
     }
 
     VerticalLayout {
-        spacing: root.compact ? 2px : 6px;
-        HorizontalLayout {
-            spacing: 6px;
-            // Keep Cancel in the original spot so a double click cannot confirm.
-            clear := ActionButton {
-                enabled: !root.saving;
-                width: 76px;
-                height: 36px;
-                kind: "ghost";
-                ghost-text-color: root.confirm-clear ? Theme.accent : Theme.muted-text;
-                text: root.confirm-clear ? "取消" : "清除密码";
-                clicked => {
-                    root.confirm-clear = !root.confirm-clear;
-                    clear.focus();
+        spacing: root.compact ? 4px : 6px;
+        Rectangle {
+            border-radius: 11px;
+            border-width: root.confirm-clear ? 1px : 0px;
+            border-color: Theme.danger-border;
+            background: root.confirm-clear ? Theme.danger-soft : transparent;
+            HorizontalLayout {
+                padding-left: root.confirm-clear ? 6px : 0px;
+                padding-right: root.confirm-clear ? 6px : 0px;
+                padding-top: root.confirm-clear ? 5px : 0px;
+                padding-bottom: root.confirm-clear ? 5px : 0px;
+                spacing: 6px;
+                // Keep Cancel in the original spot so a double click cannot confirm.
+                clear := ActionButton {
+                    enabled: !root.saving;
+                    width: 76px;
+                    height: 34px;
+                    kind: root.confirm-clear ? "secondary" : "ghost";
+                    ghost-text-color: Theme.muted-text;
+                    font-size: 12.5px;
+                    text: root.confirm-clear ? "取消" : "清除密码";
+                    clicked => {
+                        root.confirm-clear = !root.confirm-clear;
+                        clear.focus();
+                    }
                 }
-            }
 
-            if root.confirm-clear : Text {
-                horizontal-stretch: 1;
-                text: "清除密码并关闭自动登录？";
-                color: Theme.body-text;
-                font-size: 12px;
-                wrap: word-wrap;
-                vertical-alignment: center;
-            }
-            if root.confirm-clear : ActionButton {
-                width: 84px;
-                height: 36px;
-                kind: "danger";
-                text: "确认清除";
-                enabled: !root.saving;
-                clicked => {
-                    root.confirm-clear = false;
-                    clear.focus();
-                    root.clear-password-requested();
+                if root.confirm-clear : Text {
+                    horizontal-stretch: 1;
+                    text: "清除密码并关闭自动登录？";
+                    color: Theme.danger-text;
+                    font-size: 12px;
+                    font-weight: 500;
+                    wrap: word-wrap;
+                    vertical-alignment: center;
                 }
-            }
+                if root.confirm-clear : ActionButton {
+                    width: 82px;
+                    height: 34px;
+                    kind: "danger";
+                    font-size: 12.5px;
+                    text: "确认清除";
+                    enabled: !root.saving;
+                    clicked => {
+                        root.confirm-clear = false;
+                        clear.focus();
+                        root.clear-password-requested();
+                    }
+                }
 
-            if !root.confirm-clear && !root.tray-available : ActionButton {
-                width: 76px;
-                height: 36px;
-                kind: "ghost";
-                ghost-text-color: Theme.muted-text;
-                text: "退出程序";
-                clicked => { root.quit-requested(); }
-            }
-            if !root.confirm-clear : Text {
-                horizontal-stretch: 1;
-                text: "偏好自动保存";
-                horizontal-alignment: right;
-                vertical-alignment: center;
-                color: Theme.muted-text;
-                font-size: 12px;
+                if !root.confirm-clear && !root.tray-available : ActionButton {
+                    width: 76px;
+                    height: 34px;
+                    kind: "ghost";
+                    ghost-text-color: Theme.danger-text;
+                    font-size: 12.5px;
+                    text: "退出程序";
+                    clicked => { root.quit-requested(); }
+                }
+                if !root.confirm-clear : Text {
+                    horizontal-stretch: 1;
+                    text: "偏好自动保存";
+                    horizontal-alignment: right;
+                    vertical-alignment: center;
+                    color: Theme.muted-text;
+                    font-size: 11.5px;
+                }
             }
         }
 
@@ -234,14 +262,14 @@ export component SettingsView inherits VerticalLayout {
                 horizontal-stretch: 1;
                 text: root.config-status;
                 color: Theme.muted-text;
-                font-size: 12px;
+                font-size: 11.5px;
                 min-width: 0px;
                 wrap: char-wrap;
             }
             Text {
                 text: root.app-version != "" ? "v" + root.app-version : "";
                 color: Theme.muted-text;
-                font-size: 12px;
+                font-size: 11.5px;
             }
         }
     }
@@ -249,7 +277,7 @@ export component SettingsView inherits VerticalLayout {
     Card {
         VerticalLayout {
             padding: 14px;
-            spacing: 6px;
+            spacing: 7px;
             SectionHeader { title: "外观与后台"; }
             SwitchRow {
                 title: "登录成功后自动隐藏";
@@ -259,7 +287,7 @@ export component SettingsView inherits VerticalLayout {
             }
             HorizontalLayout {
                 spacing: 12px;
-                Text { text: "配色"; vertical-alignment: center; color: Theme.body-text; }
+                Text { text: "配色"; vertical-alignment: center; color: Theme.body-text; font-size: 12.5px; font-weight: 500; }
                 ComboBox {
                     horizontal-stretch: 1;
                     enabled: !root.saving;
@@ -270,7 +298,7 @@ export component SettingsView inherits VerticalLayout {
             }
             SectionHeader {
                 title: "认证网卡";
-                ActionButton { width: 80px; height: 30px; kind: "ghost"; text: "刷新列表"; clicked => {root.refresh-adapters();} }
+                ActionButton { width: 76px; height: 28px; kind: "ghost"; font-size: 12px; text: "刷新列表"; clicked => { root.refresh-adapters(); } }
             }
             ComboBox {
                 model: root.adapter-names;
@@ -284,11 +312,14 @@ export component SettingsView inherits VerticalLayout {
     Card {
         VerticalLayout {
             padding: 14px;
-            spacing: 6px;
+            spacing: 7px;
             SectionHeader {
                 title: "软件更新";
                 ActionButton {
-                    width: 100px; height: 32px; text: "立即检查";
+                    width: 92px;
+                    height: 30px;
+                    font-size: 12px;
+                    text: "立即检查";
                     enabled: root.update-phase != 1 && root.update-phase != 3;
                     clicked => { root.check-update(); }
                 }
@@ -311,20 +342,48 @@ export component SettingsView inherits VerticalLayout {
                 trailing-clicked => { root.save-update-settings(); }
                 accepted => { root.save-update-settings(); }
             }
-            Text { text: root.update-status; color: root.update-phase == 5 ? Theme.danger-text : Theme.muted-text; wrap: char-wrap; }
+            Text {
+                text: root.update-status;
+                color: root.update-phase == 5 ? Theme.danger-text : Theme.muted-text;
+                font-size: 12px;
+                wrap: char-wrap;
+            }
             if root.update-phase >= 2 : ActionButton {
+                kind: root.update-phase == 4 ? "primary" : "secondary";
                 text: root.update-phase == 3 ? "查看下载进度" : "查看更新详情";
                 clicked => { root.update-dialog-visible = true; }
             }
         }
     }
+
     Card {
         VerticalLayout {
             padding: 14px;
-            spacing: 4px;
-            SectionHeader { title: "关于"; }
-            Text { text: "DrCom 校园网助手  v" + root.app-version; color: Theme.heading-text; }
-            Text { text: root.revision; color: Theme.muted-text; font-size: 12px; }
+            spacing: 5px;
+            SectionHeader {
+                title: "关于";
+                if root.app-version != "" : Rectangle {
+                    height: 20px;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 10px;
+                    background: Theme.accent-soft;
+                    border-width: 1px;
+                    border-color: Theme.accent-border;
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        Text {
+                            text: "v" + root.app-version;
+                            color: Theme.accent;
+                            font-size: 11px;
+                            font-weight: 600;
+                            vertical-alignment: center;
+                        }
+                    }
+                }
+            }
+            Text { text: "DrCom 校园网助手  v" + root.app-version; color: Theme.heading-text; font-size: 13px; font-weight: 600; }
+            Text { text: root.revision; color: Theme.muted-text; font-size: 11.5px; }
         }
     }
 }

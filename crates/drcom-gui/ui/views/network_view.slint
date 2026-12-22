@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
-import { BalancePill, Card, KeyValueRow, MacMismatchBanner, SectionHeader } from "../components/cards.slint";
+import { BalancePill, Card, SubPanel, KeyValueRow, MacMismatchBanner, SectionHeader } from "../components/cards.slint";
 
 component ProbeRow inherits HorizontalLayout {
     in property <string> label;
@@ -10,28 +10,36 @@ component ProbeRow inherits HorizontalLayout {
     private property <color> ink: root.state == 1 ? Theme.online-text
         : root.state == 2 ? Theme.warning-text
         : root.state == 3 ? Theme.danger-text : Theme.muted-text;
+    private property <color> dot: root.state == 1 ? Theme.online-dot
+        : root.state == 2 ? Theme.warning-text
+        : root.state == 3 ? Theme.danger-text : Theme.muted-text;
 
     spacing: 8px;
     Rectangle {
         width: 8px;
+        background: transparent;
         Rectangle {
             y: (parent.height - self.height) / 2;
-            height: 8px;
-            width: 8px;
-            border-radius: 4px;
-            background: root.ink;
+            height: 7px;
+            width: 7px;
+            border-radius: 3.5px;
+            background: root.dot;
         }
     }
     Text {
-        width: 60px;
+        width: 58px;
         text: root.label;
         color: Theme.body-text;
+        font-size: 12.5px;
+        font-weight: 500;
         vertical-alignment: center;
     }
     Text {
         horizontal-stretch: 1;
         text: root.result;
         color: root.ink;
+        font-size: 12.5px;
+        font-weight: 600;
         min-width: 0px;
         wrap: char-wrap;
         horizontal-alignment: right;
@@ -88,14 +96,14 @@ export component NetworkView inherits VerticalLayout {
         VerticalLayout {
             padding-left: 14px;
             padding-right: 14px;
-            padding-top: root.compact ? 8px : 10px;
-            padding-bottom: root.compact ? 8px : 10px;
-            spacing: root.compact ? 4px : 6px;
+            padding-top: root.compact ? 9px : 12px;
+            padding-bottom: root.compact ? 9px : 12px;
+            spacing: root.compact ? 6px : 8px;
 
             SectionHeader {
                 title: "网络诊断";
                 ActionButton {
-                    width: 98px;
+                    width: 96px;
                     height: 32px;
                     kind: "primary";
                     text: root.probe-busy ? "检测中…" : "一键诊断";
@@ -103,8 +111,41 @@ export component NetworkView inherits VerticalLayout {
                     clicked => { root.probe-requested(2); }
                 }
             }
-            Text { text: root.conclusion; color: Theme.heading-text; font-weight: 600; wrap: char-wrap; }
+
+            Rectangle {
+                border-radius: 10px;
+                border-width: 1px;
+                background: root.recovery-pending || root.balance-source == "server"
+                    ? Theme.danger-soft
+                    : (root.campus-state == 1 && root.ipv4-state == 1 ? Theme.online-soft : Theme.accent-soft);
+                border-color: root.recovery-pending || root.balance-source == "server"
+                    ? Theme.danger-border
+                    : (root.campus-state == 1 && root.ipv4-state == 1 ? Theme.online-border : Theme.accent-border);
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    spacing: 2px;
+                    Text {
+                        text: root.conclusion == "" ? "尚未运行网络诊断" : root.conclusion;
+                        color: root.recovery-pending || root.balance-source == "server"
+                            ? Theme.danger-text
+                            : (root.campus-state == 1 && root.ipv4-state == 1 ? Theme.online-text : Theme.accent);
+                        font-size: 13px;
+                        font-weight: 700;
+                        wrap: char-wrap;
+                    }
+                    if root.checked-at != "" : Text {
+                        text: root.checked-at;
+                        color: Theme.muted-text;
+                        font-size: 11px;
+                    }
+                }
+            }
+
             if root.recovery-pending : ActionButton {
+                kind: "danger";
                 text: "恢复修改前的配置";
                 enabled: !root.session-active && !root.self-service-busy;
                 clicked => { root.restore-requested(0); }
@@ -113,15 +154,26 @@ export component NetworkView inherits VerticalLayout {
                 text: "打开缴费平台";
                 clicked => { root.open-pay-url-requested(); }
             }
-            Text { text: root.checked-at; color: Theme.muted-text; font-size: 12px; }
-            ProbeRow { label: "校园网"; state: root.campus-state; result: root.campus-result; }
-            ProbeRow { label: "IPv4"; state: root.ipv4-state; result: root.ipv4-result; }
-            ProbeRow { label: "IPv6"; state: root.ipv6-state; result: root.ipv6-result; }
+
+            SubPanel {
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 6px;
+                    ProbeRow { label: "校园网"; state: root.campus-state; result: root.campus-result; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    ProbeRow { label: "IPv4"; state: root.ipv4-state; result: root.ipv4-result; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    ProbeRow { label: "IPv6"; state: root.ipv6-state; result: root.ipv6-result; }
+                }
+            }
 
             if root.probe-detail != "" : Text {
                 text: root.probe-detail;
                 color: Theme.muted-text;
-                font-size: 12px;
+                font-size: 11.5px;
                 min-width: 0px;
                 wrap: char-wrap;
             }
@@ -131,12 +183,14 @@ export component NetworkView inherits VerticalLayout {
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
+                    font-size: 12px;
                     text: "复制脱敏报告";
                     clicked => { root.copy-requested(); }
                 }
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 32px;
+                    font-size: 12px;
                     text: "导出完整报告";
                     clicked => { root.export-requested(); }
                 }
@@ -148,31 +202,42 @@ export component NetworkView inherits VerticalLayout {
         VerticalLayout {
             padding-left: 14px;
             padding-right: 14px;
-            padding-top: root.compact ? 8px : 10px;
-            padding-bottom: root.compact ? 8px : 10px;
-            spacing: root.compact ? 4px : 6px;
+            padding-top: root.compact ? 9px : 12px;
+            padding-bottom: root.compact ? 9px : 12px;
+            spacing: root.compact ? 6px : 8px;
 
             SectionHeader {
                 title: "当前网卡";
                 ActionButton {
                     width: 54px;
-                    height: 30px;
+                    height: 28px;
                     kind: "ghost";
+                    font-size: 12px;
                     text: "刷新";
                     enabled: !root.session-active;
                     clicked => { root.refresh-requested(); }
                 }
             }
 
-            KeyValueRow { label: "名称"; value: root.adapter-name; }
-            KeyValueRow { label: "IPv4"; value: root.ipv4-address; }
+            SubPanel {
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 5px;
+                    KeyValueRow { label: "名称"; value: root.adapter-name; value-font-size: 12.5px; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "IPv4"; value: root.ipv4-address; value-font-size: 12.5px; }
+                }
+            }
+
             HorizontalLayout {
-                padding-top: 2px;
-                padding-bottom: 2px;
                 spacing: 8px;
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 34px;
+                    font-size: 12.5px;
                     text: "编辑 IPv4";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.network-settings-requested(); }
@@ -180,6 +245,7 @@ export component NetworkView inherits VerticalLayout {
                 ActionButton {
                     horizontal-stretch: 1;
                     height: 34px;
+                    font-size: 12.5px;
                     text: root.self-service-busy ? "正在导入…" : "从自助平台导入";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.import-webview-requested(); }
@@ -191,6 +257,7 @@ export component NetworkView inherits VerticalLayout {
                     horizontal-stretch: 1;
                     height: 30px;
                     kind: "ghost";
+                    font-size: 12px;
                     text: "剪贴板导入";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.import-clipboard-requested(); }
@@ -199,22 +266,36 @@ export component NetworkView inherits VerticalLayout {
                     horizontal-stretch: 1;
                     height: 30px;
                     kind: "ghost";
+                    font-size: 12px;
                     text: "文件导入";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.import-file-requested(); }
                 }
             }
-            Rectangle { height: 1px; background: Theme.divider; }
-            KeyValueRow { label: "网关"; value: root.gateway; }
-            KeyValueRow { label: "DNS"; value: root.dns; }
-            KeyValueRow { label: "IPv6"; value: root.disable-ipv6 ? "已禁用 · " + root.ipv6 : root.ipv6; }
-            KeyValueRow { label: "MAC"; value: root.mac-address; }
+
+            SubPanel {
+                VerticalLayout {
+                    padding-left: 11px;
+                    padding-right: 11px;
+                    padding-top: 7px;
+                    padding-bottom: 7px;
+                    spacing: 5px;
+                    KeyValueRow { label: "网关"; value: root.gateway; value-font-size: 12px; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "DNS"; value: root.dns; value-font-size: 12px; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "IPv6"; value: root.disable-ipv6 ? "已禁用 · " + root.ipv6 : root.ipv6; value-font-size: 12px; }
+                    Rectangle { height: 1px; background: Theme.divider; }
+                    KeyValueRow { label: "MAC"; value: root.mac-address; value-font-size: 12px; }
+                }
+            }
+
             if root.mac-mismatch-warning != "" : MacMismatchBanner {
                 message: root.mac-mismatch-warning;
             }
 
             Rectangle { height: 1px; background: Theme.divider; }
-            KeyValueRow { label: "认证网页"; value: root.campus-page-status; }
+            KeyValueRow { label: "认证网页"; value: root.campus-page-status; value-font-size: 12px; }
             if root.balance-available : HorizontalLayout {
                 spacing: 8px;
                 BalancePill {
@@ -225,7 +306,7 @@ export component NetworkView inherits VerticalLayout {
                     horizontal-stretch: 1;
                     text: root.balance-note;
                     color: Theme.muted-text;
-                    font-size: 12px;
+                    font-size: 11.5px;
                     vertical-alignment: center;
                     wrap: word-wrap;
                 }
@@ -234,14 +315,26 @@ export component NetworkView inherits VerticalLayout {
     }
 
     Card {
+        border-color: root.recovery-pending ? Theme.warning-border : Theme.surface-border;
         VerticalLayout {
             padding: 14px;
             spacing: 8px;
             SectionHeader { title: "网络恢复"; }
-            if root.recovery-pending : Text {
-                text: "上次更改未完成，请检查网卡并恢复配置。";
-                color: Theme.warning-text;
-                wrap: char-wrap;
+            if root.recovery-pending : Rectangle {
+                border-radius: 9px;
+                background: Theme.warning-soft;
+                border-width: 1px;
+                border-color: Theme.warning-border;
+                HorizontalLayout {
+                    padding: 8px;
+                    Text {
+                        text: "上次更改未完成，请检查网卡并恢复配置。";
+                        color: Theme.warning-text;
+                        font-size: 12px;
+                        font-weight: 500;
+                        wrap: char-wrap;
+                    }
+                }
             }
             ActionButton {
                 text: "恢复修改前的配置";
@@ -249,13 +342,17 @@ export component NetworkView inherits VerticalLayout {
                 clicked => { root.restore-requested(0); }
             }
             HorizontalLayout {
-                spacing: 6px;
+                spacing: 8px;
                 ActionButton {
+                    horizontal-stretch: 1;
+                    font-size: 12px;
                     text: "自动获取 IP 和 DNS";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.restore-requested(1); }
                 }
                 ActionButton {
+                    horizontal-stretch: 1;
+                    font-size: 12px;
                     text: "恢复原始 IPv6";
                     enabled: !root.session-active && !root.self-service-busy;
                     clicked => { root.restore-requested(2); }
