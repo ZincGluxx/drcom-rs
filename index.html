@@ -3,166 +3,245 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="description" content="drcom-rs v1.7.0：使用 Rust 和 Slint 开发的吉林大学校园网 Dr.COM 客户端，采用 Material 3 Expressive 全新界面，支持账号归属保护、网络恢复、断线重连和 GitHub 更新。">
-  <meta name="theme-color" content="#f6f5f2">
-  <title>drcom-rs v1.7.0 · DrCom 校园网助手</title>
+  <meta name="description" content="DrCom 校园网助手 v1.7.0，面向吉林大学的跨平台 Dr.COM 客户端。支持自动重连、网络诊断和配置恢复，Material 3 Expressive 桌面界面提供壁纸取色与自定义配色。">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f8f9ff">
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#10141c">
+  <link rel="icon" href="crates/drcom-gui/assets/icon-128.png" type="image/png">
+  <title>DrCom 校园网助手 · 吉林大学 Dr.COM 客户端</title>
   <style>
     :root {
-      font-family: "Segoe UI", "Microsoft YaHei", system-ui, sans-serif;
-      color: #253046;
-      background: #f7f9fc;
-      font-synthesis: none;
-      line-height: 1.7;
+      color-scheme: light dark;
+      --page: #f8f9ff;
+      --ink: #151c2b;
+      --body: #455166;
+      --primary: #2563eb;
+      --on-primary: white;
+      --link: #194fbf;
+      --soft: #e9eefa;
+      --tint: #dae6ff;
+      --line: #c4cfe3;
+      --mint: #92efd0;
+      --shadow: 0 18px 48px #082e741a, 0 3px 9px #082e740d;
+      font: 16px/1.7 "Segoe UI", "PingFang SC", "Microsoft YaHei UI", sans-serif;
+      color: var(--ink);
+      background: var(--page);
+    }
+    @media (prefers-color-scheme: dark) {
+      :root {
+        --page: #10141c;
+        --ink: #e1e7f5;
+        --body: #bec7d9;
+        --primary: #afc6ff;
+        --on-primary: #002d73;
+        --link: #b6ceff;
+        --soft: #1d222c;
+        --tint: #203967;
+        --line: #414b60;
+        --mint: #47bc9c;
+        --shadow: 0 18px 48px #0005;
+      }
     }
     * { box-sizing: border-box; }
-    body { margin: 0; }
-    a { color: #275f9e; text-underline-offset: 4px; }
-    a:focus-visible { outline: 3px solid #82b4ee; outline-offset: 5px; }
-    .page { width: min(100% - 48px, 1040px); margin: auto; }
-    header { display: flex; justify-content: space-between; align-items: center; padding: 26px 0; border-bottom: 1px solid #e1e6ee; }
-    .project { color: #253046; font: 600 17px ui-monospace, Consolas, monospace; text-decoration: none; }
-    .header-link { color: #758094; font-size: 13px; text-decoration: none; }
-    .hero { display: grid; grid-template-columns: 1fr 1.05fr; align-items: center; gap: 48px; padding: 65px 0 55px; }
-    .platform { margin: 0 0 13px; color: #6c7b91; font-size: 13px; }
-    h1 { margin: 0 0 17px; font-size: clamp(29px, 4vw, 39px); line-height: 1.3; font-weight: 650; letter-spacing: -.04em; }
-    .intro { margin: 0; color: #58677c; font-size: 15px; line-height: 1.95; }
-    .links { display: flex; flex-wrap: wrap; gap: 11px; margin-top: 25px; }
-    .button { display: inline-flex; align-items: center; justify-content: center; padding: 10px 18px; border: 1px solid #d8dfe9; border-radius: 7px; color: #35465e; background: #fff; font-size: 14px; text-decoration: none; }
-    .button:hover { background: #edf2f9; }
-    .download { border-color: #2c609e; color: #fff; background: #2c609e; }
-    .download:hover { background: #234f83; }
-    .download-note { margin: 12px 0 0; color: #8290a2; font-size: 12px; }
-    .intro-detail { margin: 12px 0 0; color: #58677c; font-size: 14px; line-height: 1.85; }
-    figure { margin: 0 auto; width: min(100%, 400px); }
-    figure img { display: block; width: 100%; height: auto; border: 1px solid #dfe5ef; border-radius: 10px; box-shadow: 0 12px 35px #2339560b; }
-    figcaption { margin-top: 9px; color: #8b95a5; text-align: center; font-size: 12px; }
-    section { padding: 32px 0; border-top: 1px solid #e1e6ee; }
-    h2 { margin: 0 0 23px; font-size: 20px; font-weight: 650; }
-    .advantages { display: grid; grid-template-columns: 1fr 1fr; gap: 20px 55px; margin-bottom: 24px; }
-    .advantages h3 { margin: 0 0 6px; font-size: 15px; font-weight: 600; }
-    .advantages p { margin: 0; color: #657287; font-size: 14px; }
-    .metrics { display: grid; grid-template-columns: repeat(3, 1fr); gap: 16px; padding: 24px; border: 1px solid #dfe5ef; border-radius: 10px; background: #fff; }
-    .metric { margin: 0; }
-    .metric dt { color: #657287; font-size: 13px; }
-    .metric dd { margin: 7px 0 0; color: #275f9e; font-size: 29px; font-weight: 650; line-height: 1.3; font-variant-numeric: tabular-nums; }
-    .metric dd span { font-size: 13px; font-weight: 400; }
-    .measurement-note { margin: 12px 0 0; color: #748196; font-size: 12px; line-height: 1.85; }
-    .features { display: grid; grid-template-columns: 1fr 1fr; gap: 25px 55px; }
-    .features h3 { margin: 0 0 5px; font-size: 15px; font-weight: 600; }
-    .features p { margin: 0; color: #657287; font-size: 14px; }
-    .steps { display: grid; grid-template-columns: repeat(3, 1fr); gap: 28px; margin: 0; padding-left: 22px; }
-    .steps li { padding-left: 3px; font-size: 14px; }
-    .steps li::marker { color: #2c609e; font-weight: 600; }
-    .steps strong { font-weight: 600; }
-    .steps p { margin: 5px 0 0; color: #657287; }
-    .cli { margin: 24px 0 0; padding: 15px 18px; border-radius: 7px; color: #657287; background: #edf1f7; font-size: 13px; }
-    code { color: #344b6b; font-family: ui-monospace, Consolas, monospace; }
-    footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 10px 24px; margin-top: 7px; padding: 24px 0 30px; border-top: 1px solid #e1e6ee; color: #8490a0; font-size: 12px; }
-    footer a { color: inherit; overflow-wrap: anywhere; }
-    @media (max-width: 760px) {
-      .hero { grid-template-columns: 1fr; gap: 30px; padding: 40px 0; }
-      figure { width: min(100%, 400px); margin-inline: auto; }
-      .features { gap: 23px 28px; }
-      .steps { grid-template-columns: 1fr; gap: 17px; }
+    body, h1, h2, h3, p, figure { margin: 0; }
+    body { width: min(1120px, 100% - 80px); margin: auto; }
+    a { color: var(--link); text-underline-offset: .22em; }
+    a:focus-visible, input:focus-visible + label { outline: 3px solid var(--primary); outline-offset: 4px; }
+    p { color: var(--body); text-wrap: pretty; }
+    img { display: block; max-width: 100%; height: auto; }
+    header, nav, footer, .brand, .actions, .button, .platforms { display: flex; align-items: center; }
+    header, footer { justify-content: space-between; padding: 24px 0; }
+    .brand { color: inherit; font-weight: 700; font-size: 21px; gap: 10px; letter-spacing: -.02em; }
+    header a, .button { text-decoration: none; }
+    nav { gap: 32px; font-size: 15px; }
+    nav a { color: var(--body); }
+    nav a:hover { color: var(--link); text-decoration: underline; }
+    .hero, .customize { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 40px; }
+    .hero { padding: 58px 0 84px; }
+    .platforms { flex-wrap: wrap; gap: 12px; font-size: 14px; color: var(--body); font-weight: 600; }
+    .platforms span { background: var(--tint); color: var(--link); padding: 3px 12px; border-radius: 30px; }
+    h1 { margin: 20px 0; font-size: clamp(48px, 5.6vw, 74px); line-height: 1.14; letter-spacing: -.02em; }
+    h1 span { display: block; color: var(--primary); font-size: 1.12em; letter-spacing: -.025em; }
+    .intro { font-size: 18px; max-width: 26em; }
+    .actions { flex-wrap: wrap; gap: 10px; margin-top: 30px; }
+    .button { gap: 10px; justify-content: center; font-weight: 600; padding: 14px 26px; border-radius: 40px; color: var(--ink); background: var(--soft); }
+    .download { background: var(--primary); color: var(--on-primary); }
+    .note a { white-space: nowrap; }
+    .note { margin-top: 18px; font-size: 14px; }
+    .stage { isolation: isolate; position: relative; display: grid; place-items: center; }
+    .stage svg { position: absolute; width: 108%; height: auto; z-index: -1; }
+    .shot { display: block; border-radius: 22px; box-shadow: var(--shadow); }
+    .shot img { width: 100%; border-radius: inherit; outline: 1px solid #7e8dab40; outline-offset: -1px; }
+    .stage .shot { width: min(72%, 376px); }
+    .stage .dark { display: none; }
+    @media (prefers-color-scheme: dark) {
+      .stage .light { display: none; }
+      .stage .dark { display: block; }
     }
-    @media (max-width: 480px) {
-      .page { width: calc(100% - 36px); }
-      header { padding: 20px 0; }
-      .features, .advantages { grid-template-columns: 1fr; }
-      .metrics { gap: 16px 8px; padding: 18px 13px; }
-      .metric dt { font-size: 11px; }
-      .metric dd { font-size: 23px; }
-      .metric dd span { font-size: 11px; }
-      .button { padding-inline: 15px; }
+    section { padding: 56px 0; border-top: 1px solid var(--line); }
+    h2 { font-size: clamp(28px, 3vw, 38px); letter-spacing: -.02em; line-height: 1.3; margin-bottom: 14px; }
+    .gallery, .steps { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: clamp(22px, 3vw, 48px); margin-top: 36px; }
+    h3, .steps strong { display: block; font-size: 20px; margin-bottom: 6px; }
+    .gallery .shot { box-shadow: 0 5px 20px #082e740f; border-radius: 16px; }
+    figcaption { margin-top: 20px; }
+    .customize { background: var(--soft); border: 0; padding: 48px 6%; border-radius: 44px; }
+    .customize .shot { width: min(100%, 340px); margin: auto; }
+    .customize .shot:not(.blue) { display: none; }
+    .choices { display: grid; gap: 4px; margin: 24px 0; }
+    .choices input { position: absolute; opacity: 0; width: 1px; height: 1px; }
+    .choices label { display: flex; align-items: center; gap: 16px; cursor: pointer; padding: 16px 20px; border-radius: 6px; background: var(--page); color: var(--body); font-size: 14px; }
+    .choices label:first-of-type { border-radius: 24px 24px 6px 6px; }
+    .choices label:last-of-type { border-radius: 6px 6px 24px 24px; }
+    .choices strong { display: block; font-size: 17px; color: var(--ink); }
+    .choices label::before { content: ""; display: grid; place-items: center; flex: 0 0 38px; height: 38px; background: var(--sample); color: white; font-size: 20px; border-radius: 50%; }
+    .choices input:checked + label { background: var(--tint); }
+    .choices input:checked + label::before { content: "✓"; border-radius: 12px; }
+    .customize:has(#wall:checked, #custom:checked) .blue { display: none; }
+    .customize:has(#wall:checked) .wall, .customize:has(#custom:checked) .custom { display: block; }
+    @supports not selector(:has(*)) {
+      .customize .shot:not(.blue) { display: block; margin-top: 18px; }
+      .choices label { cursor: default; }
+      .choices input { display: none; }
+    }
+    #start { border-top: 0; }
+    .steps { padding: 0; list-style: none; counter-reset: step; }
+    .steps li { counter-increment: step; }
+    .steps li::before { content: "0" counter(step); display: block; color: var(--link); font-size: 14px; font-weight: 700; margin-bottom: 8px; }
+    .resources { border-top: 0; padding-top: 0; }
+    .resources p + p { margin-top: 12px; }
+    footer { border-top: 1px solid var(--line); flex-wrap: wrap; gap: 12px; font-size: 14px; }
+    @media (prefers-reduced-motion: no-preference) {
+      .button, .choices label, .choices label::before { transition: border-radius .25s, background-color .18s, transform .2s; }
+      .button:hover { transform: translateY(-2px); border-radius: 16px; }
+      .button:active { transform: scale(.97); }
+      .choices label:hover { border-radius: 18px; }
+    }
+    @media (max-width: 850px) {
+      body { width: min(100% - 40px, 640px); }
+      .hero, .customize { grid-template-columns: 1fr; gap: 42px; }
+      .hero { padding: 36px 0 62px; }
+      .intro { max-width: none; }
+      .stage { width: min(100%, 480px); margin: auto; }
+      .customize { padding: 34px 24px; border-radius: 30px; }
+      .steps { grid-template-columns: 1fr; }
+      .gallery { grid-template-columns: 1fr; gap: 36px; }
+      figure { display: grid; grid-template-columns: 1fr 1fr; align-items: center; gap: 25px; }
+      figcaption { margin: 0; }
+      nav { gap: 18px; }
+    }
+    @media (max-width: 520px) {
+      header { padding: 17px 0; }
+      nav { font-size: 14px; }
+      nav a:first-child { display: none; }
+      .platforms { font-size: 12px; gap: 8px; }
+      .intro { font-size: 16px; }
+      .button { padding: 12px 18px; font-size: 15px; }
+      .stage .shot { width: 84%; }
+      section { padding: 36px 0; }
+      figure { grid-template-columns: 1fr; gap: 16px; }
+      .customize { padding: 28px 14px; gap: 24px; }
+      .choices label { padding: 12px; gap: 10px; }
     }
   </style>
 </head>
 <body>
-  <div class="page">
-    <header>
-      <a class="project" href="https://github.com/ZincGluxx/drcom-rs" target="_blank" rel="noopener noreferrer">drcom-rs</a>
-      <a class="header-link" href="https://github.com/ZincGluxx/drcom-rs/releases" target="_blank" rel="noopener noreferrer">版本记录 ↗</a>
-    </header>
-    <main>
-      <div class="hero">
-        <div>
-          <p class="platform">Windows x64 · macOS · Linux · Rust + Slint</p>
-          <h1>DrCom 校园网助手</h1>
-          <p class="intro">一个用于吉林大学校园网的 Dr.COM 客户端。填写账号密码即可登录，支持自动保活和断线重连，也能查看网卡信息、检测 IPv4 / IPv6 网络。</p>
-          <p class="intro-detail">Rust 原生程序，支持账号归属保护、网络配置恢复和 GitHub 更新。保存账号后可自动登录，优先使用上次认证成功的网卡。</p>
-          <div class="links">
-            <a class="button download" href="https://github.com/ZincGluxx/drcom-rs/releases/latest" target="_blank" rel="noopener noreferrer">查看已发布版本</a>
-            <a class="button" href="https://github.com/ZincGluxx/drcom-rs" target="_blank" rel="noopener noreferrer">查看源码</a>
-          </div>
-          <p class="download-note">v1.7.0 稳定版 · v1.5.1 及更早版本请手动升级一次。<a href="https://github.com/ZincGluxx/drcom-rs/blob/v1.7.0/CHANGELOG.md">更新日志</a></p>
+  <header>
+    <a class="brand" href="https://github.com/ZincGluxx/drcom-rs">
+      <img src="crates/drcom-gui/assets/icon-128.png" alt="" width="36" height="36">DrCom
+    </a>
+    <nav aria-label="项目导航">
+      <a href="#preview">界面预览</a>
+      <a href="#colors">外观与颜色</a>
+      <a href="#start">开始使用</a>
+    </nav>
+  </header>
+  <main>
+    <div class="hero">
+      <div>
+        <p class="platforms"><span>v1.7.0 稳定版</span>Windows · macOS · Linux</p>
+        <h1><span>DrCom</span> 校园网助手</h1>
+        <p class="intro">为吉林大学校园网设计的 Dr.COM 客户端。登录后自动保持在线，断线时可自动重连。连不上网时，一键检查校园网、IPv4 和 IPv6。</p>
+        <div class="actions">
+          <a class="button download" href="https://github.com/ZincGluxx/drcom-rs/releases/tag/v1.7.0">
+            <svg width="21" height="21" viewBox="0 0 24 24" aria-hidden="true" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></svg>
+            下载安装包
+          </a>
+          <a class="button" href="https://github.com/ZincGluxx/drcom-rs">查看源码 <span aria-hidden="true">↗</span></a>
         </div>
+        <p class="note">2026 年 12 月 24 日重新发布。已装旧版 v1.7.0 请手动重装。<a href="https://github.com/ZincGluxx/drcom-rs/blob/main/CHANGELOG.md">更新日志</a></p>
+      </div>
+      <div class="stage">
+        <svg viewBox="0 0 600 560" aria-hidden="true">
+          <path fill="var(--tint)" d="M300 12C356 12 367 54 426 54S502 102 512 151S589 217 589 275S531 348 522 408S463 474 414 482S352 544 300 544S222 490 174 487S88 457 79 403S11 339 11 277S68 207 78 151S132 59 183 57S246 12 300 12"/>
+          <path fill="var(--mint)" d="M69 32Q73 78 118 82Q73 86 69 132Q65 86 20 82Q65 78 69 32"/>
+          <path fill="var(--primary)" d="M517 396Q521 453 577 457Q521 461 517 518Q513 461 457 457Q513 453 517 396"/>
+          <circle cx="537" cy="122" r="13" fill="var(--primary)"/>
+          <circle cx="48" cy="387" r="9" fill="var(--mint)"/>
+        </svg>
+        <a class="shot light" href="docs/screenshots/connected-light.png">
+          <img src="docs/screenshots/connected-light.png" width="800" height="1000" loading="lazy" fetchpriority="high" alt="浅色连接页示例，在线 12 分 34 秒，UDP 保活已建立，预计余额 160 元">
+        </a>
+        <a class="shot dark" href="docs/screenshots/connected-dark.png">
+          <img src="docs/screenshots/connected-dark.png" width="800" height="1000" loading="lazy" fetchpriority="high" alt="深色连接页示例，在线 12 分 34 秒，UDP 保活已建立，预计余额 160 元">
+        </a>
+      </div>
+    </div>
+    <section id="preview" aria-labelledby="preview-title">
+      <h2 id="preview-title">连接、网络诊断与设置</h2>
+      <p>新版采用 Material 3 Expressive（MD3E）界面，通过底部导航切换页面。以下截图使用示例数据，点击可查看原图。</p>
+      <div class="gallery">
         <figure>
-          <img src="docs/screenshot.png" alt="DrCom 校园网助手，连接页与当前网卡，使用示例数据" width="400" height="500">
-          <figcaption>客户端界面</figcaption>
+          <a class="shot" href="docs/screenshot.png"><img loading="lazy" src="docs/screenshot.png" width="800" height="1000" alt="连接校园网的账号、密码输入框及以太网网卡信息"></a>
+          <figcaption><h3>登录校园网</h3><p>确认当前网卡，填写账号和密码。连接后可查看在线时长、保活状态和预计余额。</p></figcaption>
+        </figure>
+        <figure>
+          <a class="shot" href="docs/screenshots/network-tab-dark.png"><img loading="lazy" src="docs/screenshots/network-tab-dark.png" width="800" height="1000" alt="深色网络诊断界面，校园网可达，IPv4 需要认证，IPv6 不可达"></a>
+          <figcaption><h3>排查连接问题</h3><p>点「一键诊断」查看各项检测结果，需要求助时可复制脱敏报告。更改网卡配置前会自动备份，方便恢复。</p></figcaption>
+        </figure>
+        <figure>
+          <a class="shot" href="docs/screenshots/settings-tab-light.png"><img loading="lazy" src="docs/screenshots/settings-tab-light.png" width="800" height="1000" alt="设置中的外观与颜色入口、自动登录、自动重连和托盘开关"></a>
+          <figcaption><h3>设置启动与后台行为</h3><p>按需开启自动登录、自动重连和开机启动。支持托盘的系统可在关闭窗口后保持连接。</p></figcaption>
         </figure>
       </div>
-      <section aria-labelledby="advantages-title">
-        <h2 id="advantages-title">使用优势</h2>
-        <div class="advantages">
-          <div>
-            <h3>占用低，适合常驻</h3>
-            <p>关闭到托盘后释放主窗口，暂停仅为更新在线时长而发送的完整快照。断开时可立即唤醒保活线程。</p>
-          </div>
-          <div>
-            <h3>登录流程更直接</h3>
-            <p>直接进行网卡探测与认证，优先使用上次认证成功的网卡，减少重复探测。保存账号后可自动登录，断线后也能自动恢复。</p>
-          </div>
+    </section>
+    <section id="colors" class="customize" aria-labelledby="colors-title">
+      <div>
+        <h2 id="colors-title">外观与颜色</h2>
+        <p>在「设置 → 外观与颜色」中选择浅色、深色或跟随系统。选择下方的配色方式，预览客户端界面。</p>
+        <div class="choices" role="radiogroup" aria-label="配色方式预览">
+          <input type="radio" id="blue" name="color" checked>
+          <label for="blue" style="--sample:#2563eb"><span><strong>主题色</strong>图标蓝 #2563EB 等六种预设。</span></label>
+          <input type="radio" id="wall" name="color">
+          <label for="wall" style="--sample:#bd5335"><span><strong>壁纸颜色</strong>从当前壁纸或本地图片取色，图片只在本机处理。</span></label>
+          <input type="radio" id="custom" name="color">
+          <label for="custom" style="--sample:#00796b"><span><strong>自定义</strong>输入六位 HEX 色值，或分别调整 RGB。</span></label>
         </div>
-        <div class="metrics" aria-label="v1.6.0 离线托盘采样">
-          <dl class="metric"><dt>私有内存中位数</dt><dd>2.00 <span>MiB</span></dd></dl>
-          <dl class="metric"><dt>CPU 单核占用</dt><dd>0.0052 <span>%</span></dd></dl>
-          <dl class="metric"><dt>采样时长</dt><dd>603 <span>秒</span></dd></dl>
-        </div>
-        <p class="measurement-note">Windows x64 · v1.6.0 开发版 · 离线托盘隔离测试，未连接校园网。<a href="docs/tray-offline-v1.6.0.json" download>采样数据</a> · <a href="docs/performance-v1.6.0.md">测量说明</a></p>
-      </section>
-      <section aria-labelledby="features-title">
-        <h2 id="features-title">主要功能</h2>
-        <div class="features">
-          <div>
-            <h3>自动登录与重连</h3>
-            <p>连接后自动发送心跳保活；可开启自动登录、自动重连和开机自启。</p>
-          </div>
-          <div>
-            <h3>软件更新</h3>
-            <p>直接检查 GitHub 最新稳定版并校验下载文件的 SHA256。自定义 HTTPS 镜像可选，下载与安装均需确认。</p>
-          </div>
-          <div>
-            <h3>网络恢复</h3>
-            <p>更改前备份网卡配置，写入后复核。可还原修改前的设置，或改用自动获取 IP 和 DNS。</p>
-          </div>
-          <div>
-            <h3>网络信息与检测</h3>
-            <p>显示网卡、IP、网关和 DNS，支持校内连通性检测及 IPv4 / IPv6 外网检测。</p>
-          </div>
-          <div>
-            <h3>托盘运行</h3>
-            <p>关闭窗口后可继续在托盘运行，通过托盘菜单连接、下线或退出。</p>
-          </div>
-          <div>
-            <h3>凭据加密</h3>
-            <p>密码按平台使用 DPAPI、Keychain 或 Secret Service 保护。切换账号时清空旧密码，导入前核对余额与登记 MAC 的归属。</p>
-          </div>
-        </div>
-      </section>
-      <section aria-labelledby="usage-title">
-        <h2 id="usage-title">使用方法</h2>
-        <ol class="steps">
-          <li><strong>下载安装</strong><p>按系统和架构选择 Windows x64 的 EXE 或 ZIP、macOS Intel 或 Apple Silicon 的 DMG、Linux x64 或 ARM64 的 DEB、RPM 或 TAR.GZ，核对 SHA256。</p></li>
-          <li><strong>填写账号</strong><p>接入校园网后，输入自己的校园网账号和密码。</p></li>
-          <li><strong>点击连接</strong><p>登录成功后保持运行，按需开启自动登录和开机自启。</p></li>
-        </ol>
-        <p class="cli">项目也提供命令行工具 <code>drcom-cli</code>，适合脚本或无桌面环境。配置与参数说明见 <a href="https://github.com/ZincGluxx/drcom-rs#readme" target="_blank" rel="noopener noreferrer">README</a>。</p>
-      </section>
-    </main>
-    <footer>
-      <a href="https://github.com/ZincGluxx/drcom-rs" target="_blank" rel="noopener noreferrer">github.com/ZincGluxx/drcom-rs</a>
-      <span>ZincGlux · <a href="https://github.com/ZincGluxx/drcom-rs/blob/main/LICENSE" target="_blank" rel="noopener noreferrer">AGPL-3.0</a></span>
-    </footer>
-  </div>
+        <p>想简化页面切换和连接动画，可开启「减少动态效果」。在客户端点「应用配色」保存更改。</p>
+      </div>
+      <div aria-live="polite">
+        <a class="shot blue" href="docs/screenshots/appearance-light.png"><img loading="lazy" src="docs/screenshots/appearance-light.png" width="800" height="1000" alt="浅色主题预览，已选中图标蓝"></a>
+        <a class="shot wall" href="docs/screenshots/wallpaper-light.png"><img loading="lazy" src="docs/screenshots/wallpaper-light.png" width="800" height="1000" alt="壁纸颜色预览，从落日山景中选取暖橙色"></a>
+        <a class="shot custom" href="docs/screenshots/custom-dark.png"><img loading="lazy" src="docs/screenshots/custom-dark.png" width="800" height="1000" alt="自定义深色主题预览，输入青绿色 #008C79"></a>
+      </div>
+    </section>
+    <section id="start" aria-labelledby="start-title">
+      <h2 id="start-title">开始使用</h2>
+      <ol class="steps">
+        <li><strong>选择安装包</strong><p>在<a href="https://github.com/ZincGluxx/drcom-rs/releases/tag/v1.7.0">发布页</a>按系统和架构下载。Windows x64 可选安装版或便携 ZIP，macOS 选 DMG，Linux 选 DEB、RPM 或 TAR.GZ。下载后核对 <a href="https://github.com/ZincGluxx/drcom-rs/releases/download/v1.7.0/SHA256SUMS">SHA-256</a>。</p></li>
+        <li><strong>填写校园网账号</strong><p>接入网线或校园 Wi-Fi，确认网卡就绪。输入账号和密码，点「连接校园网」。需要记住密码时，点「保存账号」将凭据存入系统安全存储。</p></li>
+        <li><strong>保持客户端运行</strong><p>在线时客户端自动发送保活心跳。要结束会话，请点「断开连接」。在「设置 → 软件更新」可检查新版本，下载和安装分别确认。</p></li>
+      </ol>
+      <p class="note">从 v1.5.1 或更早版本升级时，请先退出旧客户端，再手动安装。macOS 安装包采用临时签名，未经公证。<a href="https://github.com/ZincGluxx/drcom-rs/blob/main/docs/platforms.md">各平台安装说明</a></p>
+    </section>
+    <section class="resources" aria-labelledby="more-title">
+      <h2 id="more-title">深入了解</h2>
+      <p>桌面端使用 Rust 和 Slint。Windows x64 离线短测中，托盘启动后约 35 秒内的私有内存中位数为 2.105 MiB。实际联网和长期运行时的占用可能不同。<a href="https://github.com/ZincGluxx/drcom-rs/blob/main/docs/performance-md3e.md">查看界面绘制与内存测试</a></p>
+      <p>密码由 Windows DPAPI、macOS Keychain 或 Linux Secret Service 保护。切换账号时会清空旧密码，导入资料前可核对余额和登记 MAC 的归属。</p>
+      <p>脚本与无桌面环境可使用 <code>drcom-cli</code> 或 <code>drcom-daemon</code>。<a href="https://github.com/ZincGluxx/drcom-rs#readme">使用说明</a> · <a href="https://github.com/ZincGluxx/drcom-rs/blob/main/docs/network-recovery.md">网络恢复</a> · <a href="https://github.com/ZincGluxx/drcom-rs/blob/main/docs/privacy.md">隐私与诊断</a></p>
+    </section>
+  </main>
+  <footer>
+    <a href="https://github.com/ZincGluxx/drcom-rs">github.com/ZincGluxx/drcom-rs</a>
+    <span>ZincGlux · <a href="https://github.com/ZincGluxx/drcom-rs/blob/main/LICENSE">AGPL-3.0</a></span>
+  </footer>
 </body>
 </html>
