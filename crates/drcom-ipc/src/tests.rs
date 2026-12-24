@@ -123,6 +123,7 @@ fn request_round_trips_every_command_variant() {
             mode: drcom_service::RecoveryMode::Previous,
         },
         Command::SaveAppearance {
+            appearance: None,
             theme: "auto".into(),
             hide_after_login: false,
             adapter_id: None,
@@ -536,6 +537,33 @@ fn tcp_client_round_trips_ping_snapshot_diagnostics_and_shutdown() {
 }
 
 #[test]
+fn legacy_appearance_updates_preserve_the_selected_wallpaper_colour() {
+    let service = Service::new(ServiceOptions::for_test());
+    let mut command = serde_json::json!({
+        "command": "save_appearance", "theme": "dark",
+        "hide_after_login": false, "adapter_id": null,
+        "appearance": {"source":"wallpaper","rgb":[189,83,53],"reduced_motion":true}
+    });
+    service.execute(serde_json::from_value(command.clone()).unwrap());
+    let current = service.snapshot().settings;
+    assert_eq!(current.theme, "dark");
+    assert_eq!(
+        serde_json::to_value(current.appearance).unwrap(),
+        command["appearance"]
+    );
+
+    command.as_object_mut().unwrap().remove("appearance");
+    command["theme"] = "light".into();
+    service.execute(serde_json::from_value(command.clone()).unwrap());
+    let next = service.snapshot().settings;
+    assert_eq!(next.theme, "light");
+    assert_eq!(next.appearance, current.appearance);
+
+    command["appearance"] = serde_json::json!({"source":"custom","rgb":[0,256,1]});
+    assert!(serde_json::from_value::<Command>(command).is_err());
+}
+
+#[test]
 fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
     let legacy_save = r#"{"id":1,"type":"command","command":{"command":"save_settings","username":"u","password":"p","auto_login":false,"auto_reconnect":true,"autostart":false,"minimize_to_tray":true}}"#;
     let parsed = parse_request(legacy_save).expect("legacy save_settings must parse");
@@ -583,6 +611,7 @@ fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
     let settings = snap_value["settings"].as_object_mut().unwrap();
     settings.remove("disable_ipv6");
     settings.remove("ipv6_busy");
+    settings.remove("appearance");
     snap_value["adapter"]
         .as_object_mut()
         .unwrap()
@@ -597,6 +626,7 @@ fn additive_snapshot_and_command_fields_default_cleanly_for_older_peers() {
     assert!(decoded.failure.source.is_empty());
     assert!(!decoded.settings.disable_ipv6);
     assert!(!decoded.settings.ipv6_busy);
+    assert_eq!(decoded.settings.appearance.rgb, [37, 99, 235]);
     assert!(decoded.adapter.mac_mismatch_warning.is_empty());
     assert!(!decoded.balance.available);
     assert_eq!(decoded.balance.status, 0);

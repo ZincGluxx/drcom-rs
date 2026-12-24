@@ -305,6 +305,8 @@ pub struct SettingsView {
     #[serde(default)]
     pub theme: String,
     #[serde(default)]
+    pub appearance: drcom_core::preferences::Appearance,
+    #[serde(default)]
     pub adapter_id: Option<String>,
 }
 
@@ -463,6 +465,8 @@ pub enum Command {
     /// Update the appearance and adapter preferences without touching credentials.
     SaveAppearance {
         theme: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        appearance: Option<drcom_core::preferences::Appearance>,
         hide_after_login: bool,
         adapter_id: Option<String>,
     },

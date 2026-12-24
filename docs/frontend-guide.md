@@ -8,7 +8,9 @@ Rust 进程内前端直接链接 `drcom-service`。跨进程前端启动 `drcom-
 
 - **连接**页用遮挡后的账号展示已保存凭据，提供「切换账号」「重新输入密码」和「恢复原账号」。手动输入时，账号框回车聚焦密码框，密码框回车与「连接校园网」共用提交逻辑。「保存账号」单独写入凭据。在线时展示活动账号与时长，可以打开「校园网之窗」或断开连接。
 - **网络诊断**页展示校内、外网 IPv4 和 IPv6 的结果、检测时间和网卡详情。「刷新」重新枚举网卡，网络检测需要另外触发。复制使用脱敏报告，导出完整报告前需要确认。自助平台、剪贴板和文件导入共用预览与确认流程。
-- **设置**页自动保存登录、启动、外观和网卡偏好。关闭到托盘与登录后隐藏是独立选项。清除密码需要再次确认。网络修改会显示授权及断网风险。更新区域支持手动检查、自动检查设置、镜像设置与查看进度。
+- **设置**页自动保存登录、启动和网卡偏好。外观编辑器先预览，点击「应用配色」后保存，取消或 Esc 放弃本次更改。关闭到托盘与登录后隐藏是独立选项。清除密码需要再次确认。网络修改会显示授权及断网风险。更新区域支持手动检查、自动检查设置、镜像设置与查看进度。
+- **外观与颜色**默认以应用图标蓝 `#2563EB` 为种子。浅色和深色有独立颜色角色。自定义种子色会保留在选色器中，按钮底色按明暗模式和文字可读性调整。壁纸可选推荐色块或点击预览图取色，读取失败时可以选择本地图片。已保存的壁纸配色保持为选中时的 RGB，系统更换壁纸后可手动重新读取。
+- **减少动态效果**关闭弹簧过渡和波形循环，进度和操作状态仍以文字及静态图形呈现。[性能审计与复测方法](performance-md3e.md)记录了 13 个对照场景和 4 个专项。
 
 ## 生命周期
 
@@ -143,6 +145,7 @@ service.execute(Command::Shutdown);
 | `portal_consent` | 是否同意通过 HTTP 发送当前账号 | 打开公告前检查 |
 | `hide_after_login` | 登录后隐藏窗口 | 旧偏好未单独保存时沿用 `minimize_to_tray` |
 | `theme` | `auto` / `light` / `dark` | 跟随系统、浅色、深色 |
+| `appearance` | `{source, rgb, reduced_motion}` | 配色来源、RGB 三通道、减少动态效果。旧快照默认使用图标蓝 |
 | `adapter_id` | 固定的网卡标识，`None` 代表自动选择 | `adapter_choices()` 返回稳定 ID 和友好名称，保存 ID |
 
 在保存结果返回时同步开关。不要将每秒推送的快照用于重置输入框。账号草稿与保存账号不符、凭据不可用时，快照里的 `auto_login` 为 `false`。
@@ -215,7 +218,7 @@ service.execute(Command::Shutdown);
 | `SavePreferences { auto_login, auto_reconnect, autostart, minimize_to_tray, open_portal_on_login, disable_ipv6 }` | 普通开关变化 | 按整组保存，保留账号和密码。开启自动登录前先保存当前账号 |
 | `SwitchAccount { username }` | 去除首尾空白后的账号改变 | 切换编辑账号，取消先前的导入和待执行自动登录，不保存凭据 |
 | `ClearSavedPassword { username, auto_reconnect, minimize_to_tray, open_portal_on_login, disable_ipv6 }` | 用户确认清除密码 | 用保存的账号，成功后清空密码框并关闭自动登录，失败时保留草稿 |
-| `SaveAppearance { theme, hide_after_login, adapter_id }` | 更改主题、登录后隐藏或网卡 | 按整组保存。仅在空闲时更换网卡 |
+| `SaveAppearance { theme, appearance, hide_after_login, adapter_id }` | 更改主题、登录后隐藏或网卡 | 传入 `Some(Appearance)` 应用配色，`None` 保留原颜色和动效。仅在空闲时更换网卡 |
 | `SetPortalConsent { agreed }` | 用户作出隐私选择 | 记录许可。撤回时同时关闭自动打开公告 |
 | `SetDisableIpv6 { enabled }` | 确认更改 IPv6 | 经过系统授权，成功后持久化，进度见 `settings.ipv6_busy` |
 | `RestoreNetwork { mode }` | 确认恢复网络 | `RecoveryMode::Previous` 恢复之前的配置，`Automatic` 恢复自动获取 IP 和 DNS，`Ipv6` 恢复 IPv6 |

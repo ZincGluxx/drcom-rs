@@ -605,10 +605,13 @@ impl Service {
             }
             Command::SaveAppearance {
                 theme,
+                appearance,
                 hide_after_login,
                 adapter_id,
             } => {
-                if let Err(error) = self.save_appearance(&theme, hide_after_login, adapter_id) {
+                if let Err(error) =
+                    self.save_appearance(&theme, hide_after_login, adapter_id, appearance)
+                {
                     return completed(self.feedback_error(error));
                 }
                 return (
@@ -2250,6 +2253,7 @@ fn build_snapshot(shared: &Shared, settings: &ClientConfig) -> Snapshot {
             portal_consent: prefs.portal_consent,
             hide_after_login: prefs.hide_after_login.unwrap_or(shared.minimize_to_tray),
             theme: prefs.theme.clone(),
+            appearance: prefs.appearance,
             adapter_id: prefs.adapter_id.clone(),
         },
         adapter,

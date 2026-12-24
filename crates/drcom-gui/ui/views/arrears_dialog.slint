@@ -1,6 +1,6 @@
 import { Theme } from "../theme.slint";
 import { ActionButton } from "../components/controls.slint";
-import { Card } from "../components/cards.slint";
+import { ElevatedCard } from "../components/cards.slint";
 
 export component ArrearsDialog inherits FocusScope {
     in property <string> arrears-message;
@@ -13,7 +13,7 @@ export component ArrearsDialog inherits FocusScope {
     callback dismiss-requested();
     callback open-pay-url-requested();
 
-    Rectangle { background: #00000080; }
+    Rectangle { background: #110f1b99; }
 
     TouchArea {
         // Block pointer events behind the modal backdrop.
@@ -37,99 +37,106 @@ export component ArrearsDialog inherits FocusScope {
         return reject;
     }
 
-    Card {
+    ElevatedCard {
+        background: Theme.surface-container-high;
         width: min(344px, parent.width - 32px);
         height: dialog-content.preferred-height;
         x: (parent.width - self.width) / 2;
         y: (parent.height - self.height) / 2;
-        border-radius: 16px;
-        border-color: root.failure-arrears ? Theme.danger-border : Theme.warning-border;
-        drop-shadow-color: #00000038;
-        drop-shadow-offset-y: 10px;
-        drop-shadow-blur: 24px;
+        border-radius: 28px;
 
         dialog-content := VerticalLayout {
-            padding: 18px;
-            spacing: 11px;
+            padding: 22px;
+            spacing: 12px;
 
             HorizontalLayout {
-                spacing: 10px;
+                alignment: center;
                 Rectangle {
-                    width: 34px;
-                    height: 34px;
-                    y: (parent.height - self.height) / 2;
-                    border-radius: 10px;
-                    border-width: 1px;
-                    background: root.failure-arrears ? Theme.danger-soft : Theme.warning-soft;
-                    border-color: root.failure-arrears ? Theme.danger-border : Theme.warning-border;
+                    width: 56px;
+                    height: 56px;
+                    background: transparent;
+
                     Path {
-                        x: 8px;
-                        y: 8px;
-                        width: 18px;
-                        height: 18px;
+                        width: 56px;
+                        height: 56px;
+                        viewbox-width: 100;
+                        viewbox-height: 100;
+                        fill: root.failure-arrears ? Theme.error-container : Theme.warning-container;
+                        commands: "M64.9,14.0 Q89.6,10.4 86.0,35.1 Q106.0,50.0 86.0,64.9 Q89.6,89.6 64.9,86.0 Q50.0,106.0 35.1,86.0 Q10.4,89.6 14.0,64.9 Q-6.0,50.0 14.0,35.1 Q10.4,10.4 35.1,14.0 Q50.0,-6.0 64.9,14.0 Z";
+                    }
+
+                    Path {
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 22px;
+                        height: 22px;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        stroke: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
-                        stroke-width: 2px;
+                        stroke: root.failure-arrears ? Theme.on-error-container : Theme.on-warning-container;
+                        stroke-width: 2.2px;
                         stroke-line-cap: round;
                         stroke-line-join: round;
                         commands: "M12 3 L21.5 20 H2.5 Z M12 9.5 V14 M12 16.8 V17";
                     }
                 }
-                Text {
-                    horizontal-stretch: 1;
-                    text: root.failure-arrears ? "欠费、停机或服务受限" : root.is-zero-reminder ? "预计余额不足" : "预计欠费";
-                    color: root.failure-arrears ? Theme.danger-text : Theme.warning-text;
-                    font-size: 16.5px;
-                    font-weight: 700;
-                    vertical-alignment: center;
-                    wrap: word-wrap;
-                }
+            }
+
+            Text {
+                text: root.failure-arrears ? "欠费、停机或服务受限" : root.is-zero-reminder ? "预计余额不足" : "预计欠费";
+                color: Theme.heading-text;
+                font-size: 18px;
+                font-weight: 700;
+                horizontal-alignment: center;
+                wrap: word-wrap;
             }
 
             if root.arrears-message != "" : Text {
                 text: root.arrears-message;
-                color: Theme.heading-text;
+                color: Theme.body-text;
                 font-size: 13px;
+                horizontal-alignment: center;
                 wrap: word-wrap;
             }
 
             Text {
                 text: root.failure-arrears ? "请前往自助服务平台核对账号状态。" : "金额按本地规则估算，实际费用以自助服务平台为准。";
-                color: Theme.body-text;
+                color: Theme.muted-text;
                 font-size: 12.5px;
+                horizontal-alignment: center;
                 wrap: word-wrap;
             }
 
             Rectangle {
-                border-radius: 9px;
-                background: Theme.accent-soft;
+                border-radius: 14px;
+                background: Theme.surface-subtle;
                 border-width: 1px;
-                border-color: Theme.accent-border;
+                border-color: Theme.outline-variant;
 
                 HorizontalLayout {
-                    padding-top: 7px;
-                    padding-bottom: 7px;
-                    padding-left: 10px;
-                    padding-right: 10px;
+                    padding-top: 8px;
+                    padding-bottom: 8px;
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    alignment: center;
 
                     Text {
                         text: root.arrears-pay-url;
                         color: Theme.accent;
                         font-size: 12px;
                         font-weight: 600;
+                        horizontal-alignment: center;
                         wrap: word-wrap;
                     }
                 }
             }
 
             HorizontalLayout {
-                padding-top: 2px;
+                padding-top: 4px;
                 spacing: 10px;
 
                 close-button := ActionButton {
                     horizontal-stretch: 1;
-                    height: 38px;
+                    height: 48px;
                     kind: "secondary";
                     font-size: 13px;
                     text: "关闭";
@@ -140,10 +147,10 @@ export component ArrearsDialog inherits FocusScope {
 
                 pay-button := ActionButton {
                     horizontal-stretch: 1;
-                    height: 38px;
+                    height: 48px;
                     kind: "primary";
                     font-size: 13px;
-                    text: "前往缴费";
+                    symbol: "open"; text: "前往缴费";
                     clicked => {
                         root.open-pay-url-requested();
                     }

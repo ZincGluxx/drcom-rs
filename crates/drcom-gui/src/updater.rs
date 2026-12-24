@@ -141,10 +141,12 @@ impl State {
         self.dialog = dialog;
         self.message = format!("v{} 已通过大小和 SHA256 校验", package.candidate.version);
         self.details = format!(
-            "{}  ·  {}\n{}",
+            "SHA-256 · 已匹配\n{}\n\n{}  ·  {}\n{}  ·  {:.1} MiB",
+            package.verified_sha256(),
             package.candidate.kind.label(),
             package.source,
-            package.candidate.filename
+            package.candidate.filename,
+            package.candidate.size as f64 / 1048576.0,
         );
         if matches!(
             package.candidate.kind,

@@ -1,0 +1,1369 @@
+{
+  "before": [
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 3.8134,
+          "mean_ms": 3.1728125,
+          "n": 40,
+          "p50_ms": 3.0955000000000004,
+          "p95_ms": 3.7552000000000003,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 2.7150999999999996,
+          "mean_ms": 2.2884550000000004,
+          "n": 40,
+          "p50_ms": 2.2314000000000003,
+          "p95_ms": 2.5701,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 2.6249,
+          "mean_ms": 2.2452399999999995,
+          "n": 40,
+          "p50_ms": 2.2283,
+          "p95_ms": 2.5653,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 3.3195,
+          "mean_ms": 2.2400925000000003,
+          "n": 40,
+          "p50_ms": 2.1551,
+          "p95_ms": 2.5303,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 3.0669,
+          "mean_ms": 2.299035,
+          "n": 40,
+          "p50_ms": 2.2119,
+          "p95_ms": 2.6391999999999998,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.4651,
+          "mean_ms": 1.7252800000000001,
+          "n": 40,
+          "p50_ms": 1.6972999999999998,
+          "p95_ms": 1.8709,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 3.0722,
+          "mean_ms": 2.26052,
+          "n": 40,
+          "p50_ms": 2.2228,
+          "p95_ms": 2.5271,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 3.0194,
+          "mean_ms": 2.3560150000000006,
+          "n": 40,
+          "p50_ms": 2.2892,
+          "p95_ms": 2.9013,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 7.990499999999999,
+          "mean_ms": 2.6222650000000005,
+          "n": 40,
+          "p50_ms": 2.3153,
+          "p95_ms": 3.342,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 3.2101,
+          "mean_ms": 2.3560125,
+          "n": 40,
+          "p50_ms": 2.2931000000000004,
+          "p95_ms": 2.7675,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 2.8557,
+          "mean_ms": 2.185605000000001,
+          "n": 40,
+          "p50_ms": 2.0435000000000003,
+          "p95_ms": 2.7946999999999997,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 2.7623,
+          "mean_ms": 2.373096666666667,
+          "n": 60,
+          "p50_ms": 2.3398999999999996,
+          "p95_ms": 2.5796
+        },
+        "connected_light": {
+          "max_ms": 3.1681,
+          "mean_ms": 2.420895,
+          "n": 60,
+          "p50_ms": 2.3714999999999997,
+          "p95_ms": 2.7413
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 10.3298
+        }
+      }
+    },
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 4.4801,
+          "mean_ms": 3.1792350000000007,
+          "n": 40,
+          "p50_ms": 3.0543,
+          "p95_ms": 4.1278,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 2.8512,
+          "mean_ms": 2.2807125,
+          "n": 40,
+          "p50_ms": 2.2387,
+          "p95_ms": 2.5925000000000002,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 2.9059,
+          "mean_ms": 2.37256,
+          "n": 40,
+          "p50_ms": 2.3289999999999997,
+          "p95_ms": 2.763,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 2.8310000000000004,
+          "mean_ms": 2.2379524999999996,
+          "n": 40,
+          "p50_ms": 2.2014,
+          "p95_ms": 2.5638,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 3.2946999999999997,
+          "mean_ms": 2.4307825,
+          "n": 40,
+          "p50_ms": 2.2788,
+          "p95_ms": 3.2150999999999996,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.1055,
+          "mean_ms": 1.6843800000000002,
+          "n": 40,
+          "p50_ms": 1.6345999999999998,
+          "p95_ms": 1.9171,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 2.791,
+          "mean_ms": 1.7277675,
+          "n": 40,
+          "p50_ms": 1.6586,
+          "p95_ms": 2.0538000000000003,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 3.2662,
+          "mean_ms": 2.302597499999999,
+          "n": 40,
+          "p50_ms": 2.2078,
+          "p95_ms": 2.7982,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 2.7664,
+          "mean_ms": 2.3402075000000004,
+          "n": 40,
+          "p50_ms": 2.3017,
+          "p95_ms": 2.5914,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 3.2025,
+          "mean_ms": 2.2648475,
+          "n": 40,
+          "p50_ms": 2.1511,
+          "p95_ms": 2.9619,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 3.0546,
+          "mean_ms": 2.24665,
+          "n": 40,
+          "p50_ms": 2.1668,
+          "p95_ms": 2.9092,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 3.0964,
+          "mean_ms": 2.4905949999999994,
+          "n": 60,
+          "p50_ms": 2.4105,
+          "p95_ms": 2.9795999999999996
+        },
+        "connected_light": {
+          "max_ms": 2.8948,
+          "mean_ms": 2.461559999999999,
+          "n": 60,
+          "p50_ms": 2.4019000000000004,
+          "p95_ms": 2.7584
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 9.787099999999999
+        }
+      }
+    },
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 5.2286,
+          "mean_ms": 3.3191575,
+          "n": 40,
+          "p50_ms": 3.1706,
+          "p95_ms": 4.7589,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 2.7998,
+          "mean_ms": 2.25417,
+          "n": 40,
+          "p50_ms": 2.1998,
+          "p95_ms": 2.7220999999999997,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 3.0276,
+          "mean_ms": 2.2980650000000002,
+          "n": 40,
+          "p50_ms": 2.2390000000000003,
+          "p95_ms": 2.66,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 2.5545,
+          "mean_ms": 2.1681549999999996,
+          "n": 40,
+          "p50_ms": 2.1388000000000003,
+          "p95_ms": 2.3615,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 3.0962,
+          "mean_ms": 2.3141825000000003,
+          "n": 40,
+          "p50_ms": 2.2637,
+          "p95_ms": 2.5795000000000003,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.8745,
+          "mean_ms": 1.795955,
+          "n": 40,
+          "p50_ms": 1.6235,
+          "p95_ms": 2.5458,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 2.4992,
+          "mean_ms": 1.9708424999999994,
+          "n": 40,
+          "p50_ms": 1.9252,
+          "p95_ms": 2.2925,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 3.5057,
+          "mean_ms": 2.316605,
+          "n": 40,
+          "p50_ms": 2.2006,
+          "p95_ms": 3.1064,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 2.8842,
+          "mean_ms": 2.2891175000000006,
+          "n": 40,
+          "p50_ms": 2.2247999999999997,
+          "p95_ms": 2.72,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 2.8602,
+          "mean_ms": 2.2426500000000003,
+          "n": 40,
+          "p50_ms": 2.2114000000000003,
+          "p95_ms": 2.533,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 3.1491000000000002,
+          "mean_ms": 2.2204275000000004,
+          "n": 40,
+          "p50_ms": 2.1042,
+          "p95_ms": 2.7583,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 2.8857000000000004,
+          "mean_ms": 2.384996666666667,
+          "n": 60,
+          "p50_ms": 2.3526,
+          "p95_ms": 2.5886
+        },
+        "connected_light": {
+          "max_ms": 3.0864,
+          "mean_ms": 2.423685,
+          "n": 60,
+          "p50_ms": 2.3716000000000004,
+          "p95_ms": 2.7251
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 10.330300000000001
+        }
+      }
+    }
+  ],
+  "after": [
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 4.8918,
+          "mean_ms": 3.274375,
+          "n": 40,
+          "p50_ms": 3.1887,
+          "p95_ms": 3.4253,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 3.2292,
+          "mean_ms": 2.4794525,
+          "n": 40,
+          "p50_ms": 2.4139999999999997,
+          "p95_ms": 2.7701000000000002,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 3.2336,
+          "mean_ms": 2.4895050000000003,
+          "n": 40,
+          "p50_ms": 2.3851,
+          "p95_ms": 2.9952,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 2.9164,
+          "mean_ms": 2.6436575,
+          "n": 40,
+          "p50_ms": 2.6294,
+          "p95_ms": 2.8004000000000002,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 3.7333000000000003,
+          "mean_ms": 2.4562075,
+          "n": 40,
+          "p50_ms": 2.3164000000000002,
+          "p95_ms": 3.2517,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.5029000000000003,
+          "mean_ms": 1.8393074999999999,
+          "n": 40,
+          "p50_ms": 1.8014000000000001,
+          "p95_ms": 2.141,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 2.4229,
+          "mean_ms": 2.1244125000000005,
+          "n": 40,
+          "p50_ms": 2.0828,
+          "p95_ms": 2.3794,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 3.5128,
+          "mean_ms": 2.3907125000000002,
+          "n": 40,
+          "p50_ms": 2.2619,
+          "p95_ms": 3.0058,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 2.9324,
+          "mean_ms": 2.4662274999999996,
+          "n": 40,
+          "p50_ms": 2.4185,
+          "p95_ms": 2.8996999999999997,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 3.3396,
+          "mean_ms": 2.3631725000000006,
+          "n": 40,
+          "p50_ms": 2.2905,
+          "p95_ms": 2.7626999999999997,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 3.1418,
+          "mean_ms": 2.2683100000000005,
+          "n": 40,
+          "p50_ms": 2.2009,
+          "p95_ms": 2.9017,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "interactive": {
+        "recolor": {
+          "max_ms": 2.52,
+          "mean_ms": 1.9332749999999996,
+          "n": 40,
+          "p50_ms": 1.8814000000000002,
+          "p95_ms": 2.3419
+        },
+        "static": {
+          "max_ms": 2.6082,
+          "mean_ms": 2.00509,
+          "n": 30,
+          "p50_ms": 1.9364000000000001,
+          "p95_ms": 2.4413
+        },
+        "wallpaper_4k_jpeg": {
+          "max_ms": 17.6755,
+          "mean_ms": 16.919590000000003,
+          "n": 10,
+          "p50_ms": 16.8241,
+          "p95_ms": 17.6755
+        },
+        "wave": {
+          "max_ms": 2.7580999999999998,
+          "mean_ms": 2.3142466666666666,
+          "n": 30,
+          "p50_ms": 2.2355,
+          "p95_ms": 2.757
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 3.3873,
+          "mean_ms": 2.6221216666666662,
+          "n": 60,
+          "p50_ms": 2.5315,
+          "p95_ms": 3.1180000000000003
+        },
+        "connected_light": {
+          "max_ms": 3.3924,
+          "mean_ms": 2.571693333333333,
+          "n": 60,
+          "p50_ms": 2.5421,
+          "p95_ms": 2.843
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 10.251199999999999
+        }
+      }
+    },
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 5.1187000000000005,
+          "mean_ms": 3.3518399999999993,
+          "n": 40,
+          "p50_ms": 3.215,
+          "p95_ms": 4.3027,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 3.1427,
+          "mean_ms": 2.504265000000001,
+          "n": 40,
+          "p50_ms": 2.4528000000000003,
+          "p95_ms": 2.8408,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 2.8642,
+          "mean_ms": 2.459859999999999,
+          "n": 40,
+          "p50_ms": 2.4107,
+          "p95_ms": 2.7314000000000003,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 3.5638,
+          "mean_ms": 2.4945150000000003,
+          "n": 40,
+          "p50_ms": 2.4364999999999997,
+          "p95_ms": 2.7941,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 2.7597,
+          "mean_ms": 2.32819,
+          "n": 40,
+          "p50_ms": 2.2988,
+          "p95_ms": 2.6612,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.1754000000000002,
+          "mean_ms": 1.8136025000000007,
+          "n": 40,
+          "p50_ms": 1.7691000000000001,
+          "p95_ms": 2.1115,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 2.7491,
+          "mean_ms": 1.9498550000000001,
+          "n": 40,
+          "p50_ms": 1.9339,
+          "p95_ms": 2.1384,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 2.8466,
+          "mean_ms": 2.4113024999999997,
+          "n": 40,
+          "p50_ms": 2.3967,
+          "p95_ms": 2.6612,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 3.412,
+          "mean_ms": 2.4510199999999998,
+          "n": 40,
+          "p50_ms": 2.3651,
+          "p95_ms": 2.9469000000000003,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 3.1614999999999998,
+          "mean_ms": 2.4733650000000007,
+          "n": 40,
+          "p50_ms": 2.4217,
+          "p95_ms": 3.0511000000000004,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 2.8632000000000004,
+          "mean_ms": 2.2239925000000005,
+          "n": 40,
+          "p50_ms": 2.1803,
+          "p95_ms": 2.3636,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "interactive": {
+        "recolor": {
+          "max_ms": 2.4033,
+          "mean_ms": 1.824492500000001,
+          "n": 40,
+          "p50_ms": 1.7930000000000001,
+          "p95_ms": 2.1228000000000002
+        },
+        "static": {
+          "max_ms": 2.6449,
+          "mean_ms": 1.986586666666667,
+          "n": 30,
+          "p50_ms": 1.8938,
+          "p95_ms": 2.4162
+        },
+        "wallpaper_4k_jpeg": {
+          "max_ms": 16.730999999999998,
+          "mean_ms": 16.445369999999997,
+          "n": 10,
+          "p50_ms": 16.4227,
+          "p95_ms": 16.730999999999998
+        },
+        "wave": {
+          "max_ms": 4.3889000000000005,
+          "mean_ms": 2.3305800000000008,
+          "n": 30,
+          "p50_ms": 2.2361999999999997,
+          "p95_ms": 2.8139
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 3.2853000000000003,
+          "mean_ms": 2.5756349999999997,
+          "n": 60,
+          "p50_ms": 2.5067000000000004,
+          "p95_ms": 2.9093
+        },
+        "connected_light": {
+          "max_ms": 2.8876,
+          "mean_ms": 2.5214216666666673,
+          "n": 60,
+          "p50_ms": 2.4883,
+          "p95_ms": 2.7451
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 12.5388
+        }
+      }
+    },
+    {
+      "frames_40": {
+        "arrears_light": {
+          "max_ms": 3.9985999999999997,
+          "mean_ms": 3.2585225,
+          "n": 40,
+          "p50_ms": 3.2073,
+          "p95_ms": 3.5408000000000004,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_dark": {
+          "max_ms": 3.3814,
+          "mean_ms": 2.4465100000000004,
+          "n": 40,
+          "p50_ms": 2.3939,
+          "p95_ms": 2.9854,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connected_light": {
+          "max_ms": 2.9518,
+          "mean_ms": 2.429965,
+          "n": 40,
+          "p50_ms": 2.3717,
+          "p95_ms": 2.7541,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "connecting_light": {
+          "max_ms": 3.2068000000000003,
+          "mean_ms": 2.52208,
+          "n": 40,
+          "p50_ms": 2.4697,
+          "p95_ms": 2.8666,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "failure_expanded_light": {
+          "max_ms": 2.9568,
+          "mean_ms": 2.3651649999999997,
+          "n": 40,
+          "p50_ms": 2.3232,
+          "p95_ms": 2.6694,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "idle_360x410_dark": {
+          "max_ms": 2.2677,
+          "mean_ms": 1.8523950000000007,
+          "n": 40,
+          "p50_ms": 1.7586,
+          "p95_ms": 2.2251,
+          "scale": 1.0,
+          "size": [
+            360,
+            410
+          ]
+        },
+        "idle_light": {
+          "max_ms": 2.0690999999999997,
+          "mean_ms": 1.8463875000000005,
+          "n": 40,
+          "p50_ms": 1.8201999999999998,
+          "p95_ms": 2.0012,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_dark": {
+          "max_ms": 3.1497,
+          "mean_ms": 2.3271125,
+          "n": 40,
+          "p50_ms": 2.2802000000000002,
+          "p95_ms": 2.5513,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "network_tab_light": {
+          "max_ms": 3.4282000000000004,
+          "mean_ms": 2.592592500000001,
+          "n": 40,
+          "p50_ms": 2.533,
+          "p95_ms": 3.0087,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "settings_tab_light": {
+          "max_ms": 3.2398000000000002,
+          "mean_ms": 2.4505050000000006,
+          "n": 40,
+          "p50_ms": 2.3000999999999996,
+          "p95_ms": 3.1338,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        },
+        "update_light": {
+          "max_ms": 2.7263,
+          "mean_ms": 2.2467475000000006,
+          "n": 40,
+          "p50_ms": 2.1982999999999997,
+          "p95_ms": 2.4818000000000002,
+          "scale": 1.0,
+          "size": [
+            400,
+            500
+          ]
+        }
+      },
+      "interactive": {
+        "recolor": {
+          "max_ms": 3.3706,
+          "mean_ms": 1.9631075,
+          "n": 40,
+          "p50_ms": 1.8072,
+          "p95_ms": 2.6903
+        },
+        "static": {
+          "max_ms": 2.6627,
+          "mean_ms": 2.0151399999999997,
+          "n": 30,
+          "p50_ms": 1.9606,
+          "p95_ms": 2.4461
+        },
+        "wallpaper_4k_jpeg": {
+          "max_ms": 17.4646,
+          "mean_ms": 16.991329999999998,
+          "n": 10,
+          "p50_ms": 16.9469,
+          "p95_ms": 17.4646
+        },
+        "wave": {
+          "max_ms": 2.953,
+          "mean_ms": 2.47116,
+          "n": 30,
+          "p50_ms": 2.6222,
+          "p95_ms": 2.9478
+        }
+      },
+      "online_ticks_60": {
+        "connected_dark": {
+          "max_ms": 3.5462,
+          "mean_ms": 2.5465083333333336,
+          "n": 60,
+          "p50_ms": 2.4867,
+          "p95_ms": 2.9137999999999997
+        },
+        "connected_light": {
+          "max_ms": 2.8695,
+          "mean_ms": 2.46805,
+          "n": 60,
+          "p50_ms": 2.4308,
+          "p95_ms": 2.6628
+        }
+      },
+      "startup": {
+        "cold": {
+          "total_active_ms": 8.7816
+        }
+      }
+    }
+  ],
+  "tray": {
+    "mode": "isolated-offline-tray",
+    "sha256": "AF5E195A4227DDF4EBCBBF0CE22F3DC587E3877DB20D9E0B6A65EDDB508E8B25",
+    "seconds": 35.162,
+    "cpu_percent_one_core": 0.0,
+    "private_median_mib": 2.105,
+    "samples": [
+      {
+        "seconds": 0.006,
+        "private_bytes": 2207744,
+        "working_set": 12378112,
+        "threads": 6,
+        "handles": 166
+      },
+      {
+        "seconds": 5.027,
+        "private_bytes": 2207744,
+        "working_set": 12378112,
+        "threads": 6,
+        "handles": 166
+      },
+      {
+        "seconds": 10.037,
+        "private_bytes": 2207744,
+        "working_set": 12378112,
+        "threads": 6,
+        "handles": 166
+      },
+      {
+        "seconds": 15.05,
+        "private_bytes": 2207744,
+        "working_set": 12378112,
+        "threads": 6,
+        "handles": 166
+      },
+      {
+        "seconds": 20.064,
+        "private_bytes": 2207744,
+        "working_set": 12378112,
+        "threads": 6,
+        "handles": 166
+      },
+      {
+        "seconds": 25.08,
+        "private_bytes": 2117632,
+        "working_set": 12328960,
+        "threads": 3,
+        "handles": 166
+      },
+      {
+        "seconds": 30.09,
+        "private_bytes": 2117632,
+        "working_set": 12328960,
+        "threads": 3,
+        "handles": 166
+      },
+      {
+        "seconds": 35.103,
+        "private_bytes": 2117632,
+        "working_set": 12328960,
+        "threads": 3,
+        "handles": 166
+      }
+    ]
+  },
+  "window": {
+    "mode": "isolated-offline-window",
+    "sha256": "AF5E195A4227DDF4EBCBBF0CE22F3DC587E3877DB20D9E0B6A65EDDB508E8B25",
+    "seconds": 35.488,
+    "cpu_percent_one_core": 0.0441,
+    "private_median_mib": 4.68,
+    "samples": [
+      {
+        "seconds": 0.007,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 1.027,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 2.037,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 3.049,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 4.064,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 5.072,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 6.084,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 7.094,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 8.108,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 9.118,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 10.13,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 11.144,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 12.153,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 13.167,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 14.177,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 15.189,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 16.201,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 17.216,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 18.228,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 19.239,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 20.25,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 21.263,
+        "private_bytes": 4907008,
+        "working_set": 23932928,
+        "threads": 10,
+        "handles": 259
+      },
+      {
+        "seconds": 22.277,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 23.287,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 24.299,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 25.312,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 26.32,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 27.333,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 28.349,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 29.361,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 30.37,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 31.378,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 32.395,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 33.403,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 34.421,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      },
+      {
+        "seconds": 35.435,
+        "private_bytes": 4907008,
+        "working_set": 23937024,
+        "threads": 10,
+        "handles": 260
+      }
+    ]
+  },
+  "slint_sources_sha256": {
+    "before": "2e7fd212e47c5c3fa1cccc42b03eb03a454a481da9327317a9a0468f49bc9ab9",
+    "after": "38868e82b809cb99b271a030b1f44aec6ee0061f6f24f8e4abb37b4ff2037956"
+  },
+  "benchmark_sha256": "3fda72c7acd249259ef922482076daff44049f2f7219d721ce0321712ddadc94"
+}

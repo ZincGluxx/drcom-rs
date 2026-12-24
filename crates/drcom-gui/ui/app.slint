@@ -1,4 +1,6 @@
-import { ScrollView, ComboBox } from "std-widgets.slint";
+import { AppearanceView } from "views/appearance.slint";
+import { Wave, Heading, Emblem, TonalPanel, Caption } from "components/expressive.slint";
+import { ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, StatusPill, SegmentedTabs, SwitchRow } from "components/controls.slint";
 import { ConnectView } from "views/connect_view.slint";
@@ -26,11 +28,16 @@ export component AppTray inherits SystemTrayIcon {
     icon: @image-url("../assets/icon-32.png");
     tooltip: tray-tooltip;
     title: "DrCom 校园网助手";
+    in-out property <bool> connected;
+    callback disconnect-requested();
+    callback check-update-requested();
     callback show-requested();
     callback quit-requested();
     clicked => { show-requested(); }
     Menu {
         MenuItem { title: "显示主窗口"; activated => { show-requested(); } }
+        MenuItem { title: "断开连接"; enabled: connected; activated => { disconnect-requested(); } }
+        MenuItem { title: "检查更新"; activated => { check-update-requested(); } }
         MenuSeparator { }
         MenuItem { title: "退出程序"; activated => { quit-requested(); } }
     }
@@ -160,6 +167,8 @@ export component AppWindow inherits Window {
     in-out property <string> confirm-title;
     in-out property <string> confirm-action;
     in-out property <bool> confirm-danger;
+    in-out property <bool> confirm-portal;
+    in-out property <bool> confirm-network;
     in-out property <bool> is-previewing;
     in-out property <bool> saving;
     callback confirm-action-requested();
@@ -211,6 +220,7 @@ export component AppWindow inherits Window {
     callback import-file-requested();
     callback minimize-to-tray-toggled(bool);
     callback open-portal-on-login-toggled(bool);
+    callback revoke-portal-consent();
     callback open-portal-requested();
     callback disable-ipv6-toggled(bool);
     callback save-update-settings();
@@ -236,25 +246,29 @@ export component AppWindow inherits Window {
         if root.active-tab == 0 { root.reset-view(); }
     }
 
+    private property <int> import-count: (root.import-account ? 1 : 0) + (root.import-balance ? 1 : 0) + (root.import-network ? 1 : 0) + (root.import-mac ? 1 : 0);
     private property <bool> show-update: root.update-dialog-visible && !root.import-visible && root.confirm-title == "";
     private property <bool> show-task: root.show-update || root.import-visible || root.confirm-title != "";
     changed show-task => { root.show-password = false; }
 
+    // Keep navigation first in keyboard order while docking it at the bottom.
+    if !root.network-editor-visible && !root.show-task && !Theme.editing : SegmentedTabs {
+        y: root.height - self.height;
+        width: root.width;
+        active-tab <=> root.active-tab;
+    }
     VerticalLayout {
-        visible: !root.show-task;
+        visible: !root.show-task && !Theme.editing;
         x: 0px;
         y: 0px;
         width: root.width;
-        height: root.height;
-        padding-top: root.compact ? 6px : 12px;
-        spacing: root.compact ? 6px : 10px;
-
-        // The same header serves as a title bar on Linux, including compositors
-        // without server-side decorations. Keep the buttons outside the drag area.
-        HorizontalLayout {
+        height: root.height - (root.network-editor-visible ? 0px : 64px);
+        padding-top: root.compact ? 8px : 12px;
+        spacing: root.compact ? 6px : 8px;
+        if root.custom-chrome || (root.active-tab == 0 && !root.network-editor-visible) : HorizontalLayout {
             padding-left: 16px;
             padding-right: 16px;
-            height: 30px;
+            height: root.compact ? 36px : 34px;
             spacing: 8px;
 
             WindowMoveArea {
@@ -263,18 +277,23 @@ export component AppWindow inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     Rectangle {
-                        width: 26px;
+                        width: 28px;
+                        height: 28px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 10px;
+                        background: Theme.primary-container;
                         Image {
-                            width: 26px;
-                            height: 26px;
-                            y: (parent.height - self.height) / 2;
+                            width: 20px;
+                            height: 20px;
+                            x: 4px;
+                            y: 4px;
                             source: @image-url("../assets/icon-32.png");
                         }
                     }
                     Text {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        text: root.title;
+                        text: root.compact || root.session-active ? "DrCom" : root.title;
                         color: Theme.heading-text;
                         font-size: root.custom-chrome ? 14px : 16px;
                         font-weight: 700;
@@ -295,21 +314,19 @@ export component AppWindow inherits Window {
             if root.custom-chrome : HorizontalLayout {
                 spacing: 4px;
                 ActionButton {
-                    width: 32px;
+                    width: 30px;
                     height: 30px;
-                    kind: "ghost";
-                    ghost-text-color: Theme.heading-text;
-                    font-size: 18px;
+                    kind: "tonal";
+                    font-size: 16px;
                     text: "−";
                     accessible-label: "最小化";
                     clicked => { root.minimize-window-requested(); }
                 }
                 ActionButton {
-                    width: 32px;
+                    width: 30px;
                     height: 30px;
-                    kind: "ghost";
-                    ghost-text-color: Theme.heading-text;
-                    font-size: 18px;
+                    kind: "tonal";
+                    font-size: 16px;
                     text: "×";
                     accessible-label: "关闭";
                     clicked => { root.close(); }
@@ -317,17 +334,6 @@ export component AppWindow inherits Window {
             }
         }
 
-        // 3-Tab Segmented Bar
-        if !root.network-editor-visible : HorizontalLayout {
-            padding-left: 16px;
-            padding-right: 16px;
-
-            SegmentedTabs {
-                active-tab <=> root.active-tab;
-            }
-        }
-
-        // Main Scrollable Content
         content := ScrollView {
             vertical-stretch: 1;
             horizontal-scrollbar-policy: always-off;
@@ -349,6 +355,7 @@ export component AppWindow inherits Window {
                     username-edited() => { root.username-edited(); }
                     cancel-switch() => { root.cancel-switch(); }
                     sync-balance() => { root.import-webview-requested(); }
+                    animate-wave: !root.show-task && !root.arrears-dialog-visible;
                     compact: root.compact;
                     session-username: root.masked-session != "" ? root.masked-session : root.session-username;
                     connection-state: root.connection-state;
@@ -443,6 +450,8 @@ export component AppWindow inherits Window {
                     start-with-windows <=> root.start-with-windows;
                     minimize-to-tray <=> root.minimize-to-tray;
                     open-portal-on-login <=> root.open-portal-on-login;
+                    portal-consent: root.portal-consent;
+                    revoke-portal-consent => { root.revoke-portal-consent(); }
                     disable-ipv6 <=> root.disable-ipv6;
                     hide-after-login <=> root.hide-after-login;
                     theme-index <=> root.theme-index;
@@ -517,26 +526,25 @@ export component AppWindow inherits Window {
             padding-right: 16px;
             padding-bottom: 10px;
             Rectangle {
-                background: Theme.accent-soft;
-                border-width: 1px;
-                border-color: Theme.accent-border;
-                border-radius: 10px;
+                background: Theme.inverse-surface;
+                border-width: 0px;
+                border-radius: 16px;
                 HorizontalLayout {
-                    padding-left: 10px;
+                    padding-left: 12px;
                     padding-right: 8px;
-                    padding-top: 8px;
-                    padding-bottom: 8px;
+                    padding-top: 9px;
+                    padding-bottom: 9px;
                     spacing: 8px;
                     Rectangle {
-                        width: 14px;
+                        width: 15px;
                         background: transparent;
                         Path {
-                            width: 14px;
-                            height: 14px;
+                            width: 15px;
+                            height: 15px;
                             y: (parent.height - self.height) / 2;
                             viewbox-width: 24;
                             viewbox-height: 24;
-                            stroke: Theme.accent;
+                            stroke: Theme.inverse-on-surface;
                             stroke-width: 2px;
                             stroke-line-cap: round;
                             stroke-line-join: round;
@@ -549,22 +557,31 @@ export component AppWindow inherits Window {
                         wrap: char-wrap;
                         max-lines: 5;
                         overflow: elide;
-                        color: Theme.body-text;
+                        color: Theme.inverse-on-surface;
                         vertical-alignment: center;
                         font-size: 12px;
                     }
-                    Text {
-                        width: 38px;
-                        min-height: 26px;
-                        text: "关闭";
-                        color: Theme.accent;
-                        font-size: 12px;
-                        font-weight: 600;
-                        horizontal-alignment: center;
-                        vertical-alignment: center;
-                        TouchArea {
+                    Rectangle {
+                        width: 44px;
+                        height: 26px;
+                        y: (parent.height - self.height) / 2;
+                        border-radius: 13px;
+                        border-width: notice-close-ta.has-hover ? 1px : 0px;
+                        border-color: Theme.inverse-on-surface;
+                        background: transparent;
+                        notice-close-ta := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { root.notice = ""; }
+                        }
+                        Text {
+                            width: parent.width;
+                            height: parent.height;
+                            text: "关闭";
+                            color: Theme.inverse-on-surface;
+                            font-size: 12px;
+                            font-weight: 600;
+                            horizontal-alignment: center;
+                            vertical-alignment: center;
                         }
                     }
                 }
@@ -572,9 +589,16 @@ export component AppWindow inherits Window {
         }
     }
 
+    if Theme.editing && !root.show-task && !root.arrears-dialog-visible : AppearanceView {
+        width: root.width;
+        height: root.height;
+        saving: root.saving;
+        notice: root.notice;
+        apply => { root.save-appearance(); }
+    }
     if root.import-visible && !root.arrears-dialog-visible : TaskDialog {
-        title: root.preview-summary == "" ? "正在读取自助平台资料…" : "导入自助平台资料";
-        badge-text: root.preview-summary == "" ? "等待解析" : "自助平台";
+        title: root.preview-summary == "" ? "正在读取自助平台资料…" : "导入配置";
+        badge-text: root.preview-summary == "" ? "等待解析" : "已选 " + root.import-count + " 项";
         tone: "accent";
         cancel-label: "取消导入";
         confirm-label: root.preview-summary == "" ? "" : root.preview-switch && root.import-account ? "切换并导入" : "确认导入";
@@ -587,48 +611,63 @@ export component AppWindow inherits Window {
             text: root.preview-summary == "" ? "请在浏览器中登录并打开信息页，或在对话框中选择文件。随时可以取消。" : root.preview-summary;
         }
         if root.preview-switch && root.import-account : Rectangle {
-            border-radius: 10px;
-            background: Theme.warning-soft;
-            border-width: 1px;
-            border-color: Theme.warning-border;
+            border-radius: 16px;
+            background: Theme.warning-container;
+            border-width: 0px;
             HorizontalLayout {
-                padding: 9px;
+                padding: 10px;
                 Text {
                     text: "切换账号将清空表单里的原密码并关闭自动登录。保存新账号前，系统中的旧凭据会保留。";
-                    color: Theme.warning-text;
+                    color: Theme.on-warning-container;
                     font-size: 12px;
+                    font-weight: 500;
                     wrap: char-wrap;
                 }
             }
         }
-        if root.preview-owner != "" : SwitchRow {
-            title: root.preview-has-user ? "填入账号 " + root.preview-owner : "确认资料属于 " + root.preview-owner;
-            checked <=> root.import-account;
-            toggled(value) => {
-                if !value {
-                    root.import-balance = false;
-                    root.import-mac = false;
-                } else {
-                    root.import-balance = root.preview-has-balance;
-                    root.import-mac = root.preview-has-mac;
+        VerticalLayout {
+            spacing: 2px;
+            if root.preview-owner != "" : SwitchRow {
+                selection: true;
+                segment: (root.preview-has-balance || root.preview-has-mac || root.preview-has-network) ? "top" : "single";
+                title: root.preview-has-user ? "填入账号 " + root.preview-owner : "确认资料属于 " + root.preview-owner;
+                checked <=> root.import-account;
+                toggled(value) => {
+                    if !value {
+                        root.import-balance = false;
+                        root.import-mac = false;
+                    } else {
+                        root.import-balance = root.preview-has-balance;
+                        root.import-mac = root.preview-has-mac;
+                    }
                 }
             }
-        }
-        if root.preview-has-balance : SwitchRow {
-            title: "同步余额";
-            checked <=> root.import-balance;
-            enabled: root.import-account;
-        }
-        if root.preview-has-mac : SwitchRow {
-            title: "同步登记 MAC";
-            checked <=> root.import-mac;
-            enabled: root.import-account;
-        }
-        if root.preview-has-network : SwitchRow {
-            title: "填入网络编辑器";
-            enabled: !root.session-active;
-            subtitle: root.session-active ? "请先下线再导入网络参数" : "后续需单独确认系统网络修改";
-            checked <=> root.import-network;
+            if root.preview-has-balance : SwitchRow {
+                selection: true;
+                segment: (root.preview-has-mac || root.preview-has-network)
+                    ? (root.preview-owner != "" ? "middle" : "top")
+                    : (root.preview-owner != "" ? "bottom" : "single");
+                title: "同步余额";
+                checked <=> root.import-balance;
+                enabled: root.import-account;
+            }
+            if root.preview-has-mac : SwitchRow {
+                selection: true;
+                segment: root.preview-has-network
+                    ? ((root.preview-owner != "" || root.preview-has-balance) ? "middle" : "top")
+                    : ((root.preview-owner != "" || root.preview-has-balance) ? "bottom" : "single");
+                title: "同步登记 MAC";
+                checked <=> root.import-mac;
+                enabled: root.import-account;
+            }
+            if root.preview-has-network : SwitchRow {
+                selection: true;
+                segment: (root.preview-owner != "" || root.preview-has-balance || root.preview-has-mac) ? "bottom" : "single";
+                title: "填入网络编辑器";
+                enabled: !root.session-active;
+                subtitle: root.session-active ? "请先下线再导入网络参数" : "后续需单独确认系统网络修改";
+                checked <=> root.import-network;
+            }
         }
         if root.notice != "" : Text { text: root.notice; wrap: char-wrap; color: Theme.warning-text; }
     }
@@ -641,7 +680,46 @@ export component AppWindow inherits Window {
         danger: root.confirm-danger;
         cancelled => { root.cancel-action-requested(); }
         confirmed => { root.confirm-action-requested(); }
-        Text { text: root.confirm-message; color: Theme.body-text; wrap: char-wrap; }
+        TonalPanel {
+            background: Theme.warning-container;
+            VerticalLayout {
+                spacing: 10px;
+                padding: 16px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    Emblem { width: 48px; height: 48px; name: "warning"; tone: Theme.on-warning-container; ink: Theme.warning-container; }
+                    Heading { font-size: 18px; color: Theme.on-warning-container; text: root.confirm-portal ? "是否允许发送账号？" : root.confirm-network ? "网卡可能短暂断开" : "请确认操作"; }
+                }
+                Text {
+                    text: root.confirm-network ? "系统可能请求管理员权限，请先核对目标网卡和配置。" : root.confirm-message;
+                    color: Theme.on-warning-container; wrap: char-wrap;
+                }
+            }
+        }
+        if root.confirm-portal : VerticalLayout {
+            spacing: 2px;
+            for label[i] in ["发送内容", "记住选择", "撤回授权"] : Rectangle {
+                background: Theme.surface-subtle;
+                height: 48px; border-radius: 12px;
+                HorizontalLayout {
+                    padding-left: 14px; padding-right: 14px;
+                    Caption { text: label; font-size: 14px; }
+                    Heading { text: ["当前账号，不含密码", "仅保存在本机", "可随时在设置中撤回"][i]; font-size: 14px; horizontal-alignment: right; }
+                }
+            }
+        }
+        if root.confirm-network : Rectangle {
+            border-radius: 16px;
+            background: Theme.surface-subtle;
+            VerticalLayout {
+                padding: 14px;
+                spacing: 8px;
+                Heading { text: "核对网络配置"; font-size: 16px; }
+                Text { text: root.confirm-message; color: Theme.body-text; wrap: char-wrap; }
+            }
+        }
+        if root.confirm-network : Caption { text: "若需恢复原配置，请前往网络诊断。"; }
+
     }
 
     if root.show-update && !root.arrears-dialog-visible : TaskDialog {
@@ -660,36 +738,33 @@ export component AppWindow inherits Window {
             else if root.update-phase == 4 { root.install-update(); }
             else { root.check-update(); }
         }
-        Rectangle {
-            border-radius: 10px;
-            border-width: 1px;
-            background: root.update-phase == 4 ? Theme.online-soft : (root.update-phase == 5 ? Theme.danger-soft : Theme.accent-soft);
-            border-color: root.update-phase == 4 ? Theme.online-border : (root.update-phase == 5 ? Theme.danger-border : Theme.accent-border);
-            HorizontalLayout {
-                padding: 10px;
-                Text {
-                    text: root.update-status;
-                    font-size: 12.5px;
-                    font-weight: 600;
-                    color: root.update-phase == 4 ? Theme.online-text : (root.update-phase == 5 ? Theme.danger-text : Theme.accent);
-                    wrap: char-wrap;
+        TonalPanel {
+            background: root.update-phase == 4 ? Theme.tertiary-container : root.update-phase == 5 ? Theme.error-container : Theme.primary-container;
+            VerticalLayout {
+                spacing: 10px;
+                padding: 16px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    if root.update-phase != 3 : Emblem {
+                        name: root.update-phase == 4 ? "check" : root.update-phase == 5 ? "warning" : "download";
+                        width: 48px; height: 48px;
+                        tone: root.update-phase == 4 ? Theme.on-tertiary-container : Theme.accent;
+                        ink: root.update-phase == 4 ? Theme.tertiary-container : Theme.primary-button-text;
+                    }
+                    Text {
+                        text: root.update-status;
+                        font-size: root.update-phase == 3 ? 14px : 17px;
+                        font-weight: 700;
+                        color: root.update-phase == 4 ? Theme.on-tertiary-container : root.update-phase == 5 ? Theme.on-error-container : Theme.on-primary-container;
+                        wrap: char-wrap;
+                        vertical-alignment: center;
+                    }
                 }
-            }
-        }
-        if root.update-phase == 3 : Rectangle {
-            background: Theme.well-background;
-            border-width: 1px;
-            border-color: Theme.well-border;
-            height: 8px;
-            border-radius: 4px;
-            clip: true;
-            Rectangle {
-                x: 0px;
-                y: 0px;
-                height: parent.height;
-                width: parent.width * max(0, min(100, root.update-progress)) / 100;
-                background: @linear-gradient(90deg, Theme.accent-bot 0%, Theme.accent-top 100%);
-                border-radius: 4px;
+                if root.update-phase == 3 : VerticalLayout {
+                    spacing: 12px;
+                    Heading { text: root.update-progress + "%"; height: 62px; font-size: 48px; color: Theme.on-primary-container; }
+                    Wave { progress: root.update-progress; }
+                }
             }
         }
         if root.update-phase == 2 && root.update-kinds.length > 1 : Text {
@@ -698,26 +773,40 @@ export component AppWindow inherits Window {
             font-size: 12px;
             wrap: char-wrap;
         }
-        if root.update-phase == 2 && root.update-kinds.length > 1 : ComboBox {
-            model: root.update-kinds;
-            current-index <=> root.update-kind;
+        if root.update-phase == 2 && root.update-kinds.length > 1 : VerticalLayout {
+            spacing: 2px;
+            for name[i] in root.update-kinds : ActionButton {
+                text: name;
+                height: 48px;
+                symbol: root.update-kind == i ? "check" : "";
+                kind: root.update-kind == i ? "tonal" : "secondary";
+                clicked => { root.update-kind = i; }
+            }
         }
         if root.update-phase == 4 : Rectangle {
-            border-radius: 10px;
-            background: Theme.warning-soft;
-            border-width: 1px;
-            border-color: Theme.warning-border;
+            border-radius: 16px;
+            background: Theme.surface-subtle;
+            VerticalLayout {
+                padding: 14px;
+                Text { text: root.update-details; color: Theme.body-text; font-size: 13px; wrap: char-wrap; }
+            }
+        }
+        if root.update-phase == 4 : Rectangle {
+            border-radius: 16px;
+            background: Theme.warning-container;
+            border-width: 0px;
             HorizontalLayout {
-                padding: 9px;
+                padding: 10px;
                 Text {
                     text: "选择立即安装后，客户端会先正常下线。稍后安装可保持当前连接。";
-                    color: Theme.warning-text;
+                    color: Theme.on-warning-container;
                     font-size: 12px;
+                    font-weight: 500;
                     wrap: char-wrap;
                 }
             }
         }
-        Text { text: root.update-details; color: Theme.body-text; font-size: 12.5px; wrap: char-wrap; }
+        if root.update-phase != 4 : Text { text: root.update-details; color: Theme.body-text; font-size: 13px; wrap: char-wrap; }
     }
 
     if root.arrears-dialog-visible : ArrearsDialog {

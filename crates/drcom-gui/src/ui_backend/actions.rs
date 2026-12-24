@@ -22,7 +22,13 @@ impl Backend {
         let b = self.clone();
         window.on_save_appearance(move || {
             let Some(w) = b.ui() else { return };
-            let theme = match w.get_theme_index() {
+            let appearance = crate::appearance::selection(&w);
+            let index = if appearance.is_some() {
+                w.global::<crate::Theme>().get_draft_scheme()
+            } else {
+                w.get_theme_index()
+            };
+            let theme = match index {
                 1 => "light",
                 2 => "dark",
                 _ => "auto",
@@ -34,6 +40,7 @@ impl Backend {
                 .cloned();
             b.save(Command::SaveAppearance {
                 theme: theme.into(),
+                appearance,
                 hide_after_login: w.get_hide_after_login(),
                 adapter_id,
             });
@@ -112,6 +119,10 @@ impl Backend {
                 _ => return,
             };
             b.ask_network(Command::RestoreNetwork { mode }, title, "确认恢复");
+        });
+        let b = self.clone();
+        window.on_revoke_portal_consent(move || {
+            b.save(Command::SetPortalConsent { agreed: false });
         });
         let b = self.clone();
         window.on_open_portal_on_login_toggled(move |enabled| {
@@ -260,6 +271,7 @@ impl Backend {
         }
         let b = self.clone();
         std::thread::spawn(move || {
+            let revoke = matches!(command, Command::SetPortalConsent { agreed: false });
             let prefs = matches!(command, Command::SavePreferences { .. });
             let appearance = matches!(command, Command::SaveAppearance { .. });
             let account = matches!(command, Command::SaveAccount { .. });
@@ -279,6 +291,9 @@ impl Backend {
                     return;
                 };
                 w.set_saving(false);
+                if revoke {
+                    w.set_open_portal_on_login(s.settings.open_portal_on_login);
+                }
                 if prefs || account {
                     w.set_auto_login(
                         s.settings.auto_login && w.get_username().trim() == s.settings.username,
@@ -299,6 +314,7 @@ impl Backend {
                     apply_theme(&w, &s);
                     b.refresh_adapters();
                     if matches!(fb, CommandFeedback::SettingsSaved) {
+                        w.global::<crate::Theme>().invoke_close_editor();
                         notify(&w, "设置已保存");
                         return;
                     }
@@ -310,6 +326,8 @@ impl Backend {
 
     fn ask(&self, action: PendingAction, title: &str, message: &str, label: &str, danger: bool) {
         if let Some(w) = self.ui() {
+            w.set_confirm_portal(matches!(action, PendingAction::Portal { .. }));
+            w.set_confirm_network(matches!(action, PendingAction::Network(_)));
             set_mutex(&self.confirmation, Some(action));
             w.set_confirm_title(title.into());
             w.set_confirm_message(message.into());

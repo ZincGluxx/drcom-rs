@@ -1,0 +1,181 @@
+import { ScrollView } from "std-widgets.slint";
+import { Theme } from "../theme.slint";
+import { ActionButton, InputField, SwitchRow } from "../components/controls.slint";
+import { Emblem, Symbol, Caption, Heading } from "../components/expressive.slint";
+
+component Choice inherits Rectangle {
+    in property <color> paint;
+    in property <string> label;
+    private property <bool> selected: Theme.draft == paint;
+    height: 44px;
+    min-width: 0;
+    horizontal-stretch: 1;
+    border-radius: selected ? 14px : 22px;
+    animate border-radius { duration: Theme.spatial; easing: spring(0.8); }
+    background: paint;
+    accessible-role: checkbox;
+    accessible-label: label;
+    accessible-checked: selected;
+    border-width: focus.has-focus ? 3px : 1px;
+    border-color: focus.has-focus ? Theme.heading-text : Theme.outline.with-alpha(0.3);
+    focus := FocusScope {
+        key-pressed(e) => {
+            if e.text == Key.Return || e.text == " " { Theme.select-color(root.paint); return accept; }
+            return reject;
+        }
+    }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { focus.focus(); Theme.select-color(root.paint); }
+    }
+    if selected : Symbol {
+        width: 24px; height: 24px; name: "check";
+        ink: root.paint.red * 0.299 + root.paint.green * 0.587 + root.paint.blue * 0.114 > 145 ? #10141c : white;
+    }
+}
+
+export component AppearanceView inherits FocusScope {
+    in property <bool> saving;
+    in property <string> notice;
+    callback apply();
+    init => { cancel.focus(); }
+    key-pressed(e) => {
+        if e.text == Key.Escape { if !root.saving { Theme.close-editor(); } return accept; }
+        return reject;
+    }
+    enabled: !root.saving;
+    VerticalLayout {
+        padding: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            spacing: 6px;
+            ActionButton { width: 48px; text: "←"; font-size: 22px; kind: "ghost"; accessible-label: "返回"; clicked => { Theme.close-editor(); } }
+            Heading { text: "外观与颜色"; horizontal-stretch: 1; }
+            ActionButton {
+                width: 80px;
+                kind: "ghost";
+                text: "恢复默认";
+                clicked => {
+                    Theme.choose-source(0);
+                    Theme.select-color(#2563eb);
+                    Theme.draft-scheme = 0;
+                    Theme.draft-reduced = false;
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            for title[i] in ["跟随系统", "浅色", "深色"] : ActionButton {
+                horizontal-stretch: 1;
+                kind: Theme.draft-scheme == i ? "primary" : "secondary";
+                symbol: Theme.draft-scheme == i ? "check" : "";
+                corner-group: i == 0 ? "left" : i == 1 ? "middle" : "right";
+                text: title;
+                clicked => { Theme.draft-scheme = i; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 2px;
+            for title[i] in ["主题色", "壁纸颜色", "自定义"] : ActionButton {
+                horizontal-stretch: 1;
+                height: 44px;
+                kind: Theme.draft-source == i ? "primary" : "secondary";
+                symbol: Theme.draft-source == i ? "check" : "";
+                corner-group: i == 0 ? "left" : i == 1 ? "middle" : "right";
+                text: title;
+                clicked => { Theme.choose-source(i); }
+            }
+        }
+        if root.notice != "" : Caption { text: root.notice; color: Theme.danger-text; }
+        ScrollView {
+            vertical-stretch: 1;
+            horizontal-scrollbar-policy: always-off;
+            content-width: self.visible-width;
+            VerticalLayout {
+                spacing: 6px;
+                if Theme.draft-source == 0 : HorizontalLayout {
+                    height: 46px; spacing: 12px;
+                    Emblem { width: 46px; height: 46px; name: "palette"; }
+                    VerticalLayout {
+                        alignment: center;
+                        Heading { font-size: 16px; text: Theme.draft == #2563eb ? "图标蓝  #2563EB" : "主题色  " + Theme.hex; }
+                        Caption { text: Theme.draft == #2563eb ? "DrCom 默认主题" : "预设主题"; }
+                    }
+                }
+                if Theme.draft-source == 0 : HorizontalLayout {
+                    spacing: 10px;
+                    for c[i] in [#2563eb, #6742b9, #006b60, #8a4932, #934466, #555966] : Choice {
+                        paint: c;
+                        label: ["图标蓝", "紫罗兰", "深青", "陶土", "玫红", "石墨"][i];
+                    }
+                }
+                if Theme.draft-source == 0 : Caption { text: "背景、文字和按钮会随明暗模式调整。"; }
+                if Theme.draft-source == 1 : VerticalLayout {
+                    spacing: 6px;
+                    if Theme.swatches.length > 0 : Rectangle {
+                        height: 50px; border-radius: 20px; clip: true;
+                        Image { width: 100%; height: 100%; source: Theme.wall-image; image-fit: cover; }
+                        TouchArea {
+                            mouse-cursor: crosshair;
+                            clicked => {
+                                Theme.sample(self.mouse-x / self.width, self.mouse-y / self.height, self.width / self.height);
+                            }
+                        }
+                    }
+                    if Theme.wall-error != "" : Rectangle {
+                        background: Theme.warning-container; border-radius: 16px;
+                        HorizontalLayout {
+                            padding: 12px;
+                            Text { text: Theme.wall-error; color: Theme.on-warning-container; wrap: char-wrap; }
+                        }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        ActionButton { text: Theme.loading ? "正在取色…" : "读取当前壁纸"; enabled: !Theme.loading; kind: "tonal"; clicked => { Theme.read-wallpaper(false); } }
+                        ActionButton { text: "选择本地图片"; enabled: !Theme.loading; clicked => { Theme.read-wallpaper(true); } }
+                    }
+                    if Theme.swatches.length > 0 : HorizontalLayout {
+                        spacing: 8px;
+                        for sample[i] in Theme.swatches : Choice { paint: sample; label: "壁纸颜色 " + (i + 1); }
+                    }
+                    if Theme.swatches.length == 0 : Caption { text: "仅在本机取色，保存选中的颜色，不保存图片。"; }
+                }
+                if Theme.draft-source == 2 : VerticalLayout {
+                    spacing: 6px;
+                    HorizontalLayout {
+                        spacing: 10px;
+                        Rectangle { width: 40px; height: 40px; border-radius: 20px; background: Theme.draft; border-color: Theme.outline; border-width: 1px; }
+                        InputField { label: "十六进制颜色 HEX"; text <=> Theme.hex; edited => { Theme.edit-color(true); } }
+                    }
+                    HorizontalLayout {
+                        spacing: 6px;
+                        InputField { label: "R"; text <=> Theme.red; edited => { Theme.edit-color(false); } }
+                        InputField { label: "G"; text <=> Theme.green; edited => { Theme.edit-color(false); } }
+                        InputField { label: "B"; text <=> Theme.blue; edited => { Theme.edit-color(false); } }
+                    }
+                    Caption { color: Theme.valid ? Theme.muted-text : Theme.danger-text; text: Theme.valid ? "输入 6 位 HEX，或分别调整 RGB。" : "请输入 6 位 HEX 或 0 至 255 之间的整数。"; }
+                }
+                SwitchRow { row-height: 36px; title: "减少动态效果"; checked <=> Theme.draft-reduced; }
+            }
+        }
+        Rectangle {
+            height: 60px; border-radius: 20px; background: Theme.primary-container;
+            animate background { duration: Theme.fast; }
+            HorizontalLayout {
+                padding: 10px; spacing: 10px;
+                Emblem { width: 40px; height: 40px; tone: Theme.accent; ink: Theme.primary-button-text; }
+                Heading { text: "连接校园网"; font-size: 16px; color: Theme.on-primary-container; horizontal-stretch: 1; }
+                Caption { text: Theme.draft-source == 1 ? Theme.hex : "✓ 已连接"; color: Theme.on-primary-container; }
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            cancel := ActionButton { text: "取消"; height: 48px; width: 106px; clicked => { Theme.close-editor(); } }
+            ActionButton {
+                height: 48px; kind: "primary"; symbol: "check"; text: "应用配色";
+                enabled: !root.saving && Theme.valid && (Theme.draft-source != 1 || (!Theme.loading && (Theme.swatches.length > 0 || Theme.source == 1)));
+                clicked => { root.apply(); }
+            }
+        }
+    }
+}

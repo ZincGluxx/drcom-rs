@@ -13,6 +13,34 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// An applied seed, never a wallpaper path or the source image.
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ColorSource {
+    #[default]
+    Theme,
+    Wallpaper,
+    Custom,
+}
+
+#[derive(Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Appearance {
+    pub source: ColorSource,
+    pub rgb: [u8; 3],
+    #[serde(default)]
+    pub reduced_motion: bool,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            source: ColorSource::Theme,
+            rgb: [0x25, 0x63, 0xeb],
+            reduced_motion: false,
+        }
+    }
+}
+
 #[derive(Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(default)]
 pub struct Preferences {
@@ -52,7 +80,23 @@ pub struct Preferences {
     /// Missing on older clients, where both behaviors shared one option.
     pub hide_after_login: Option<bool>,
     pub theme: String,
+    pub appearance: Appearance,
     pub adapter_id: Option<String>,
+}
+
+#[cfg(test)]
+#[test]
+fn legacy_preferences_and_colour_metadata_round_trip() {
+    let mut prefs: Preferences = serde_json::from_str(r#"{"theme":"dark"}"#).unwrap();
+    assert_eq!(prefs.appearance, Appearance::default());
+    prefs.appearance = Appearance {
+        source: ColorSource::Wallpaper,
+        rgb: [180, 21, 94],
+        reduced_motion: true,
+    };
+    let result: Preferences = serde_json::from_slice(&serde_json::to_vec(&prefs).unwrap()).unwrap();
+    assert_eq!(result.appearance, prefs.appearance);
+    assert_eq!(result.theme, "dark");
 }
 
 impl Default for Preferences {
@@ -73,6 +117,7 @@ impl Default for Preferences {
             portal_consent: false,
             hide_after_login: None,
             theme: "auto".into(),
+            appearance: Appearance::default(),
             adapter_id: None,
         }
     }
@@ -228,6 +273,7 @@ pub struct MetadataUpdate {
     pub portal_consent: Option<bool>,
     pub hide_after_login: Option<bool>,
     pub theme: Option<String>,
+    pub appearance: Option<Appearance>,
     pub adapter_id: Option<Option<String>>,
     pub auto_login: Option<bool>,
     pub auto_reconnect: Option<bool>,
@@ -279,6 +325,9 @@ impl MetadataUpdate {
         }
         if let Some(value) = self.portal_consent {
             prefs.portal_consent = value;
+        }
+        if let Some(value) = self.appearance {
+            prefs.appearance = value;
         }
         if let Some(value) = self.theme {
             prefs.theme = value;

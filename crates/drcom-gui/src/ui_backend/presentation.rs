@@ -120,6 +120,7 @@ pub(super) fn apply_theme(w: &AppWindow, s: &Snapshot) {
         _ => 0,
     };
     w.set_theme_index(index);
+    crate::appearance::load(w, s.settings.appearance);
     w.set_hide_after_login(s.settings.hide_after_login);
     let scheme = match std::env::var("DRCOM_THEME").as_deref() {
         Ok("light") => 1,

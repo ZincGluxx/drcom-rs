@@ -29,6 +29,7 @@ struct DiskPreferences {
     portal_consent: bool,
     hide_after_login: Option<bool>,
     theme: String,
+    appearance: super::Appearance,
     adapter_id: Option<String>,
 }
 
@@ -61,6 +62,7 @@ impl DiskPreferences {
             portal_consent: prefs.portal_consent,
             hide_after_login: prefs.hide_after_login,
             theme: prefs.theme.clone(),
+            appearance: prefs.appearance,
             adapter_id: prefs.adapter_id.clone(),
         }
     }
@@ -81,6 +83,7 @@ impl DiskPreferences {
             portal_consent: self.portal_consent,
             hide_after_login: self.hide_after_login,
             theme: self.theme,
+            appearance: self.appearance,
             adapter_id: self.adapter_id,
         }
     }

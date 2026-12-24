@@ -15,6 +15,7 @@
 //! "hide the window but keep it around" path the single largest memory consumer
 //! in this process. The tray, the session and the timer survive on their own.
 
+mod appearance;
 mod platform;
 mod self_service_webview;
 mod single_instance;
@@ -274,6 +275,16 @@ fn main() -> Result<(), slint::PlatformError> {
     if let Some(tray) = &tray {
         let tray_open = Rc::clone(&open);
         tray.on_show_requested(move || tray_open());
+        let disconnect = Rc::clone(&backend);
+        tray.on_disconnect_requested(move || disconnect.disconnect());
+        let show = Rc::clone(&open);
+        let slot = Rc::clone(&window);
+        tray.on_check_update_requested(move || {
+            show();
+            if let Some(w) = slot.borrow().as_ref() {
+                w.invoke_check_update();
+            }
+        });
         let quit_backend = Rc::clone(&backend);
         tray.on_quit_requested(move || quit_backend.quit());
     }
@@ -387,6 +398,60 @@ mod theme_tests {
             assert_eq!(minimized.get(), 0);
         }
         app.hide().unwrap();
+    }
+
+    #[test]
+    fn custom_seeds_and_pencil_examples_keep_contrast() {
+        use drcom_core::preferences::{Appearance, ColorSource};
+        i_slint_backend_testing::init_no_event_loop();
+        let app = AppWindow::new().unwrap();
+        let theme = app.global::<Theme>();
+        for rgb in [
+            [255, 255, 255],
+            [0, 0, 0],
+            [189, 83, 53],
+            [0, 140, 121],
+            [255, 255, 0],
+            [255, 0, 0],
+            [0, 255, 0],
+            [0, 0, 255],
+            [128, 128, 128],
+            [37, 99, 235],
+        ] {
+            crate::appearance::load(
+                &app,
+                Appearance {
+                    source: ColorSource::Custom,
+                    rgb,
+                    reduced_motion: true,
+                },
+            );
+            for mode in 1..=2 {
+                theme.set_scheme_override(mode);
+                for (bg, fg) in [
+                    (theme.get_accent(), theme.get_primary_button_text()),
+                    (theme.get_accent_pressed(), theme.get_primary_button_text()),
+                    (theme.get_window_background(), theme.get_accent()),
+                    (
+                        theme.get_primary_container(),
+                        theme.get_on_primary_container(),
+                    ),
+                    (
+                        theme.get_secondary_container(),
+                        theme.get_on_secondary_container(),
+                    ),
+                    (
+                        theme.get_tertiary_container(),
+                        theme.get_on_tertiary_container(),
+                    ),
+                ] {
+                    assert!(
+                        contrast(bg, fg) >= 4.5,
+                        "seed {rgb:?}, mode {mode}, {bg:?}, {fg:?}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

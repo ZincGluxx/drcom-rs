@@ -1,10 +1,12 @@
 //! Render the real UI with synthetic data, without loading credentials or networking.
 //!
 //! Usage: `ui_preview <out.png> [400] [500] [mode] [auto|light|dark]`.
+//! Run the software-rendering benchmark with `ui_preview --bench results.json`.
 //! Supported modes: `idle` (default), `connected`, `failure`, `arrears`,
 //! `network-tab`, `settings-tab`, `settings-no-tray`, `network`.
 //! Additional states: offline, connecting, notice, editor, failure-expanded, long-network,
-//! saved-account, switch-account, recovery, import-preview, update.
+//! saved-account, switch-account, recovery, import-preview, update, download, verified,
+//! privacy, confirm-ipv4, appearance, custom, wallpaper, wallpaper-error.
 //! Verify the actual client area at the current DPI, including the default size.
 //! `light`/`dark` override the client palette only; no OS settings are changed.
 use slint::ComponentHandle;
@@ -24,28 +26,15 @@ fn ui_font_family() -> &'static str {
     }
 }
 
-fn main() -> PreviewResult {
-    let mut args = std::env::args().skip(1);
-    let destination = args.next().ok_or("provide an output PNG path")?;
-    let width: u32 = args
-        .next()
-        .unwrap_or_else(|| CLIENT_SIZE.0.to_string())
-        .parse()?;
-    let height: u32 = args
-        .next()
-        .unwrap_or_else(|| CLIENT_SIZE.1.to_string())
-        .parse()?;
-    if !(360..=540).contains(&width) || !(410..=700).contains(&height) {
-        return Err("choose a client size from 360×410 to 540×700 logical pixels".into());
-    }
-    let mode = args.next().unwrap_or_else(|| "idle".into());
-    let scheme = match args.next().as_deref() {
-        None | Some("auto") => 0,
-        Some("light") => 1,
-        Some("dark") => 2,
-        Some(other) => return Err(format!("unknown colour scheme: {other}").into()),
-    };
-    let app = AppWindow::new()?;
+#[cfg(not(test))]
+#[allow(dead_code)]
+#[path = "../src/appearance.rs"]
+mod appearance;
+#[cfg(not(test))]
+#[path = "ui_preview/bench.rs"]
+mod bench;
+
+fn configure(app: &AppWindow, mode: &str, scheme: i32) -> PreviewResult {
     app.global::<Theme>().set_scheme_override(scheme);
     app.set_ui_font_family(ui_font_family().into());
     app.set_app_version(env!("CARGO_PKG_VERSION").into());
@@ -59,7 +48,7 @@ fn main() -> PreviewResult {
     app.set_dns("10.0.0.1, 1.1.1.1".into());
     app.set_ipv6("2001:db8::1234".into());
 
-    match mode.as_str() {
+    match mode {
         "connected" => {
             app.set_session_username("示例账号".into());
             app.set_online(true);
@@ -222,6 +211,7 @@ fn main() -> PreviewResult {
         }
         "offline" => {
             app.set_adapter_available(false);
+            app.set_ipv4_address("--".into());
             app.set_adapter_name("未检测到物理网卡".into());
             app.set_status_detail(
                 "没有找到可用的网络连接，请插好网线或连接校园 Wi-Fi 后刷新".into(),
@@ -237,10 +227,131 @@ fn main() -> PreviewResult {
             app.set_active_tab(1);
             app.invoke_notify(r"报告已导出到 C:\Users\Example\Documents\DrCom\drcom-diagnostics-20261212-154500.txt".into());
         }
+        "appearance" | "custom" | "wallpaper" | "wallpaper-error" => {
+            let t = app.global::<Theme>();
+            t.set_editing(true);
+            t.set_draft_scheme(scheme);
+            if mode == "custom" {
+                t.set_draft_source(2);
+                t.set_draft(slint::Color::from_rgb_u8(0, 140, 121));
+                t.set_hex("#008C79".into());
+                t.set_red("0".into());
+                t.set_green("140".into());
+                t.set_blue("121".into());
+            } else if mode.starts_with("wallpaper") {
+                t.set_draft_source(1);
+                if mode == "wallpaper-error" {
+                    t.set_wall_error(
+                        "无法读取当前壁纸，已保留原配色。可选择本地图片或重试。".into(),
+                    );
+                } else {
+                    t.set_draft(slint::Color::from_rgb_u8(189, 83, 53));
+                    t.set_hex("#BD5335".into());
+                    // Synthetic landscape, independent of the user's desktop.
+                    let colors = [
+                        [189, 83, 53],
+                        [255, 181, 132],
+                        [255, 229, 165],
+                        [97, 64, 111],
+                        [45, 48, 84],
+                        [23, 38, 64],
+                    ];
+                    let image = image::RgbImage::from_fn(480, 90, |x, y| {
+                        let (x, y) = (x as f32, y as f32);
+                        let index = if y > 78. + 9. * (x / 55.).sin() {
+                            5
+                        } else if y > 61. + 14. * (x / 45. + 2.).sin() {
+                            4
+                        } else if y > 46. + 9. * (x / 29.).sin() {
+                            3
+                        } else if (x - 335.).powi(2) + (y - 37.).powi(2) < 22. * 22. {
+                            2
+                        } else if y > 25. {
+                            1
+                        } else {
+                            0
+                        };
+                        image::Rgb(colors[index])
+                    });
+                    t.set_wall_image(slint::Image::from_rgb8(
+                        slint::SharedPixelBuffer::clone_from_slice(image.as_raw(), 480, 90),
+                    ));
+                    t.set_swatches(slint::ModelRc::new(slint::VecModel::from(
+                        colors
+                            .map(|[r, g, b]| slint::Color::from_rgb_u8(r, g, b))
+                            .to_vec(),
+                    )));
+                }
+            }
+        }
+        "privacy" | "confirm-ipv4" => {
+            let portal = mode == "privacy";
+            app.set_confirm_portal(portal);
+            app.set_confirm_network(!portal);
+            app.set_confirm_danger(!portal);
+            app.set_confirm_title(
+                if portal {
+                    "校园网之窗隐私提示"
+                } else {
+                    "应用 IPv4 设置"
+                }
+                .into(),
+            );
+            app.set_confirm_message(if portal {"校园网之窗使用 HTTP。打开时会通过未加密的链接发送当前登录账号，网络中的其他人可能看到该账号。是否同意并记住此选择？"}else{"以太网 · Realtek PCIe GbE\n当前 DHCP，网关 10.0.0.254，DNS 自动\n应用后 10.0.0.9/24，网关 10.0.0.1，DNS 1.1.1.1"}.into());
+            app.set_confirm_action(
+                if portal {
+                    "同意并打开"
+                } else {
+                    "确认修改"
+                }
+                .into(),
+            );
+        }
+        "download" | "download-start" | "verified" => {
+            app.set_update_dialog_visible(true);
+            app.set_update_phase(if mode == "verified" { 4 } else { 3 });
+            app.set_update_status("DrCom v1.8.0 · Windows MSI".into());
+            app.set_update_progress(if mode == "download-start" { 5 } else { 64 });
+            app.set_update_details(if mode == "verified" {
+                "SHA-256 · 已匹配\n9f86d081884c7d659a2feaa0c55ad015a3bf4f1b2b0b822cd15d6c15b0f00a08\n\nDrCom-v1.8.0-x64.msi · 12.4 MiB"
+            } else {
+                "DrCom-v1.8.0-x64.msi · 12.4 MiB"
+            }.into());
+        }
         "idle" => {}
         _ => return Err(format!("unknown preview mode: {mode}").into()),
     }
 
+    Ok(())
+}
+
+fn main() -> PreviewResult {
+    let mut args = std::env::args().skip(1);
+    let destination = args.next().ok_or("provide an output PNG path")?;
+    #[cfg(not(test))]
+    if destination == "--bench" {
+        return bench::run(args.next().ok_or("provide a JSON output path")?);
+    }
+    let width: u32 = args
+        .next()
+        .unwrap_or_else(|| CLIENT_SIZE.0.to_string())
+        .parse()?;
+    let height: u32 = args
+        .next()
+        .unwrap_or_else(|| CLIENT_SIZE.1.to_string())
+        .parse()?;
+    if !(360..=540).contains(&width) || !(410..=700).contains(&height) {
+        return Err("choose a client size from 360×410 to 540×700 logical pixels".into());
+    }
+    let mode = args.next().unwrap_or_else(|| "idle".into());
+    let scheme = match args.next().as_deref() {
+        None | Some("auto") => 0,
+        Some("light") => 1,
+        Some("dark") => 2,
+        Some(other) => return Err(format!("unknown colour scheme: {other}").into()),
+    };
+    let app = AppWindow::new()?;
+    configure(&app, &mode, scheme)?;
     app.show()?;
     let size = slint::LogicalSize::new(width as f32, height as f32);
     if (width, height) != CLIENT_SIZE {
@@ -355,6 +466,26 @@ mod tests {
     fn advance(ms: u64) {
         i_slint_backend_testing::mock_elapsed_time(std::time::Duration::from_millis(ms));
         slint::platform::update_timers_and_animations();
+    }
+
+    #[test]
+    fn appearance_editor_escape_discards_preview_and_returns_to_settings() {
+        let app = app();
+        key(&app, Key::Tab);
+        key(&app, Key::LeftArrow);
+        key(&app, Key::Tab);
+        key(&app, Key::Return);
+        let theme = app.global::<Theme>();
+        assert!(theme.get_editing());
+        theme.set_draft_scheme(2);
+        theme.set_draft_reduced(true);
+        advance(1);
+        app.window()
+            .dispatch_event(WindowEvent::KeyReleased { text: "q".into() });
+        key(&app, Key::Escape);
+        assert!(!theme.get_editing());
+        assert!(!theme.get_reduced_motion());
+        assert_eq!(app.get_active_tab(), 2);
     }
 
     #[test]
@@ -491,7 +622,8 @@ mod tests {
         app.on_clear_password_requested(move || count.set(count.get() + 1));
         key(&app, Key::Tab);
         key(&app, Key::LeftArrow);
-        for _ in 0..9 {
+        // Appearance is now the first keyboard stop in Settings.
+        for _ in 0..10 {
             key(&app, Key::Tab);
         }
         key(&app, Key::Return);
@@ -501,6 +633,23 @@ mod tests {
         key(&app, Key::Tab);
         key(&app, Key::Return);
         assert_eq!(clears.get(), 1);
+    }
+
+    #[test]
+    fn settings_revoke_action_is_reachable_after_consent() {
+        let app = app();
+        app.set_portal_consent(true);
+        let calls = Rc::new(Cell::new(0));
+        let counter = calls.clone();
+        app.on_revoke_portal_consent(move || counter.set(counter.get() + 1));
+        key(&app, Key::Tab);
+        key(&app, Key::LeftArrow);
+        // Appearance, three startup switches and two app behaviour switches.
+        for _ in 0..7 {
+            key(&app, Key::Tab);
+        }
+        key(&app, Key::Return);
+        assert_eq!(calls.get(), 1);
     }
 
     #[test]
@@ -515,6 +664,7 @@ mod tests {
         key(&app, Key::LeftArrow);
         assert_eq!(app.get_active_tab(), 2);
         key(&app, Key::Tab);
+        key(&app, Key::Tab); // Appearance → automatic login.
         key(&app, " ");
         assert!(
             app.get_auto_login(),

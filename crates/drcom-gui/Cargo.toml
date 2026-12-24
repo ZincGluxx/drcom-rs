@@ -23,13 +23,8 @@ base64.workspace = true
 tempfile = "3"
 fastrand = "2"
 
-# Not used directly: this exists so that Cargo's feature unification turns on the
-# `png` codec of the `image` crate, which Slint pulls in through `std`
-# (`i-slint-core/image-decoders`) with no format features at all. Without it the
-# window/tray icons loaded from `@image-url` fail to decode at runtime. The
-# obvious alternative, Slint's own `image-default-formats`, also enables
-# `avif`/`exr`, dragging `ravif`/`rav1e` into the build for no benefit.
-image = { version = "0.25", default-features = false, features = ["png"] }
+# Limit desktop icon and wallpaper decoding to the formats used by the UI.
+image = { version = "0.25", default-features = false, features = ["png", "jpeg", "bmp"] }
 
 [target.'cfg(windows)'.dependencies]
 clipboard-win = "5.5"

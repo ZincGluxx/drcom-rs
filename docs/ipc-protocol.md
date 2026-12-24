@@ -190,6 +190,7 @@ drcom-daemon --listen 127.0.0.1:0 --no-startup-probe --no-auto-login
 | `disable_ipv6` / `ipv6_busy` | bool | IPv6 禁用状态和修改进度 |
 | `hide_after_login` | bool | 登录后自动隐藏。旧偏好无此项时沿用 `minimize_to_tray` |
 | `theme` | string | `auto`、`light` 或 `dark` |
+| `appearance` | object | `source` 取 `theme`、`wallpaper` 或 `custom`，`rgb` 为三个 0 至 255 的整数，`reduced_motion` 为布尔值。旧快照缺省为图标蓝、启用动效 |
 | `adapter_id` | string 或 null | 固定网卡的稳定 ID，`null` 表示自动选择 |
 
 **快照没有密码字段。** 密码只在 `login` / `save_account` / `save_settings` 命令里出现（见 §13）。
@@ -388,7 +389,7 @@ drcom-daemon --listen 127.0.0.1:0 --no-startup-probe --no-auto-login
 | `{"command":"set_portal_consent","agreed":false}` | 用户明确授权时传 `true`。撤销许可同时关掉自动打开公告 |
 | `{"command":"clear_saved_password","username":"demo","auto_reconnect":true,"minimize_to_tray":true,"open_portal_on_login":false,"disable_ipv6":false}` | 清除对应保存账号的密码并关闭自动登录，取消当前自动重试。无需发送原密码 |
 
-`save_preferences` 的 `autostart` 可能写入系统自启动。手动和自动打开校园网之窗都会通过 HTTP URL 传送当前账号。应先解释风险，用户同意后才发 `set_portal_consent`，再按其选择保存 `open_portal_on_login`。`save_appearance` 会同时保存三个设置，切换网卡前应结束会话和正在进行的任务。列举稳定网卡 ID 的 `adapter_choices()` 仅进程内可用。
+`save_preferences` 的 `autostart` 可能写入系统自启动。手动和自动打开校园网之窗都会通过 HTTP URL 传送当前账号。应先解释风险，用户同意后才发 `set_portal_consent`，再按其选择保存 `open_portal_on_login`。`save_appearance` 同时保存明暗模式、登录后隐藏和网卡选择，切换网卡前应结束会话和正在进行的任务。可附加 `"appearance":{"source":"theme","rgb":[37,99,235],"reduced_motion":false}`，省略该对象时保留原配色与动效偏好。列举稳定网卡 ID 的 `adapter_choices()` 仅进程内可用。
 
 ### 8.3 预览、确认与取消导入
 

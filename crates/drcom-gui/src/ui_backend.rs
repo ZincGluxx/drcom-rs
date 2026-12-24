@@ -141,6 +141,11 @@ impl Backend {
             let _ = slint::invoke_from_event_loop(move || match notification {
                 Notification::State { snapshot } => {
                     online.store(update_online(&snapshot), Ordering::Release);
+                    if let Some(icon) = tray.upgrade()
+                        && icon.get_connected() != snapshot.connection.online
+                    {
+                        icon.set_connected(snapshot.connection.online);
+                    }
                     if let Some(window) = upgrade(&ui) {
                         sync_session_username(&window, snapshot.connection.online, || {
                             service
@@ -197,6 +202,7 @@ impl Backend {
     /// carried went away with it.
     pub fn bind(&self, window: &AppWindow) {
         self.publish(window);
+        crate::appearance::bind(window);
         if let Some(updater) = &self.updater {
             updater.bind(window, &self.service);
         } else {
@@ -338,6 +344,10 @@ impl Backend {
         minimize
     }
 
+    pub fn disconnect(&self) {
+        self.service.execute(Command::Logout);
+    }
+
     /// Asks the service to log out and shut down. The event loop is not quit here:
     /// the service sends `Notification::ExitReady` once the logout packet (if any)
     /// has been sent, and the sink then quits the loop.
@@ -403,7 +413,7 @@ impl Backend {
 
         let disconnect = self.clone();
         window.on_disconnect_requested(move || {
-            disconnect.service.execute(Command::Logout);
+            disconnect.disconnect();
         });
 
         let quit = self.clone();

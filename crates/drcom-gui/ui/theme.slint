@@ -1,79 +1,178 @@
 import { Palette } from "std-widgets.slint";
 
-// Ceramic Native semantic design tokens derived from the platform colour scheme.
-// Custom controls bind directly to `Theme` instead of `std-widgets.slint`
-// native chrome so dark mode stays consistently dark across all platforms.
+// The colour editor owns a temporary seed. Closing it restores the applied roles.
 export global Theme {
-    // 0 = follow the system, 1 = force light, 2 = force dark.
-    in-out property <int> scheme-override: 0;
-    out property <bool> dark: scheme-override == 2
-        || (scheme-override != 1 && Palette.color-scheme == ColorScheme.dark);
+    in-out property <int> scheme-override;
+    in-out property <bool> editing;
+    in-out property <string> hex;
+    in-out property <string> red;
+    in-out property <string> green;
+    in-out property <string> blue;
+    in-out property <bool> valid: true;
+    in-out property <bool> loading;
+    in-out property <int> generation;
+    in-out property <[color]> swatches;
+    in-out property <image> wall-image;
+    in-out property <string> wall-error;
+    private property <image> empty-image;
+    callback edit-color(bool);
+    callback select-color(color);
+    callback read-wallpaper(bool);
+    callback sample(float, float, float);
+    public function close-editor() {
+        editing = false;
+        generation += 1;
+        swatches = [];
+        wall-image = empty-image;
+        wall-error = "";
+    }
+    public function begin-editor(index: int) {
+        draft-scheme = index;
+        draft-source = source;
+        draft-reduced = reduced-motion;
+        select-color(applied);
+        editing = true;
+    }
+    public function choose-source(index: int) {
+        if draft-source != index {
+            generation += 1;
+            draft-source = index;
+            wall-error = "";
+            select-color(index == source ? applied : index == 0 ? #2563eb : index == 2 ? #008c79 : applied);
+            if index == 1 && swatches.length == 0 { read-wallpaper(false); }
+            else if index == 1 && source != 1 { select-color(swatches[0]); }
+        }
+    }
+    in-out property <int> draft-scheme;
+    in-out property <int> source;
+    in-out property <int> draft-source;
+    in-out property <color> applied: #2563eb;
+    in-out property <color> draft: #2563eb;
+    in-out property <color> applied-ink: #2563eb;
+    in-out property <color> draft-ink: #2563eb;
+    in-out property <bool> reduced-motion;
+    in-out property <bool> draft-reduced;
+    out property <bool> reduce: editing ? draft-reduced : reduced-motion;
+    out property <duration> fast: reduce ? 0ms : 140ms;
+    out property <duration> spatial: reduce ? 0ms : 300ms;
+    private property <int> mode: editing ? draft-scheme : scheme-override;
+    out property <bool> dark: mode == 2 || (mode != 1 && Palette.color-scheme == ColorScheme.dark);
+    out property <color> seed: editing ? draft : applied;
+    private property <color> ink: editing ? draft-ink : applied-ink;
 
-    // Window & surface hierarchy
-    out property <color> window-background: dark ? #13151a : #f6f5f2;
-    out property <color> surface-background: dark ? #1b1e26 : #ffffff;
-    out property <color> surface-subtle: dark ? #14171d : #f7f6f3;
-    out property <color> surface-border: dark ? #2a303d : #e4e0d8;
-    out property <color> hero-background: dark ? #1a2640 : #eef3fe;
-    out property <color> divider: dark ? #252a36 : #e8e4dc;
-
-    // Typography
-    out property <color> heading-text: dark ? #f3f5f9 : #181a20;
-    out property <color> body-text: dark ? #c6ccd8 : #3f4552;
-    out property <color> muted-text: dark ? #9098a8 : #626875;
-
-    // Accent & primary action
-    out property <color> accent: dark ? #7ba4ff : #2557d6;
-    out property <color> accent-primary-bg: dark ? #2557d6 : #2557d6;
-    out property <color> accent-hover: dark ? #2e63e8 : #1e4bc2;
-    out property <color> accent-pressed: dark ? #1e4bc2 : #193fa3;
-    out property <color> accent-soft: dark ? #1b2742 : #ebf0fc;
-    out property <color> primary-button-text: #ffffff;
-
-    // Semantic statuses
-    out property <color> online-text: dark ? #5ce4aa : #0a7549;
-    out property <color> online-soft: dark ? #132d23 : #e6f6ee;
-    out property <color> warning-text: dark ? #fbbf24 : #8f5100;
-    out property <color> warning-soft: dark ? #2e2414 : #fff6e3;
-    out property <color> warning-border: dark ? #5c441b : #eed096;
-    out property <color> danger-text: dark ? #fa8585 : #bd2b33;
-    out property <color> danger-soft: dark ? #2d191d : #fdf0f0;
-    out property <color> danger-hover: dark ? #3a2026 : #fbe4e4;
-    out property <color> danger-border: dark ? #592a32 : #f0c9cc;
-
-    // Inputs & interactive controls
-    out property <color> input-background: dark ? #14171e : #f7f6f2;
-    out property <color> input-border: dark ? #2e3442 : #ddd8cf;
-    out property <color> control-background: dark ? #232833 : #eae7e0;
-    out property <color> control-hover: dark ? #2c3240 : #e2ded5;
-    out property <color> control-pressed: dark ? #353c4d : #d8d3c9;
-    out property <color> switch-track-off: dark ? #343b4a : #d4d0c7;
-    out property <color> switch-knob: dark ? #f3f5f9 : #ffffff;
-
-    // Ceramic Native extended tokens
-    out property <color> well-background: dark ? #0d0f13 : #eae7e0;
-    out property <color> well-border: dark ? #232834 : #dfdbd2;
-    out property <color> sub-panel-border: dark ? #252a36 : #e8e4dc;
-    out property <color> secondary-bg: dark ? #232833 : #ffffff;
-    out property <color> secondary-hover: dark ? #2b3140 : #f7f6f2;
-    out property <color> secondary-pressed: dark ? #333a4b : #eeebe4;
-    out property <color> secondary-border: dark ? #343b4a : #d9d5cc;
-    out property <color> accent-top: dark ? #3b70eb : #2e63e8;
-    out property <color> accent-bot: dark ? #2557d6 : #1f4ec4;
-    out property <color> accent-border: dark ? #2e4270 : #c8d6f7;
-    out property <color> online-dot: dark ? #19b878 : #0f9d63;
-    out property <color> online-top: dark ? #22c885 : #14b171;
-    out property <color> online-bot: dark ? #119961 : #0c8a56;
-    out property <color> online-border: dark ? #224a3a : #bde6d1;
-    out property <color> online-hero-top: dark ? #152b22 : #f1fbf6;
-    out property <color> online-hero-bot: dark ? #11221b : #e5f5ed;
-    out property <color> online-ring-outer: dark ? #19b8781f : #0f9d6318;
-    out property <color> online-ring-mid: dark ? #19b87833 : #0f9d6328;
-    out property <color> accent-ring-outer: dark ? #5c8eff1f : #2557d616;
-    out property <color> accent-ring-mid: dark ? #5c8eff33 : #2557d628;
-    out property <color> card-shadow: dark ? #00000048 : #1c1a160e;
-    out property <color> card-shadow-soft: dark ? #0000002e : #1c1a1609;
-    out property <color> accent-shadow: dark ? #122b6b5c : #2557d62c;
-    out property <color> tab-active-bg: dark ? #262b36 : #ffffff;
-    out property <color> tab-active-border: dark ? #343b4a : #dedad2;
+    // Pencil 01 and 07. Other seed colours use the same tonal hierarchy.
+    out property <color> window-background: seed == #2563eb ? (dark ? #10141c : #f8f9ff)
+        : seed == #bd5335 ? (dark ? #1b110e : #fff8f5) : seed == #008c79 ? (dark ? #0d1514 : #f3fbf8)
+        : (dark ? #10141c : #f8f9ff).mix(seed, 0.97);
+    out property <color> surface-background: seed == #2563eb ? (dark ? #0b0f17 : #ffffff)
+        : seed == #bd5335 ? (dark ? #150c09 : #ffffff) : seed == #008c79 ? (dark ? #08100f : #ffffff)
+        : (dark ? #0b0f17 : #ffffff).mix(seed, 0.97);
+    out property <color> surface-subtle: seed == #2563eb ? (dark ? #181c25 : #eff3ff)
+        : seed == #bd5335 ? (dark ? #251915 : #fff0ea) : seed == #008c79 ? (dark ? #151f1e : #eaf4f1)
+        : (dark ? #181c25 : #eff3ff).mix(seed, 0.97);
+    out property <color> surface-container: seed == #2563eb ? (dark ? #1d222c : #e9eefa)
+        : seed == #bd5335 ? (dark ? #2b1d19 : #fbe9e3) : seed == #008c79 ? (dark ? #1a2423 : #e4efec)
+        : (dark ? #1d222c : #e9eefa).mix(seed, 0.97);
+    out property <color> surface-container-high: seed == #2563eb ? (dark ? #272d37 : #e2e9f7)
+        : seed == #bd5335 ? (dark ? #352723 : #f5e3dd) : seed == #008c79 ? (dark ? #25302e : #dfebe8)
+        : (dark ? #272d37 : #e2e9f7).mix(seed, 0.97);
+    out property <color> surface-container-highest: seed == #2563eb ? (dark ? #323843 : #dbe3f1)
+        : seed == #bd5335 ? (dark ? #41312c : #efddd7) : seed == #008c79 ? (dark ? #303b39 : #d8e5e2)
+        : (dark ? #323843 : #dbe3f1).mix(seed, 0.97);
+    out property <color> accent: seed == #2563eb ? (dark ? #afc6ff : #2563eb)
+        : seed == #bd5335 ? (dark ? #ffb59c : #9a4023) : seed == #008c79 ? (dark ? #65dbc7 : #006b60)
+        : dark ? seed.mix(#fff, 0.36) : ink;
+    out property <color> primary-button-text: seed == #2563eb ? (dark ? #002c72 : #ffffff)
+        : seed == #bd5335 ? (dark ? #5b1a03 : #ffffff) : seed == #008c79 ? (dark ? #003731 : #ffffff)
+        : dark ? #09121e : #fff;
+    out property <color> primary-container: seed == #2563eb ? (dark ? #003fa3 : #dae6ff)
+        : seed == #bd5335 ? (dark ? #7b2b10 : #ffdbcf) : seed == #008c79 ? (dark ? #005047 : #93f4df)
+        : dark ? ink.mix(#080c15, 0.62) : seed.mix(#fff, 0.14);
+    out property <color> on-primary-container: seed == #2563eb ? (dark ? #dce8ff : #002f78)
+        : seed == #bd5335 ? (dark ? #ffdbcf : #631f06) : seed == #008c79 ? (dark ? #99f7e2 : #00463e)
+        : dark ? seed.mix(#fff, 0.09) : ink.mix(#050a14, 0.53);
+    out property <color> secondary: seed == #2563eb ? (dark ? #b7c9ec : #485f86)
+        : seed == #bd5335 ? (dark ? #e8beb0 : #77564b) : seed == #008c79 ? (dark ? #b0cdc6 : #46645e)
+        : dark ? seed.mix(#fff, 0.28) : ink;
+    out property <color> on-secondary: seed == #2563eb ? (dark ? #1a3053 : #ffffff)
+        : seed == #bd5335 ? (dark ? #44291f : #ffffff) : seed == #008c79 ? (dark ? #193732 : #ffffff)
+        : dark ? #151920 : #fff;
+    out property <color> secondary-container: seed == #2563eb ? (dark ? #31486d : #d0e1ff)
+        : seed == #bd5335 ? (dark ? #5d3f35 : #f3d0c2) : seed == #008c79 ? (dark ? #304d47 : #cce8e0)
+        : dark ? ink.mix(#151920, 0.48) : seed.mix(#fff, 0.19);
+    out property <color> on-secondary-container: seed == #2563eb ? (dark ? #e5efff : #132d55)
+        : seed == #bd5335 ? (dark ? #ffebe3 : #472b20) : seed == #008c79 ? (dark ? #d0efe7 : #133831)
+        : dark ? #f7f8ff : #141c2a;
+    out property <color> tertiary: seed == #2563eb ? (dark ? #62debb : #006b59)
+        : seed == #bd5335 ? (dark ? #75dac7 : #00685e) : seed == #008c79 ? (dark ? #edc34d : #725600)
+        : dark ? #62debb : #006b59;
+    out property <color> on-tertiary: seed == #2563eb ? (dark ? #00382d : #ffffff)
+        : seed == #bd5335 ? (dark ? #003731 : #ffffff) : seed == #008c79 ? (dark ? #3d2d00 : #ffffff)
+        : dark ? #00382d : #ffffff;
+    out property <color> tertiary-container: seed == #2563eb ? (dark ? #005142 : #99f6d6)
+        : seed == #bd5335 ? (dark ? #005048 : #a5f3e2) : seed == #008c79 ? (dark ? #564200 : #ffe292)
+        : dark ? #005142 : #99f6d6;
+    out property <color> on-tertiary-container: seed == #2563eb ? (dark ? #a4ffe0 : #00392d)
+        : seed == #bd5335 ? (dark ? #abf5e5 : #003d36) : seed == #008c79 ? (dark ? #ffe49a : #392900)
+        : dark ? #a4ffe0 : #00392d;
+    out property <color> heading-text: seed == #2563eb ? (dark ? #e0e6f3 : #141c2a)
+        : seed == #bd5335 ? (dark ? #f4e0d9 : #291812) : seed == #008c79 ? (dark ? #dbe6e3 : #101e1b)
+        : dark ? #e0e6f3 : #141c2a;
+    out property <color> body-text: seed == #2563eb ? (dark ? #c2c8d8 : #404858)
+        : seed == #bd5335 ? (dark ? #dcc1b8 : #55433d) : seed == #008c79 ? (dark ? #bccac7 : #3e4a48)
+        : dark ? #c2c8d8 : #404858;
+    out property <color> outline: seed == #2563eb ? (dark ? #8d95a6 : #727888)
+        : seed == #bd5335 ? (dark ? #a18b83 : #88736b) : seed == #008c79 ? (dark ? #889591 : #6e7b78)
+        : dark ? #8d95a6 : #727888;
+    out property <color> outline-variant: seed == #2563eb ? (dark ? #424857 : #c2c8d8)
+        : seed == #bd5335 ? (dark ? #55433d : #dcc1b8) : seed == #008c79 ? (dark ? #3f4a47 : #becac6)
+        : dark ? #424857 : #c2c8d8;
+    out property <color> warning: dark ? #ffb95c : #9c5700;
+    out property <color> warning-container: dark ? #5c3200 : #ffe0b5;
+    out property <color> on-warning-container: dark ? #ffe0b5 : #331900;
+    out property <color> danger-text: dark ? #ffd9df : #870022;
+    out property <color> on-error: dark ? #68001a : #ffffff;
+    out property <color> error-container: dark ? #8e0b29 : #ffd9df;
+    out property <color> on-error-container: dark ? #ffd9df : #41000f;
+    out property <color> inverse-surface: dark ? #e9e5f0 : #322f39;
+    out property <color> inverse-on-surface: dark ? #302d36 : #f5f0fb;
+    out property <color> muted-text: body-text;
+    out property <color> surface-border: outline-variant;
+    out property <color> hero-background: primary-container;
+    out property <color> divider: outline-variant;
+    out property <color> accent-primary-bg: accent;
+    out property <color> accent-hover: accent.mix(dark ? #fff : #001641, 0.92);
+    out property <color> accent-pressed: accent.mix(dark ? #fff : #001641, 0.86);
+    out property <color> accent-soft: primary-container;
+    out property <color> accent-border: secondary-container;
+    out property <color> online-text: on-tertiary-container;
+    out property <color> online-soft: tertiary-container;
+    out property <color> online-dot: tertiary;
+    out property <color> online-border: tertiary;
+    out property <color> warning-soft: warning-container;
+    out property <color> warning-border: warning;
+    out property <color> danger-soft: error-container;
+    out property <color> danger-hover: error-container.mix(on-error-container, 0.94);
+    out property <color> danger-border: danger-text;
+    out property <color> input-background: surface-container-highest;
+    out property <color> input-border: outline;
+    out property <color> control-background: surface-subtle;
+    out property <color> control-hover: surface-container-high;
+    out property <color> control-pressed: surface-container-highest;
+    out property <color> switch-track-off: surface-container-highest;
+    out property <color> switch-knob: outline;
+    out property <color> well-background: surface-container-high;
+    out property <color> well-border: outline-variant;
+    out property <color> sub-panel-border: outline-variant;
+    out property <color> secondary-bg: surface-container;
+    out property <color> secondary-hover: surface-container-high;
+    out property <color> secondary-pressed: surface-container-highest;
+    out property <color> secondary-border: outline-variant;
+    out property <color> card-shadow: #00000014;
+    out property <color> card-shadow-soft: #0000000a;
+    out property <color> tab-active-bg: secondary-container;
+    out property <color> tab-active-border: secondary;
+    out property <color> secondary-container-hover: secondary-container.mix(on-secondary-container, 0.92);
+    out property <color> secondary-container-pressed: secondary-container.mix(on-secondary-container, 0.88);
+    out property <color> warning-text: on-warning-container;
 }

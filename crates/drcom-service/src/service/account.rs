@@ -353,6 +353,7 @@ impl Service {
         prefs.portal_consent = old.portal_consent;
         prefs.hide_after_login = old.hide_after_login;
         prefs.theme = old.theme;
+        prefs.appearance = old.appearance;
         prefs.adapter_id = old.adapter_id;
         self.with_state(|s| {
             s.cancel_retries();
@@ -392,6 +393,7 @@ impl Service {
         theme: &str,
         hide_after_login: bool,
         adapter_id: Option<String>,
+        appearance: Option<drcom_core::preferences::Appearance>,
     ) -> Result<(), String> {
         if !matches!(theme, "auto" | "light" | "dark") {
             return Err("未知主题".into());
@@ -408,6 +410,7 @@ impl Service {
         let saved = self.persist_metadata(MetadataUpdate {
             hide_after_login: Some(hide_after_login),
             theme: Some(theme.into()),
+            appearance,
             adapter_id: Some(adapter_id.clone()),
             ..Default::default()
         });
@@ -422,6 +425,9 @@ impl Service {
         self.with_state(|s| {
             let p = s.remembered.get_or_insert_default();
             p.theme = theme.into();
+            if let Some(value) = appearance {
+                p.appearance = value;
+            }
             p.adapter_id = adapter_id;
             p.hide_after_login = Some(hide_after_login);
             if !hide_after_login {

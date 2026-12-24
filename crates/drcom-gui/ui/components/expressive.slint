@@ -1,0 +1,116 @@
+import { Theme } from "../theme.slint";
+
+export component Symbol inherits Rectangle {
+    in property <string> name;
+    in property <color> ink: Theme.accent;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 24;
+        viewbox-height: 24;
+        stroke: root.ink;
+        stroke-width: 2.2px;
+        stroke-line-cap: round;
+        stroke-line-join: round;
+        commands: root.name == "wifi" ? "M2 8 Q12 0 22 8 M5 12 Q12 6 19 12 M9 16 Q12 13 15 16 M12 20 v-0.4"
+            : root.name == "network" ? "M3 9 Q8 5 14 6 M20 8 L21 9 M7 14 L10 13 M16 13 L17 14 M12 18 L18 4 M11 19 L13 19"
+            : root.name == "settings" ? "M10 2 h4 l1 3 3 1 3 0 1 4 -2 2 2 2 -1 4 -3 0 -3 1 -1 3 h-4 l-1 -3 -3 -1 -3 0 -1 -4 2 -2 -2 -2 1 -4 3 0 3 -1 Z M12 8 a4 4 0 1 0 0 8 a4 4 0 1 0 0 -8"
+            : root.name == "palette" ? "M12 2 A10 10 0 0 0 12 22 C18 22 8 15 16 15 Q22 15 22 10 Q21 3 12 2 Z M6 11 v0.2 M9 7 v0.2 M14 6 v0.2 M18 10 v0.2"
+            : root.name == "person" ? "M12 3 a4 4 0 1 0 0 8 a4 4 0 1 0 0 -8 M4 21 v-2 c0 -7 16 -7 16 0 v2 Z"
+            : root.name == "lan" ? "M8 3 H16 V9 H8 Z M12 9 V13 M5 16 V13 H19 V16 M2 16 H8 V21 H2 Z M16 16 H22 V21 H16 Z"
+            : root.name == "power" ? "M12 2 V12 M6 6 A9 9 0 1 0 18 6"
+            : root.name == "check" ? "M4 12 L10 18 L21 6"
+            : root.name == "back" ? "M20 12 H4 M11 5 L4 12 L11 19"
+            : root.name == "open" ? "M10 5 H4 V20 H19 V14 M11 13 L21 3 M14 3 H21 V10"
+            : root.name == "download" ? "M12 3 V15 M6 10 L12 16 L18 10 M4 16 V21 H20 V16"
+            : root.name == "warning" ? "M12 2 L22 21 H2 Z M12 9 V14 M12 17 V17.1"
+            : "M4 11 A8 8 0 0 1 18 6 L20 8 M20 3 V8 H15 M20 13 A8 8 0 0 1 6 18 L4 16 M4 21 V16 H9";
+    }
+}
+
+export component Emblem inherits Rectangle {
+    in property <string> name: "wifi";
+    in property <color> tone: Theme.primary-container;
+    in property <color> ink: Theme.on-primary-container;
+    Path {
+        width: parent.width;
+        height: parent.height;
+        viewbox-width: 100;
+        viewbox-height: 106;
+        fill: root.tone;
+        commands: "M50 4c7 0 11 7 17 9 7 2 14-1 19 4 5 5 2 12 4 19 2 6 9 10 9 17 0 7-7 11-9 17-2 7 1 14-4 19-5 5-12 2-19 4-6 2-10 9-17 9-7 0-11-7-17-9-7-2-14 1-19-4-5-5-2-12-4-19-2-6-9-10-9-17 0-7 7-11 9-17 2-7-1-14 4-19 5-5 12-2 19-4 6-2 10-9 17-9z";
+    }
+    Symbol {
+        width: parent.width * 0.5;
+        height: parent.height * 0.5;
+        name: root.name;
+        ink: root.ink;
+    }
+}
+
+export component Wave inherits Rectangle {
+    in property <int> progress: -1;
+    in property <bool> active: true;
+    height: 16px;
+    // Throttle invalidation instead of requesting frames between discrete steps.
+    private property <int> phase;
+    Timer {
+        interval: 33ms;
+        running: root.active && !Theme.reduce && root.progress < 100;
+        triggered => { root.phase = Math.mod(root.phase + 1, 32); }
+    }
+    private property <length> filled: self.width * (progress < 0 ? 0.64 : clamp(progress, 0, 100) / 100);
+    animate filled { duration: Theme.fast; easing: ease-out; }
+    Rectangle {
+        x: min(parent.width, root.filled + 6px);
+        width: parent.width - self.x;
+        height: 8px;
+        border-radius: 4px;
+        background: Theme.secondary-container;
+    }
+    Rectangle {
+        x: 0px; width: root.filled; height: 16px;
+        clip: true;
+        if Theme.reduce : Rectangle { height: 8px; border-radius: 4px; background: Theme.accent; }
+        if !Theme.reduce : Path {
+            // Slint fits the viewbox inside the stroke. Include the stroke in
+            // both dimensions to preserve a 32 px period and avoid a blank lead.
+            x: -33.75px + root.phase * 1px; y: -1.75px;
+            width: 579.5px;
+            height: 19.5px;
+            viewbox-width: 576;
+            viewbox-height: 16;
+            stroke: Theme.accent;
+            stroke-width: 3.5px;
+            commands: "M0 8 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 ";
+        }
+    }
+    Rectangle { x: parent.width - 6px; width: 4px; height: 4px; border-radius: 2px; background: Theme.accent; }
+}
+
+export component Caption inherits Text {
+    color: Theme.body-text;
+    font-size: 12px;
+    min-width: 0px;
+    vertical-stretch: 0;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component Heading inherits Text {
+    color: Theme.heading-text;
+    font-size: 22px;
+    font-weight: 700;
+    min-width: 0px;
+    vertical-stretch: 0;
+    overflow: elide;
+    vertical-alignment: center;
+}
+
+export component TonalPanel inherits Rectangle {
+    background: Theme.primary-container;
+    border-top-left-radius: 32px;
+    border-top-right-radius: 32px;
+    border-bottom-left-radius: 12px;
+    border-bottom-right-radius: 12px;
+}

@@ -29,33 +29,30 @@ export component TaskDialog inherits FocusScope {
         background: Theme.window-background;
         TouchArea { }
         VerticalLayout {
-            padding: 14px;
+            padding: 16px;
             spacing: 12px;
 
             HorizontalLayout {
-                spacing: 9px;
+                spacing: 10px;
                 Rectangle {
-                    width: 30px;
-                    height: 30px;
+                    width: 36px;
+                    height: 36px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 9px;
-                    border-width: 1px;
-                    background: root.resolved-tone == "online" ? Theme.online-soft
-                        : (root.resolved-tone == "danger" ? Theme.danger-soft
-                        : (root.resolved-tone == "warning" ? Theme.warning-soft : Theme.accent-soft));
-                    border-color: root.resolved-tone == "online" ? Theme.online-border
-                        : (root.resolved-tone == "danger" ? Theme.danger-border
-                        : (root.resolved-tone == "warning" ? Theme.warning-border : Theme.accent-border));
+                    border-radius: 12px;
+                    border-width: 0px;
+                    background: root.resolved-tone == "online" ? Theme.tertiary-container
+                        : (root.resolved-tone == "danger" ? Theme.error-container
+                        : (root.resolved-tone == "warning" ? Theme.warning-container : Theme.primary-container));
                     Path {
-                        x: 7px;
-                        y: 7px;
-                        width: 16px;
-                        height: 16px;
+                        x: (parent.width - self.width) / 2;
+                        y: (parent.height - self.height) / 2;
+                        width: 18px;
+                        height: 18px;
                         viewbox-width: 24;
                         viewbox-height: 24;
-                        stroke: root.resolved-tone == "online" ? Theme.online-text
-                            : (root.resolved-tone == "danger" ? Theme.danger-text
-                            : (root.resolved-tone == "warning" ? Theme.warning-text : Theme.accent));
+                        stroke: root.resolved-tone == "online" ? Theme.on-tertiary-container
+                            : (root.resolved-tone == "danger" ? Theme.on-error-container
+                            : (root.resolved-tone == "warning" ? Theme.on-warning-container : Theme.on-primary-container));
                         stroke-width: 2px;
                         stroke-line-cap: round;
                         stroke-line-join: round;
@@ -70,33 +67,29 @@ export component TaskDialog inherits FocusScope {
                     horizontal-stretch: 1;
                     text: root.title;
                     font-weight: 700;
-                    font-size: 17px;
+                    font-size: 21px;
                     color: Theme.heading-text;
                     vertical-alignment: center;
                     wrap: char-wrap;
                 }
                 if root.badge-text != "" : Rectangle {
-                    height: 22px;
+                    height: 24px;
                     y: (parent.height - self.height) / 2;
-                    border-radius: 11px;
-                    border-width: 1px;
-                    background: root.resolved-tone == "online" ? Theme.online-soft
-                        : (root.resolved-tone == "danger" ? Theme.danger-soft
-                        : (root.resolved-tone == "warning" ? Theme.warning-soft : Theme.accent-soft));
-                    border-color: root.resolved-tone == "online" ? Theme.online-border
-                        : (root.resolved-tone == "danger" ? Theme.danger-border
-                        : (root.resolved-tone == "warning" ? Theme.warning-border : Theme.accent-border));
+                    border-radius: 12px;
+                    background: root.resolved-tone == "online" ? Theme.tertiary-container
+                        : (root.resolved-tone == "danger" ? Theme.error-container
+                        : (root.resolved-tone == "warning" ? Theme.warning-container : Theme.secondary-container));
                     HorizontalLayout {
-                        padding-left: 8px;
-                        padding-right: 8px;
+                        padding-left: 10px;
+                        padding-right: 10px;
                         Text {
                             text: root.badge-text;
                             font-size: 11px;
                             font-weight: 600;
                             vertical-alignment: center;
-                            color: root.resolved-tone == "online" ? Theme.online-text
-                                : (root.resolved-tone == "danger" ? Theme.danger-text
-                                : (root.resolved-tone == "warning" ? Theme.warning-text : Theme.accent));
+                            color: root.resolved-tone == "online" ? Theme.on-tertiary-container
+                                : (root.resolved-tone == "danger" ? Theme.on-error-container
+                                : (root.resolved-tone == "warning" ? Theme.on-warning-container : Theme.on-secondary-container));
                         }
                     }
                 }
@@ -104,22 +97,18 @@ export component TaskDialog inherits FocusScope {
 
             Rectangle {
                 vertical-stretch: 1;
-                background: Theme.surface-background;
-                border-radius: 14px;
-                border-width: 1px;
-                border-color: Theme.surface-border;
-                drop-shadow-color: Theme.card-shadow;
-                drop-shadow-offset-y: 2px;
-                drop-shadow-blur: 6px;
+                background: Theme.window-background;
+                border-radius: 24px;
+                border-width: 0px;
                 ScrollView {
-                    x: 2px;
-                    y: 2px;
-                    width: parent.width - 4px;
-                    height: parent.height - 4px;
+                    x: 4px;
+                    y: 4px;
+                    width: parent.width - 8px;
+                    height: parent.height - 8px;
                     horizontal-scrollbar-policy: always-off;
                     content-width: self.visible-width;
                     VerticalLayout {
-                        padding: 14px;
+                        padding: 2px;
                         spacing: 10px;
                         @children
                         Rectangle { vertical-stretch: 1; }
@@ -130,14 +119,15 @@ export component TaskDialog inherits FocusScope {
             HorizontalLayout {
                 spacing: 10px;
                 cancel := ActionButton {
-                    horizontal-stretch: 1;
-                    height: 38px;
+                    width: 116px;
+                    height: 48px;
+                    kind: "secondary";
                     text: root.cancel-label;
                     clicked => { root.cancelled(); }
                 }
                 if root.confirm-label != "" : ActionButton {
                     horizontal-stretch: 1;
-                    height: 38px;
+                    height: 48px;
                     kind: root.danger ? "danger" : "primary";
                     text: root.confirm-label;
                     enabled: root.confirm-enabled;

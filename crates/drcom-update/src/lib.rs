@@ -70,6 +70,13 @@ pub struct Download {
     pub source: String,
 }
 
+impl Download {
+    /// Digest of the downloaded package, already verified against the release.
+    pub fn verified_sha256(&self) -> &str {
+        &self.candidate.package.sha256
+    }
+}
+
 #[derive(Default, Serialize, Deserialize)]
 #[serde(default)]
 struct State {
