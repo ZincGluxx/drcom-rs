@@ -587,7 +587,13 @@ impl LoginSession {
     /// Waits for one datagram from the authentication server that answered the
     /// challenge; anything else is discarded, which is what stops a stray
     /// broadcast from being treated as a valid reply.
-    fn receive_from_server(&self, stage: &'static str) -> Result<Vec<u8>, SessionError> {
+    /// Only keepalive waits are cancellable here. Login may establish a
+    /// session that needs closing, and logout runs with stop already set.
+    fn receive_from_server(
+        &self,
+        stage: &'static str,
+        interruptible: bool,
+    ) -> Result<Vec<u8>, SessionError> {
         let expected = self.active_server()?;
         let transport = self.transport()?;
         let deadline = Instant::now() + self.config.request_timeout;
@@ -597,7 +603,11 @@ impl LoginSession {
                 .checked_duration_since(Instant::now())
                 .filter(|value| !value.is_zero())
                 .ok_or(SessionError::NoResponse(stage))?;
-            transport.set_read_timeout(Some(remaining))?;
+            transport.set_read_timeout(Some(if interruptible {
+                remaining.min(SLEEP_STEP)
+            } else {
+                remaining
+            }))?;
             match transport.receive(&mut buffer) {
                 Ok((length, source)) => {
                     if source == SocketAddr::V4(expected) {
@@ -610,12 +620,18 @@ impl LoginSession {
                         io::ErrorKind::WouldBlock | io::ErrorKind::TimedOut
                     ) =>
                 {
-                    return Err(SessionError::NoResponse(stage));
+                    if !interruptible {
+                        return Err(SessionError::NoResponse(stage));
+                    }
+                    // A poll timeout doesn't consume a keepalive attempt.
                 }
                 // A latched ICMP error from an earlier datagram says nothing
                 // about this reply, so keep waiting until the deadline.
-                Err(error) if crate::transport::is_transient_icmp(&error) => continue,
+                Err(error) if crate::transport::is_transient_icmp(&error) => {}
                 Err(error) => return Err(error.into()),
+            }
+            if interruptible && self.stopped() {
+                return Err(SessionError::Stopped);
             }
         }
     }
@@ -628,7 +644,9 @@ impl LoginSession {
             return;
         }
         let mut buffer = [0u8; 2048];
-        while let Ok((length, source)) = transport.receive(&mut buffer) {
+        while !self.stopped()
+            && let Ok((length, source)) = transport.receive(&mut buffer)
+        {
             if self
                 .active_server()
                 .is_ok_and(|expected| source == SocketAddr::V4(expected))
@@ -907,7 +925,7 @@ impl LoginSession {
             )));
             self.transport()?.send(server, &frame)?;
 
-            let datagram = match self.receive_from_server("登录") {
+            let datagram = match self.receive_from_server("登录", false) {
                 Ok(datagram) => datagram,
                 Err(SessionError::NoResponse(stage)) => {
                     events(SessionEvent::Note(format!("{stage} 响应超时")));
@@ -996,8 +1014,11 @@ impl LoginSession {
         let server = self.active_server()?;
         let packet = keepalive::primary_keepalive(self.first_digest, self.cookie, unix_seconds());
         for _ in 0..self.config.keepalive_retries {
+            if self.stopped() {
+                return Err(SessionError::Stopped);
+            }
             self.transport()?.send(server, &packet)?;
-            match self.receive_from_server("主保活") {
+            match self.receive_from_server("主保活", true) {
                 Ok(datagram) if datagram.first() == Some(&0x07) => {
                     self.adopt_keepalive_version(&datagram, events);
                     return Ok(());
@@ -1051,6 +1072,9 @@ impl LoginSession {
         let server = self.active_server()?;
         let mut last = Err(SessionError::NoResponse(keepalive_stage(packet_type)));
         for _ in 0..self.config.keepalive_retries {
+            if self.stopped() {
+                return Err(SessionError::Stopped);
+            }
             let packet = keepalive::build_packet_negotiated(
                 sequence,
                 tail,
@@ -1062,7 +1086,7 @@ impl LoginSession {
                 self.config.keepalive_checksum,
             );
             self.transport()?.send(server, &packet)?;
-            match self.receive_from_server(keepalive_stage(packet_type)) {
+            match self.receive_from_server(keepalive_stage(packet_type), true) {
                 Ok(datagram) => {
                     if is_message_packet(&datagram) {
                         events(SessionEvent::Note(format!(
@@ -1087,6 +1111,7 @@ impl LoginSession {
                     }
                     last = Ok(datagram);
                 }
+                Err(SessionError::Stopped) => return Err(SessionError::Stopped),
                 Err(error) => last = Err(error),
             }
         }
@@ -1191,7 +1216,10 @@ impl LoginSession {
                 return Ok(());
             }
             match self.keepalive_session(events) {
-                Ok(()) => return Ok(()),
+                Ok(()) | Err(SessionError::Stopped) => return Ok(()),
+                // Stop may race the final timeout. Always let run_online
+                // attempt the logout handshake before giving up the socket.
+                Err(SessionError::NoResponse(_)) if self.stopped() => return Ok(()),
                 Err(SessionError::NoResponse(stage)) => {
                     restarts = restarts.saturating_add(1);
                     if restarts >= self.config.keepalive_retries {
@@ -1249,7 +1277,7 @@ impl LoginSession {
         )
         .map_err(SessionError::LogoutPacket)?;
         self.transport()?.send(server, &frame)?;
-        match self.receive_from_server("下线") {
+        match self.receive_from_server("下线", false) {
             Ok(datagram) => events(SessionEvent::Note(format!(
                 "下线响应 0x{:02x}，{} 字节",
                 datagram.first().copied().unwrap_or_default(),
@@ -1793,53 +1821,95 @@ mod tests {
 
     #[test]
     fn stopping_during_keepalive_receive_still_sends_logout() {
+        // No remaining retry budget: a receive timeout must not win over stop.
+        check_stop_during_keepalive(1, false);
+        check_stop_during_keepalive(2, false);
+    }
+
+    #[test]
+    fn stopping_during_secondary_keepalive_skips_retries_and_logs_out() {
+        check_stop_during_keepalive(2, true);
+    }
+
+    fn check_stop_during_keepalive(retries: u8, secondary: bool) {
         let server = UdpTransport::bind(Ipv4Addr::LOCALHOST, 0).unwrap();
         server
-            .set_read_timeout(Some(Duration::from_millis(100)))
+            .set_read_timeout(Some(Duration::from_secs(5)))
             .unwrap();
-        let port = server.local_addr().unwrap().port();
-        let stop = Arc::new(AtomicBool::new(false));
-        let stop_server = stop.clone();
+        let mut config = session_config(server.local_addr().unwrap().port());
+        config.keepalive_retries = retries;
+        config.request_timeout = Duration::from_secs(3);
+        let mut session = LoginSession::new(config).unwrap();
+        // Exercise both the original external flag and the GUI's control.
+        let external = Arc::new(AtomicBool::new(false));
+        let legacy = retries == 2 && !secondary;
+        if legacy {
+            session.use_external_stop(external.clone());
+        }
+        let control = session.control();
         let worker = thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(5);
-            let mut buffer = [0u8; 2048];
-            while Instant::now() < deadline {
-                let Ok((length, SocketAddr::V4(client))) = server.receive(&mut buffer) else {
-                    continue;
-                };
-                if length == 0 {
-                    continue;
-                }
-                let reply = match buffer[0] {
-                    0x01 => Some(challenge_reply(
-                        buffer[1],
-                        u16::from_le_bytes([buffer[2], buffer[3]]),
-                    )),
-                    0x03 => {
-                        let mut reply = vec![0u8; 39];
-                        reply[0] = 0x04;
-                        reply[23..39].copy_from_slice(&COOKIE);
-                        Some(reply)
-                    }
-                    0xff => {
-                        stop_server.store(true, Ordering::Relaxed);
-                        None
-                    }
-                    0x06 => return true,
-                    _ => None,
-                };
-                if let Some(reply) = reply {
-                    server.send(client, &reply).unwrap();
-                }
-            }
-            false
+            let mut events = Vec::new();
+            let result = session.run(&mut |event| events.push(event));
+            (result, events)
         });
-        let mut session = LoginSession::new(session_config(port)).unwrap();
-        session.use_external_stop(stop);
-        session.run(&mut |_| {}).unwrap();
+
+        // Drive the peer one datagram at a time. Each receive has its own
+        // watchdog, independent of time spent on earlier protocol stages.
+        let receive = |stage: &str, kind: u8| {
+            let mut buffer = [0; 2048];
+            let (len, addr) = server
+                .receive(&mut buffer)
+                .unwrap_or_else(|e| panic!("waiting for {stage}: {e}"));
+            assert!(len > 0);
+            assert_eq!(buffer[0], kind, "unexpected packet during {stage}");
+            let SocketAddr::V4(client) = addr else {
+                unreachable!()
+            };
+            (client, buffer[..len].to_vec())
+        };
+        let challenge = |stage| {
+            let (client, request) = receive(stage, 0x01);
+            let nonce = u16::from_le_bytes([request[2], request[3]]);
+            server
+                .send(client, &challenge_reply(request[1], nonce))
+                .unwrap();
+            client
+        };
+        let client = challenge("initial challenge");
+        assert_eq!(receive("login", 0x03).0, client);
+        let mut reply = [0; 39];
+        reply[0] = 0x04;
+        reply[23..].copy_from_slice(&COOKIE);
+        server.send(client, &reply).unwrap();
+        assert_eq!(receive("primary keepalive", 0xff).0, client);
+        if secondary {
+            // A valid reply arriving after several polls must still be
+            // accepted without another primary ping.
+            thread::sleep(SLEEP_STEP * 3);
+            server
+                .send(client, &keepalive_reply(0, false, NEGOTIATED))
+                .unwrap();
+            assert_eq!(receive("type 1 keepalive", 0x07).0, client);
+        }
+        // Leave the receive unanswered. The only remaining ping is the
+        // mandatory logout preflight, followed by a fresh challenge.
+        if legacy {
+            external.store(true, Ordering::Relaxed);
+        } else {
+            control.stop();
+        }
+        assert_eq!(receive("logout ping", 0xff).0, client);
+        assert_eq!(challenge("logout challenge"), client);
+        let (source, frame) = receive("logout", 0x06);
+        assert_eq!(source, client);
+        assert_eq!(frame.len(), 80);
+        server.send(client, &[0x04]).unwrap();
+
+        let (result, events) = worker.join().unwrap();
+        assert_eq!(result, Ok(()), "{events:?}");
         assert!(
-            worker.join().unwrap(),
-            "stopping while awaiting keepalive must send the logout frame"
+            events.contains(&SessionEvent::Phase(SessionPhase::LoggedOut)),
+            "{events:?}"
         );
     }
 
