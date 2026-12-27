@@ -34,17 +34,21 @@ fn show(mode: &str, scheme: i32, width: u32, height: u32) -> AppWindow {
 }
 
 fn indicator(frame: &image::RgbaImage, color: slint::Color) -> u32 {
+    scaled_indicator(frame, color, 1.)
+}
+
+fn scaled_indicator(frame: &image::RgbaImage, color: slint::Color, scale: f32) -> u32 {
     // Just below the top of the pill, above the glyph and label.
-    let y = frame.height() - 64 + 8;
+    let y = frame.height() - (56. * scale).round() as u32;
     let pixels: Vec<_> = (0..frame.width())
         .filter(|&x| frame.get_pixel(x, y).0 == [color.red(), color.green(), color.blue(), 255])
         .collect();
     assert!(
-        (20..=56).contains(&pixels.len()),
+        (20. * scale..=57. * scale).contains(&(pixels.len() as f32)),
         "navigation pill missing or clipped at width {}",
         frame.width()
     );
-    pixels[pixels.len() / 2]
+    (pixels[pixels.len() / 2] as f32 / scale).round() as u32
 }
 
 #[test]
@@ -72,6 +76,35 @@ fn navigation_tracks_resize_and_interrupted_springs() {
         w.set_active_tab(0);
         assert!(indicator(&frame(&w, 1), color).abs_diff(60) <= 1);
         w.hide().unwrap();
+    }
+}
+
+#[test]
+fn navigation_settles_without_bouncing_back_at_fractional_scale() {
+    use slint::platform::WindowEvent;
+    init();
+    let w = show("settings-tab", 1, 540, 700);
+    let color = w.global::<Theme>().get_secondary_container();
+    let scale = 1.25;
+    w.window().dispatch_event(WindowEvent::ScaleFactorChanged {
+        scale_factor: scale,
+    });
+    // Slint 1.19's test adapter assumes 1x in set_size. Size the framebuffer
+    // first, then supply the logical dimensions as a desktop backend would.
+    let size = slint::LogicalSize::new(360., 420.);
+    w.window().set_size(size.to_physical(scale));
+    w.window().dispatch_event(WindowEvent::Resized { size });
+    let center = |ms| scaled_indicator(&frame(&w, ms), color, scale);
+    assert!(center(1).abs_diff(300) <= 1);
+    for (tab, target) in [(0, 60), (1, 180), (2, 300)] {
+        w.set_active_tab(tab);
+        center(1);
+        // Spring duration is the natural period, not a deadline. Sampling
+        // only the last frame misses a rebound out of the selected tab.
+        for ms in [260, 40, 40, 100, 180] {
+            let x = center(ms);
+            assert!(x.abs_diff(target) <= 2, "tab {tab} rebounded to {x}");
+        }
     }
 }
 

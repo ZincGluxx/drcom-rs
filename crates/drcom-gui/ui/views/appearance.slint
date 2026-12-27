@@ -11,7 +11,7 @@ component Choice inherits Rectangle {
     min-width: 0;
     horizontal-stretch: 1;
     private property <float> selection: selected ? 1 : 0;
-    animate selection { duration: Theme.spatial; easing: spring(0.8); }
+    animate selection { duration: Theme.spatial; easing: spring(0.2); }
     // Grow the hit area with the row, but keep the swatch square.
     Rectangle {
         width: min(root.width, root.height);

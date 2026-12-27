@@ -16,7 +16,7 @@ export component ActionButton inherits Rectangle {
     // Animate only the shape. A spring can overshoot, and the button can
     // resize mid-press when the window crosses the compact breakpoint.
     private property <float> press: pressed ? 1 : 0;
-    animate press { duration: Theme.spatial; easing: spring(0.8); }
+    animate press { duration: Theme.spatial; easing: spring(0.2); }
     private property <length> cap: min(self.width, self.height) / 2;
     private property <length> joint: min(8px, cap);
     private property <length> outer: cap - (cap - joint) * clamp(press, 0, 1);
@@ -290,7 +290,7 @@ export component ToggleSwitch inherits Rectangle {
     animate background { duration: Theme.fast; easing: ease-out; }
 
     private property <float> travel: checked ? 1 : 0;
-    animate travel { duration: Theme.spatial; easing: spring(0.8); }
+    animate travel { duration: Theme.spatial; easing: spring(0.2); }
     private property <float> position: clamp(travel, 0, 1);
     Rectangle {
         width: 16px + 8px * root.position;
@@ -484,7 +484,7 @@ export component SegmentedTabs inherits Rectangle {
     Rectangle {
         // Interpolate tab indices, never a stale pixel offset from a wider window.
         private property <float> slot: root.active-tab;
-        animate slot { duration: Theme.spatial; easing: spring(0.82); }
+        animate slot { duration: Theme.spatial; easing: spring(0.18); }
         x: root.width * (clamp(slot, 0, 2) + 0.5) / 3 - self.width / 2;
         y: 6px;
         width: 56px;
