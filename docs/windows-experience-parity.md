@@ -13,7 +13,7 @@
 | 校园网之窗 | 登录后可自动打开，在线可手动重试 | 依赖外部浏览器，见[平台说明](platforms.md#自助平台与校园网之窗) |
 | 网络编辑 | 相同 IPv4 / 掩码 / 网关 / DNS 表单、校验、忙碌状态及应用结果 | Win32 UAC、macOS 原生授权、Linux NetworkManager/polkit；macOS 地址与 DNS 可能部分应用，不承诺回滚 |
 | IPv6 切换 | 仅离线时应用，等待授权；失败不保存开关为成功 | macOS/Linux 的恢复动作设回自动，不恢复手动设置；Linux 需 NetworkManager 和图形授权代理 |
-| 关闭、静默启动、退出 | 关闭到后台保留会话；再次启动可唤回；应用内退出先走下线流程 | Windows 有托盘及 Linux（有托盘宿主或 Wayland）隐藏并释放窗口；macOS、Windows 无托盘和 Linux 无托盘 X11 保留最小化入口。不能保证 macOS 系统 Cmd-Q / Dock Quit 走下线 |
+| 关闭、静默启动、退出 | 关闭到后台保留会话；再次启动可唤回；应用内退出先走下线流程 | Windows、macOS 和 Linux 在有托盘时释放窗口，macOS 支持从 Dock 恢复。无托盘时，Linux Wayland 释放窗口，其余平台保留最小化入口 |
 | 自启与密码 | 「设置」页区分需保存和立即生效的选项。「清除密码」先聚焦「取消」，再单独确认清除。成功后保留账号并关闭自动登录 | DPAPI / Keychain / Secret Service，自启由各系统实现 |
 
 ## 可调窗口的本地验收（2026-12-12）

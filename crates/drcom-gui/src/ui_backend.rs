@@ -234,6 +234,17 @@ impl Backend {
         }
         set_mutex(&self.editing, window.get_username().trim().to_owned());
         let snapshot = self.service.snapshot();
+        // Reopening from the Dock must clear the temporary background message
+        // even when the service has no new status notification to send.
+        #[cfg(target_os = "macos")]
+        {
+            let note = if snapshot.tooltip.is_empty() {
+                &snapshot.connection.state_text
+            } else {
+                &snapshot.tooltip
+            };
+            set_tray_tooltip_cached(&self.tray, &self.last_tooltip, note);
+        }
         self.online
             .store(update_online(&snapshot), Ordering::Release);
         window.set_saving(self.saving.load(Ordering::Acquire));
@@ -331,7 +342,10 @@ impl Backend {
         self.service
             .execute(Command::SetMinimizeToTray { enabled: minimize });
         if minimize {
-            let note = if platform::has_tray_ui(self.tray.upgrade().is_some()) {
+            let has_tray = self.tray.upgrade().is_some();
+            let note = if cfg!(target_os = "macos") && has_tray {
+                "已在后台运行"
+            } else if platform::has_tray_ui(has_tray) {
                 "已最小化到托盘"
             } else {
                 "已最小化到后台"
@@ -1033,6 +1047,29 @@ fn tray_tooltip_text(note: &str) -> String {
 mod tests {
     use super::*;
     use drcom_service::ServiceOptions;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn reopening_restores_status_and_close_respects_the_live_setting() {
+        i_slint_backend_testing::init_no_event_loop();
+        // AppKit only permits native status items on the main thread.
+        let backend = Backend::new(None, Service::new(ServiceOptions::for_test()));
+        let window = AppWindow::new().unwrap();
+        backend.bind(&window);
+        let status = clone_mutex(&backend.last_tooltip);
+        window.set_minimize_to_tray(true);
+        assert!(backend.close_to_tray());
+        assert_ne!(clone_mutex(&backend.last_tooltip), status);
+        backend.unbind();
+        drop(window);
+
+        let reopened = AppWindow::new().unwrap();
+        backend.bind(&reopened);
+        assert_eq!(clone_mutex(&backend.last_tooltip), status);
+        reopened.set_minimize_to_tray(false);
+        assert!(!backend.close_to_tray());
+        assert!(!backend.take_release_request());
+    }
 
     #[test]
     fn connection_phase_ids_match_slint_contract() {

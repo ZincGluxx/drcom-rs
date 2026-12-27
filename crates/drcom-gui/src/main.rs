@@ -37,6 +37,16 @@ thread_local! {
     static QUIT:RefCell<Option<Rc<ui_backend::Backend>>> = const{RefCell::new(None)};
 }
 
+fn request_show() {
+    let _ = slint::invoke_from_event_loop(|| {
+        SHOW.with_borrow(|show| {
+            if let Some(open) = show {
+                open();
+            }
+        });
+    });
+}
+
 #[cfg(any(windows, target_os = "macos"))]
 fn request_quit() {
     let _ = slint::invoke_from_event_loop(|| {
@@ -289,15 +299,7 @@ fn main() -> Result<(), slint::PlatformError> {
         tray.on_quit_requested(move || quit_backend.quit());
     }
 
-    instance.listen(|| {
-        let _ = slint::invoke_from_event_loop(|| {
-            SHOW.with_borrow(|show| {
-                if let Some(open) = show {
-                    open();
-                }
-            })
-        });
-    });
+    instance.listen(request_show);
     #[cfg(windows)]
     if let Err(error) = instance.listen_for_quit(request_quit) {
         eprintln!("无法监听安装程序退出请求：{error}");
