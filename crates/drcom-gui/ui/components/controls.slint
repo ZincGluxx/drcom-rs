@@ -13,9 +13,15 @@ export component ActionButton inherits Rectangle {
     out property <bool> has-focus: focus-scope.has-focus;
     forward-focus: focus-scope;
 
-    private property <length> left-r: root.pressed ? 8px : root.corner-group == "single" || root.corner-group == "left" ? self.height / 2 : 8px;
-    private property <length> right-r: root.pressed ? 8px : root.corner-group == "single" || root.corner-group == "right" ? self.height / 2 : 8px;
-    animate left-r, right-r { duration: Theme.spatial; easing: spring(0.78); }
+    // Animate only the shape. A spring can overshoot, and the button can
+    // resize mid-press when the window crosses the compact breakpoint.
+    private property <float> press: pressed ? 1 : 0;
+    animate press { duration: Theme.spatial; easing: spring(0.8); }
+    private property <length> cap: min(self.width, self.height) / 2;
+    private property <length> joint: min(8px, cap);
+    private property <length> outer: cap - (cap - joint) * clamp(press, 0, 1);
+    private property <length> left-r: corner-group == "single" || corner-group == "left" ? outer : joint;
+    private property <length> right-r: corner-group == "single" || corner-group == "right" ? outer : joint;
 
     height: 40px;
     border-top-left-radius: root.left-r;
@@ -59,7 +65,7 @@ export component ActionButton inherits Rectangle {
         }
     };
 
-    animate background { duration: Theme.fast; }
+    animate background { duration: Theme.fast; easing: ease-out; }
 
     focus-scope := FocusScope {
         enabled: root.enabled;
@@ -82,7 +88,7 @@ export component ActionButton inherits Rectangle {
         }
     }
 
-    private property <bool> show-icon: root.symbol != "" && root.width > label.preferred-width + 34px;
+    private property <bool> show-icon: root.symbol != "" && root.width >= label.preferred-width + 40px;
     if root.show-icon : Symbol {
         width: 20px; height: 20px;
         x: (parent.width - label.preferred-width - 28px) / 2;
@@ -90,7 +96,7 @@ export component ActionButton inherits Rectangle {
         ink: label.color;
     }
     label := Text {
-        x: root.show-icon ? 32px : 6px;
+        x: root.show-icon ? 34px : 6px;
         width: parent.width - self.x - 6px;
         height: parent.height;
         text: root.text;
@@ -141,7 +147,7 @@ export component InputField inherits VerticalLayout {
             y: parent.height - self.height;
             height: input.has-focus ? 2px : 1px;
             background: input.has-focus ? Theme.accent : Theme.body-text;
-            animate background { duration: Theme.fast; }
+            animate background { duration: Theme.fast; easing: ease-out; }
         }
         if root.label != "" : Text {
             x: 14px; y: 6px;
@@ -283,20 +289,21 @@ export component ToggleSwitch inherits Rectangle {
 
     animate background { duration: Theme.fast; easing: ease-out; }
 
+    private property <float> travel: checked ? 1 : 0;
+    animate travel { duration: Theme.spatial; easing: spring(0.8); }
+    private property <float> position: clamp(travel, 0, 1);
     Rectangle {
-        width: root.checked ? 24px : 16px;
-        height: root.checked ? 24px : 16px;
-        border-radius: self.height / 2;
-        y: root.checked ? 4px : 8px;
-        x: root.checked ? 24px : 8px;
+        width: 16px + 8px * root.position;
+        height: self.width;
+        border-radius: self.width / 2;
+        y: (parent.height - self.height) / 2;
+        x: 8px + 16px * root.position;
         background: !root.enabled ? Theme.muted-text : (root.checked ? Theme.primary-button-text : Theme.outline);
+        animate background { duration: Theme.fast; easing: ease-out; }
 
-        animate x { duration: Theme.spatial; easing: spring(0.78); }
-        animate y { duration: Theme.fast; easing: ease-out; }
-        animate width { duration: Theme.fast; easing: ease-out; }
-        animate height { duration: Theme.fast; easing: ease-out; }
-
-        if root.checked : Path {
+        Path {
+            opacity: root.checked ? 1 : 0;
+            animate opacity { duration: Theme.fast; easing: ease-out; }
             width: 10px;
             height: 10px;
             x: (parent.width - self.width) / 2;
@@ -426,6 +433,9 @@ export component StatusPill inherits Rectangle {
         ? Theme.tertiary-container
         : (is-pending ? Theme.primary-container : Theme.surface-container-high);
 
+    private property <color> ink: is-connected ? Theme.on-tertiary-container
+        : (is-pending ? Theme.on-primary-container : Theme.muted-text);
+    animate background, ink { duration: Theme.fast; easing: ease-out; }
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 11px;
@@ -442,9 +452,7 @@ export component StatusPill inherits Rectangle {
                 x: 0px;
                 y: (parent.height - self.height) / 2;
                 border-radius: 3px;
-                background: is-connected
-                    ? Theme.on-tertiary-container
-                    : (is-pending ? Theme.on-primary-container : Theme.muted-text);
+                background: root.ink;
             }
         }
 
@@ -453,9 +461,7 @@ export component StatusPill inherits Rectangle {
             font-size: 12px;
             font-weight: 600;
             vertical-alignment: center;
-            color: is-connected
-                ? Theme.on-tertiary-container
-                : (is-pending ? Theme.on-primary-container : Theme.muted-text);
+            color: root.ink;
         }
     }
 }
@@ -476,7 +482,10 @@ export component SegmentedTabs inherits Rectangle {
         }
     }
     Rectangle {
-        x: root.width * (root.active-tab + 0.5) / 3 - 28px;
+        // Interpolate tab indices, never a stale pixel offset from a wider window.
+        private property <float> slot: root.active-tab;
+        animate slot { duration: Theme.spatial; easing: spring(0.82); }
+        x: root.width * (clamp(slot, 0, 2) + 0.5) / 3 - self.width / 2;
         y: 6px;
         width: 56px;
         height: 32px;
@@ -484,7 +493,6 @@ export component SegmentedTabs inherits Rectangle {
         background: Theme.secondary-container;
         border-width: tabs-focus.has-focus ? 2px : 0;
         border-color: Theme.accent;
-        animate x { duration: Theme.spatial; easing: spring(0.82); }
     }
     HorizontalLayout {
         for label[idx] in ["连接", "网络诊断", "设置"] : Rectangle {
@@ -493,11 +501,12 @@ export component SegmentedTabs inherits Rectangle {
             accessible-role: tab;
             accessible-label: label;
             background: tab-ta.has-hover ? Theme.heading-text.with-alpha(0.05) : transparent;
-            animate background { duration: Theme.fast; }
+            animate background { duration: Theme.fast; easing: ease-out; }
             Symbol {
                 y: 10px; width: 24px; height: 24px;
                 name: idx == 0 ? "wifi" : idx == 1 ? "network" : "settings";
                 ink: root.active-tab == idx ? Theme.on-secondary-container : Theme.body-text;
+                animate ink { duration: Theme.fast; easing: ease-out; }
             }
             Text {
                 y: 41px;
@@ -505,6 +514,7 @@ export component SegmentedTabs inherits Rectangle {
                 font-size: 12px;
                 font-weight: root.active-tab == idx ? 700 : 500;
                 color: root.active-tab == idx ? Theme.secondary : Theme.body-text;
+                animate color { duration: Theme.fast; easing: ease-out; }
                 horizontal-alignment: center;
             }
             tab-ta := TouchArea {

@@ -59,8 +59,10 @@ export component Wave inherits Rectangle {
         running: root.active && !Theme.reduce && root.progress < 100;
         triggered => { root.phase = Math.mod(root.phase + 1, 32); }
     }
-    private property <length> filled: self.width * (progress < 0 ? 0.64 : clamp(progress, 0, 100) / 100);
-    animate filled { duration: Theme.fast; easing: ease-out; }
+    // Keep the track and mask within the live layout even during a resize.
+    private property <float> fraction: progress < 0 ? 0.64 : clamp(progress, 0, 100) / 100;
+    animate fraction { duration: Theme.fast; easing: ease-out; }
+    private property <length> filled: self.width * clamp(fraction, 0, 1);
     Rectangle {
         x: min(parent.width, root.filled + 6px);
         width: parent.width - self.x;
@@ -85,7 +87,10 @@ export component Wave inherits Rectangle {
             commands: "M0 8 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 q8 -8 16 0 t16 0 ";
         }
     }
-    Rectangle { x: parent.width - 6px; width: 4px; height: 4px; border-radius: 2px; background: Theme.accent; }
+    if root.filled + 12px <= root.width : Rectangle {
+        x: parent.width - 6px; width: 4px; height: 4px;
+        border-radius: 2px; background: Theme.accent;
+    }
 }
 
 export component Caption inherits Text {

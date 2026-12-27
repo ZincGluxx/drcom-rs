@@ -77,6 +77,27 @@ fn disconnect_copy_has_two_rare_variants_in_twenty_slots() {
     assert!(slots[2..].iter().all(|slot| *slot == ("断开连接", "")));
 }
 
+// Slint creates the status button lazily. At cold start even the first
+// timer can fire before AppKit has registered any windows.
+#[cfg(appkit_tray)]
+fn init_tray_template(weak: slint::Weak<AppTray>, retries: u8) {
+    slint::Timer::single_shot(Duration::from_millis(50), move || {
+        unsafe extern "C" {
+            fn drcom_set_tray_template() -> bool;
+        }
+        let Some(tray) = weak.upgrade() else { return };
+        // SAFETY: Slint runs this timer on the AppKit main thread.
+        if unsafe { drcom_set_tray_template() } {
+            return;
+        }
+        if retries > 0 {
+            init_tray_template(weak, retries - 1);
+        } else {
+            tray.set_native_template(false);
+        }
+    });
+}
+
 fn main() -> Result<(), slint::PlatformError> {
     let arguments: Vec<_> = std::env::args().skip(1).collect();
     if arguments
@@ -119,9 +140,13 @@ fn main() -> Result<(), slint::PlatformError> {
     } else {
         None
     };
-    // Tray support is optional on Linux (stock GNOME has no watcher). A missing
-    // tray must never prevent the window or the authentication backend starting.
+    // Tray support is optional on Linux (stock GNOME has no watcher).
     let tray = tray.filter(|tray| tray.show().is_ok());
+    #[cfg(appkit_tray)]
+    if let Some(tray) = &tray {
+        tray.set_native_template(true);
+        init_tray_template(tray.as_weak(), 5);
+    }
     let backend = Rc::new(ui_backend::Backend::new(tray.as_ref(), service));
     // `None` is the normal resting state: a tray-only process with no window and
     // therefore no render target.

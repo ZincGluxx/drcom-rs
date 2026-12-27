@@ -34,6 +34,40 @@ fn main() {
     let config = slint_build::CompilerConfiguration::new().with_style("fluent".into());
     slint_build::compile_with_config("ui/app.slint", config).expect("compile Slint UI");
     embed_icon();
+    build_appkit_tray();
+}
+
+fn build_appkit_tray() {
+    println!("cargo:rerun-if-changed=src/macos_tray.m");
+    println!("cargo:rustc-check-cfg=cfg(appkit_tray)");
+    if cfg!(target_os = "macos") && env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("macos") {
+        // Use the SDK already required to link AppKit, with no extra crates.
+        let object = PathBuf::from(env::var_os("OUT_DIR").unwrap()).join("macos_tray.o");
+        let arch = match env::var("CARGO_CFG_TARGET_ARCH").unwrap().as_str() {
+            "aarch64" => "arm64",
+            "x86_64" => "x86_64",
+            _ => return,
+        };
+        let status = Command::new("xcrun")
+            .args([
+                "--sdk",
+                "macosx",
+                "clang",
+                "-arch",
+                arch,
+                "-fobjc-arc",
+                "-mmacosx-version-min=11.0",
+                "-c",
+                "src/macos_tray.m",
+                "-o",
+            ])
+            .arg(&object)
+            .status()
+            .expect("compile AppKit tray helper");
+        assert!(status.success(), "failed to compile AppKit tray helper");
+        println!("cargo:rustc-link-arg-bin=drcom-campus={}", object.display());
+        println!("cargo:rustc-cfg=appkit_tray");
+    }
 }
 
 /// Embeds `assets/icon.ico` — the icon used by the C# client — into both binaries.

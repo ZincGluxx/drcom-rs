@@ -25,9 +25,11 @@ export component AppTray inherits SystemTrayIcon {
     // language bindings. The hover text is the only thing a user can see once the
     // window has been hidden, so it has to be reachable from the backend.
     in-out property <string> tray-tooltip: "DrCom 校园网助手";
-    // AppKit reports the status button's own appearance, independent of Theme.
+    // Keep the mask constant once AppKit takes over tinting. Rebinding the
+    // image on a palette change would discard the native template flag.
+    in property <bool> native-template;
     icon: Platform.os == OperatingSystemType.macos
-        ? (Palette.color-scheme == ColorScheme.dark
+        ? (!native-template && Palette.color-scheme == ColorScheme.dark
             ? @image-url("../assets/tray-macos-dark.png")
             : @image-url("../assets/tray-macos-light.png"))
         : @image-url("../assets/icon-32.png");
@@ -360,7 +362,7 @@ export component AppWindow inherits Window {
                     username-edited() => { root.username-edited(); }
                     cancel-switch() => { root.cancel-switch(); }
                     sync-balance() => { root.import-webview-requested(); }
-                    animate-wave: !root.show-task && !root.arrears-dialog-visible;
+                    animate-wave: !root.show-task && !root.arrears-dialog-visible && !Theme.editing;
                     compact: root.compact;
                     session-username: root.masked-session != "" ? root.masked-session : root.session-username;
                     connection-state: root.connection-state;

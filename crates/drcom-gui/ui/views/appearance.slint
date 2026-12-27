@@ -7,17 +7,29 @@ component Choice inherits Rectangle {
     in property <color> paint;
     in property <string> label;
     private property <bool> selected: Theme.draft == paint;
-    height: 44px;
+    height: 48px;
     min-width: 0;
     horizontal-stretch: 1;
-    border-radius: selected ? 14px : 22px;
-    animate border-radius { duration: Theme.spatial; easing: spring(0.8); }
-    background: paint;
+    private property <float> selection: selected ? 1 : 0;
+    animate selection { duration: Theme.spatial; easing: spring(0.8); }
+    // Grow the hit area with the row, but keep the swatch square.
+    Rectangle {
+        width: min(root.width, root.height);
+        height: self.width;
+        border-radius: self.width * (0.5 - 0.21 * clamp(root.selection, 0, 1));
+        background: root.paint;
+        border-width: focus.has-focus ? 3px : 1px;
+        border-color: focus.has-focus ? Theme.heading-text : Theme.outline.with-alpha(0.3);
+        Symbol {
+            width: min(24px, parent.width); height: self.width; name: "check";
+            opacity: root.selected ? 1 : 0;
+            animate opacity { duration: Theme.fast; easing: ease-out; }
+            ink: root.paint.red * 0.299 + root.paint.green * 0.587 + root.paint.blue * 0.114 > 145 ? #10141c : white;
+        }
+    }
     accessible-role: checkbox;
     accessible-label: label;
     accessible-checked: selected;
-    border-width: focus.has-focus ? 3px : 1px;
-    border-color: focus.has-focus ? Theme.heading-text : Theme.outline.with-alpha(0.3);
     focus := FocusScope {
         key-pressed(e) => {
             if e.text == Key.Return || e.text == " " { Theme.select-color(root.paint); return accept; }
@@ -27,10 +39,6 @@ component Choice inherits Rectangle {
     TouchArea {
         mouse-cursor: pointer;
         clicked => { focus.focus(); Theme.select-color(root.paint); }
-    }
-    if selected : Symbol {
-        width: 24px; height: 24px; name: "check";
-        ink: root.paint.red * 0.299 + root.paint.green * 0.587 + root.paint.blue * 0.114 > 145 ? #10141c : white;
     }
 }
 
@@ -92,6 +100,8 @@ export component AppearanceView inherits FocusScope {
             horizontal-scrollbar-policy: always-off;
             content-width: self.visible-width;
             VerticalLayout {
+                alignment: start;
+                padding-right: 8px;
                 spacing: 6px;
                 if Theme.draft-source == 0 : HorizontalLayout {
                     height: 46px; spacing: 12px;
@@ -160,7 +170,7 @@ export component AppearanceView inherits FocusScope {
         }
         Rectangle {
             height: 60px; border-radius: 20px; background: Theme.primary-container;
-            animate background { duration: Theme.fast; }
+            animate background { duration: Theme.fast; easing: ease-out; }
             HorizontalLayout {
                 padding: 10px; spacing: 10px;
                 Emblem { width: 40px; height: 40px; tone: Theme.accent; ink: Theme.primary-button-text; }
