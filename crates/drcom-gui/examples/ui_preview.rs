@@ -406,6 +406,10 @@ fn main() -> PreviewResult {
 }
 
 #[cfg(test)]
+#[path = "ui_preview/motion.rs"]
+mod motion;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use slint::platform::{Key, WindowEvent};

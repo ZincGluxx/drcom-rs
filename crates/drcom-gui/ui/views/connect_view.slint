@@ -180,14 +180,14 @@ export component ConnectView inherits VerticalLayout {
                 padding: 18px; spacing: 14px;
                 HorizontalLayout {
                     spacing: 14px;
-                    Emblem { width: 64px; height: 64px; name: "sync"; tone: Theme.accent; ink: Theme.primary-button-text; }
+                    Emblem { width: 56px; height: 56px; name: "sync"; tone: Theme.accent; ink: Theme.primary-button-text; }
                     VerticalLayout {
                         alignment: center;
                         Heading { text: root.connection-state; }
                         Text { text: root.status-detail; color: Theme.body-text; wrap: char-wrap; }
                     }
                 }
-                Wave { active: root.animate-wave && root.connection-phase != 5; }
+                Wave { active: root.animate-wave && (root.connection-phase == 1 || root.connection-phase == 3); }
                 Caption { text: root.connection-phase == 5 ? "正在等待可用的网络连接" : "网卡就绪      ›      认证握手      ›      建立保活"; }
             }
         }

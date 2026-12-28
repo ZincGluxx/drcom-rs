@@ -778,10 +778,8 @@ fn is_wayland_session() -> bool {
 /// Returns whether hiding the window to the tray or background should hide and
 /// release the Slint component rather than calling `set_minimized(true)`.
 ///
-/// - Windows releases when a tray icon exists so single-instance/tray reopen
-///   builds a fresh render target.
-/// - macOS keeps the native minimized Dock window because Finder sends AppKit
-///   Reopen instead of launching a second executable.
+/// - Windows and macOS release when a tray icon exists. Dock/Finder Reopen
+///   also rebuilds the macOS window via the AppKit delegate.
 /// - Linux releases whenever a tray icon exists (on both X11 and Wayland) or
 ///   under Wayland, because compositors such as niri and Hyprland ignore
 ///   `set_minimized(true)` outright; users can restore via tray or single-instance
@@ -792,7 +790,7 @@ pub fn can_release_window(has_tray: bool) -> bool {
     #[cfg(not(target_os = "linux"))]
     let is_wayland = false;
     can_release_window_for(
-        cfg!(windows),
+        cfg!(any(windows, target_os = "macos")),
         cfg!(target_os = "linux"),
         has_tray,
         is_wayland,
@@ -800,18 +798,16 @@ pub fn can_release_window(has_tray: bool) -> bool {
 }
 
 fn can_release_window_for(
-    is_windows: bool,
+    is_windows_or_macos: bool,
     is_linux: bool,
     has_tray: bool,
     is_wayland: bool,
 ) -> bool {
     if is_linux {
         has_tray || is_wayland
-    } else if is_windows {
+    } else if is_windows_or_macos {
         has_tray
     } else {
-        // Finder sends Reopen to a running application rather than starting a
-        // second process. Retain the native window so the Dock can restore it.
         false
     }
 }
@@ -1103,6 +1099,13 @@ mod tests {
         assert!(!is_wayland_env(None, None));
     }
 
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn macos_releases_the_window_only_with_a_menu_bar_item() {
+        assert!(super::can_release_window(true));
+        assert!(!super::can_release_window(false));
+    }
+
     #[test]
     fn release_window_policy_preserves_hide_on_wayland_and_tray_platforms() {
         use super::{can_release_window_for, has_tray_ui_for};
@@ -1113,11 +1116,11 @@ mod tests {
         assert!(can_release_window_for(false, true, false, true));
         assert!(!can_release_window_for(false, true, false, false));
 
-        // Windows: release only when tray is present.
+        // Windows and macOS: release only when a tray is present.
         assert!(can_release_window_for(true, false, true, false));
         assert!(!can_release_window_for(true, false, false, false));
 
-        // macOS: keep native minimized Dock window even with menu bar item.
+        // Other platforms keep their native minimized window.
         assert!(!can_release_window_for(false, false, true, false));
         assert!(!can_release_window_for(false, false, false, false));
 

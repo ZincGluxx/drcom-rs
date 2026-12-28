@@ -1,6 +1,6 @@
 import { AppearanceView } from "views/appearance.slint";
 import { Wave, Heading, Emblem, TonalPanel, Caption } from "components/expressive.slint";
-import { ScrollView } from "std-widgets.slint";
+import { Palette, ScrollView } from "std-widgets.slint";
 import { Theme } from "theme.slint";
 import { ActionButton, StatusPill, SegmentedTabs, SwitchRow } from "components/controls.slint";
 import { ConnectView } from "views/connect_view.slint";
@@ -25,9 +25,16 @@ export component AppTray inherits SystemTrayIcon {
     // language bindings. The hover text is the only thing a user can see once the
     // window has been hidden, so it has to be reachable from the backend.
     in-out property <string> tray-tooltip: "DrCom 校园网助手";
-    icon: @image-url("../assets/icon-32.png");
+    // Keep the mask constant once AppKit takes over tinting. Rebinding the
+    // image on a palette change would discard the native template flag.
+    in property <bool> native-template;
+    icon: Platform.os == OperatingSystemType.macos
+        ? (!native-template && Palette.color-scheme == ColorScheme.dark
+            ? @image-url("../assets/tray-macos-dark.png")
+            : @image-url("../assets/tray-macos-light.png"))
+        : @image-url("../assets/icon-32.png");
     tooltip: tray-tooltip;
-    title: "DrCom 校园网助手";
+    title: Platform.os == OperatingSystemType.macos ? "" : "DrCom 校园网助手";
     in-out property <bool> connected;
     callback disconnect-requested();
     callback check-update-requested();
@@ -355,7 +362,7 @@ export component AppWindow inherits Window {
                     username-edited() => { root.username-edited(); }
                     cancel-switch() => { root.cancel-switch(); }
                     sync-balance() => { root.import-webview-requested(); }
-                    animate-wave: !root.show-task && !root.arrears-dialog-visible;
+                    animate-wave: !root.show-task && !root.arrears-dialog-visible && !Theme.editing;
                     compact: root.compact;
                     session-username: root.masked-session != "" ? root.masked-session : root.session-username;
                     connection-state: root.connection-state;

@@ -45,4 +45,4 @@ slint-build = "=1.19.1"
 png = "0.18"
 # Thread-local headless backend: CI tests must run assertions rather than skip
 # on macOS (main-thread-only AppKit) or Linux runners without a display.
-i-slint-backend-testing = "=1.19.1"
+i-slint-backend-testing = { version = "=1.19.1", features = ["renderer-software"] }
